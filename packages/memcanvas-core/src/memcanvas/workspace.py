@@ -1,0 +1,40 @@
+"""High-level facade wiring Store, ScopeManager, Canvas, Composition, and Compiler."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from memcanvas.compiler.context_compiler import CompilerConfig, ContextCompiler
+from memcanvas.engine.canvas_engine import CanvasEngine
+from memcanvas.engine.composition import CompositionEngine
+from memcanvas.engine.scope import ScopeManager
+from memcanvas.storage.sqlite_store import SQLiteStore
+
+
+class MemCanvasWorkspace:
+    """Entry point for opening or creating a local MemCanvas SQLite workspace."""
+
+    def __init__(
+        self,
+        db_path: str | Path = ":memory:",
+        *,
+        compiler_config: CompilerConfig | None = None,
+        allow_transitive_capsule_read: bool = True,
+    ) -> None:
+        self.store = SQLiteStore(db_path)
+        self.scope = ScopeManager(
+            self.store,
+            allow_transitive_capsule_read=allow_transitive_capsule_read,
+        )
+        self.canvas = CanvasEngine(self.store, self.scope)
+        self.composition = CompositionEngine(self.store, self.scope)
+        self.compiler = ContextCompiler(self.store, self.scope, config=compiler_config)
+
+    def close(self) -> None:
+        self.store.close()
+
+    def __enter__(self) -> MemCanvasWorkspace:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.close()

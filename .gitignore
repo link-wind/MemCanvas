@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# Local SQLite & experiment artifacts
+*.db
+*.db-shm
+*.db-wal
+experiments/runs/
+.cache/
+
+# Node / Tauri
+node_modules/
+apps/desktop/dist/
+apps/desktop/src-tauri/target/
+.cargo/config.toml
+apps/desktop/src-tauri/.cargo/config.toml
+apps/desktop/src-tauri/binaries/*
+!apps/desktop/src-tauri/binaries/.gitkeep
+
+# OS / Editor
+.DS_Store
+.env
+.env.local
+providers.local.toml
+.vscode/
+.idea/

@@ -1,0 +1,303 @@
+"""Structure-aware Context Compiler with budget control and Expansion Hints."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+
+from memcanvas.domain.models import (
+    CompiledContext,
+    Edge,
+    EventRecord,
+    ExpansionHint,
+    Node,
+    NodeKind,
+    NodeRef,
+)
+from memcanvas.engine.composition import estimate_tokens, extract_terms
+from memcanvas.engine.scope import ScopeManager
+from memcanvas.storage.sqlite_store import SQLiteStore
+
+_KIND_PRIORITY: dict[NodeKind, float] = {
+    "question": 1.0,
+    "decision": 0.9,
+    "capsule": 0.85,
+    "claim": 0.75,
+    "evidence": 0.65,
+}
+
+
+@dataclass(frozen=True)
+class CompilerConfig:
+    alpha_relevance: float = 0.45
+    beta_dependency: float = 0.25
+    gamma_priority: float = 0.20
+    delta_cost: float = 0.10
+    enable_edges: bool = True
+    enable_expansion_hints: bool = True
+
+
+class ContextCompiler:
+    """Compiles a budgeted working context from a Canvas, imported Capsules, and Expansion Hints."""
+
+    def __init__(
+        self,
+        store: SQLiteStore,
+        scope: ScopeManager,
+        config: CompilerConfig | None = None,
+    ) -> None:
+        self._store = store
+        self._scope = scope
+        self.config = config or CompilerConfig()
+
+    def compile(
+        self,
+        actor_id: str,
+        canvas_id: str,
+        *,
+        query: str = "",
+        token_budget: int = 2000,
+        config: CompilerConfig | None = None,
+        run_id: str | None = None,
+    ) -> CompiledContext:
+        self._scope.require(actor_id, canvas_id, "read")
+        cfg = config or self.config
+        canvas = self._store.get_canvas(canvas_id)
+        nodes = [n for n in self._store.list_working_nodes(canvas_id) if n.status != "archived"]
+        edges = self._store.list_working_edges(canvas_id) if cfg.enable_edges else []
+
+        # Build query terms from explicit query plus active open questions/decisions.
+        focus_texts = [query]
+        for n in nodes:
+            if n.kind in ("question", "decision"):
+                focus_texts.append(f"{n.title} {n.content}")
+        query_terms = set(extract_terms(" ".join(focus_texts)))
+
+        # Compute degree/dependency centrality.
+        degree: dict[str, int] = defaultdict(int)
+        for edge in edges:
+            src = NodeRef.parse(edge.src_ref)
+            dst = NodeRef.parse(edge.dst_ref)
+            if src.canvas_id == canvas_id:
+                degree[src.node_id] += 2 if edge.relation in ("contradicts", "qualifies") else 1
+            if dst.canvas_id == canvas_id:
+                degree[dst.node_id] += 2 if edge.relation in ("contradicts", "qualifies") else 1
+        max_degree = max(degree.values(), default=1)
+
+        # Generate Expansion Hints for imported capsules.
+        hints: list[ExpansionHint] = []
+        if cfg.enable_expansion_hints:
+            hints = self._compute_expansion_hints(canvas_id, query_terms)
+
+        # Score nodes with normalized interpretable formula.
+        node_costs = {n.id: max(1, estimate_tokens(self._render_node(n))) for n in nodes}
+        max_cost = max(node_costs.values(), default=1)
+
+        scored: list[tuple[float, Node]] = []
+        for node in nodes:
+            node_terms = set(extract_terms(f"{node.title} {node.content} {node.source_ref or ''}"))
+            rel = len(query_terms & node_terms) / max(1, len(query_terms)) if query_terms else 0.0
+            dep = degree.get(node.id, 0) / max(1, max_degree)
+            prio = _KIND_PRIORITY.get(node.kind, 0.5)
+            cost_norm = node_costs[node.id] / max(1, max_cost)
+            score = (
+                cfg.alpha_relevance * rel
+                + cfg.beta_dependency * dep
+                + cfg.gamma_priority * prio
+                - cfg.delta_cost * cost_norm
+            )
+            scored.append((score, node))
+        scored.sort(key=lambda item: (-item[0], item[1].id))
+
+        # Assemble output strictly within token_budget.
+        sections: list[str] = []
+        header = (
+            f"# Canvas: {canvas.title} ({canvas.id} @rev={canvas.working_rev}, "
+            f"latest_snapshot=v{canvas.latest_version})"
+        )
+        sections.append(header)
+        used_tokens = estimate_tokens(header)
+
+        included_refs: list[str] = []
+        included_node_ids: set[str] = set()
+        omitted_refs: list[str] = []
+        warnings: list[str] = []
+
+        # Reserve budget for high-signal Expansion Hints (rendered incrementally).
+        hint_lines = self._render_hint_lines(hints)
+        reserved_hint_budget = min(
+            estimate_tokens("\n".join(hint_lines)) if hint_lines else 0,
+            max(0, (token_budget - used_tokens) // 3),
+        )
+        node_budget = max(0, token_budget - used_tokens - reserved_hint_budget)
+
+        rendered_nodes: list[str] = []
+        for _, node in scored:
+            ref_uri = NodeRef(canvas_id=canvas_id, node_id=node.id).to_uri()
+            block = self._render_node(node)
+            cost = estimate_tokens(block)
+            if cost <= node_budget:
+                rendered_nodes.append(block)
+                node_budget -= cost
+                used_tokens += cost
+                included_refs.append(ref_uri)
+                included_node_ids.add(node.id)
+            else:
+                omitted_refs.append(ref_uri)
+
+        if rendered_nodes:
+            sections.append("## Nodes\n" + "\n".join(rendered_nodes))
+
+        # Append relations connecting included nodes (and flag uncovered dependencies!).
+        if cfg.enable_edges and edges:
+            included_edge_lines: list[str] = []
+            uncovered_deps: set[str] = set()
+            remaining = max(0, token_budget - used_tokens - reserved_hint_budget)
+            for edge in edges:
+                src = NodeRef.parse(edge.src_ref)
+                dst = NodeRef.parse(edge.dst_ref)
+                src_in = src.canvas_id == canvas_id and src.node_id in included_node_ids
+                dst_in = dst.canvas_id == canvas_id and dst.node_id in included_node_ids
+                if src_in and not dst_in:
+                    uncovered_deps.add(edge.dst_ref)
+                if dst_in and not src_in and edge.relation in ("contradicts", "qualifies"):
+                    uncovered_deps.add(edge.src_ref)
+                if src_in or dst_in:
+                    line = self._render_edge(edge)
+                    cost = estimate_tokens(line)
+                    if cost <= remaining:
+                        included_edge_lines.append(line)
+                        remaining -= cost
+                        used_tokens += cost
+            if included_edge_lines:
+                sections.append("## Relations\n" + "\n".join(included_edge_lines))
+            if uncovered_deps:
+                warnings.append(
+                    "Uncovered dependency/caveat endpoints outside budget: "
+                    + ", ".join(sorted(uncovered_deps))
+                )
+
+        if hint_lines:
+            rendered_hints: list[str] = []
+            hint_header = "## Expansion Hints"
+            remaining_for_hints = max(0, token_budget - used_tokens)
+            hdr_cost = estimate_tokens(hint_header)
+            if hdr_cost < remaining_for_hints:
+                remaining_for_hints -= hdr_cost
+                for line in hint_lines:
+                    lcost = estimate_tokens(line)
+                    if lcost <= remaining_for_hints:
+                        rendered_hints.append(line)
+                        remaining_for_hints -= lcost
+            if rendered_hints:
+                block = hint_header + "\n" + "\n".join(rendered_hints)
+                sections.append(block)
+                used_tokens += estimate_tokens(block)
+            truncated_hints = len(hint_lines) - len(rendered_hints)
+            if truncated_hints > 0:
+                warnings.append(f"{truncated_hints} expansion hint(s) truncated by token budget")
+
+        if omitted_refs:
+            warnings.append(
+                f"Omitted {len(omitted_refs)} node(s) due to token budget ({token_budget})"
+            )
+
+        text = "\n\n".join(sections)
+        compiled = CompiledContext(
+            canvas_id=canvas_id,
+            token_budget=token_budget,
+            estimated_tokens=min(token_budget, estimate_tokens(text)),
+            text=text,
+            included_refs=included_refs,
+            omitted_refs=omitted_refs,
+            expansion_hints=hints,
+            warnings=warnings,
+        )
+        self._store.append_event(
+            EventRecord(
+                run_id=run_id,
+                event_type="compiler.frame_ready",
+                actor_id=actor_id,
+                canvas_id=canvas_id,
+                payload={
+                    "token_budget": token_budget,
+                    "estimated_tokens": compiled.estimated_tokens,
+                    "included_count": len(included_refs),
+                    "omitted_count": len(omitted_refs),
+                    "hint_count": len(hints),
+                },
+                token_out=compiled.estimated_tokens,
+            )
+        )
+        return compiled
+
+    def _compute_expansion_hints(
+        self,
+        canvas_id: str,
+        query_terms: set[str],
+    ) -> list[ExpansionHint]:
+        hints: list[ExpansionHint] = []
+        imports = self._store.list_canvas_imports(canvas_id)
+        for imp in imports:
+            cap = self._store.get_capsule(imp.capsule_id)
+            matched_terms: list[str] = []
+            candidate_nodes: set[str] = set()
+
+            for term in sorted(query_terms):
+                hits = cap.detail_index.get(term)
+                if hits:
+                    matched_terms.append(term)
+                    candidate_nodes.update(hits)
+
+            # Always surface undisclosed system caveats as high-signal expansion hints.
+            for caveat_uri in cap.system_caveat_refs:
+                candidate_nodes.add(NodeRef.parse(caveat_uri).node_id)
+
+            if matched_terms or cap.system_caveat_refs:
+                reasons: list[str] = []
+                if matched_terms:
+                    reasons.append(f"matches terms [{', '.join(matched_terms[:6])}]")
+                if cap.system_caveat_refs:
+                    reasons.append(
+                        f"has {len(cap.system_caveat_refs)} undisclosed caveat/contradiction ref(s)"
+                    )
+                hints.append(
+                    ExpansionHint(
+                        capsule_id=cap.id,
+                        capsule_node_id=imp.target_node_id,
+                        matched_terms=matched_terms[:8],
+                        candidate_node_ids=sorted(candidate_nodes)[:12],
+                        reason="; ".join(reasons),
+                    )
+                )
+        return hints
+
+    @staticmethod
+    def _render_node(node: Node) -> str:
+        ref = NodeRef(canvas_id=node.canvas_id, node_id=node.id).to_uri()
+        extras: list[str] = []
+        if node.kind == "capsule" and isinstance(node.metadata.get("capsule_id"), str):
+            extras.append(f"capsule_id={node.metadata['capsule_id']}")
+        if node.source_ref:
+            extras.append(f"source={node.source_ref}")
+        extra_str = (" | " + " | ".join(extras)) if extras else ""
+        body = f"\n  {node.content}" if node.content else ""
+        return f"- [{node.kind.upper()}] {ref} — {node.title}{extra_str}{body}"
+
+    @staticmethod
+    def _render_edge(edge: Edge) -> str:
+        why = f" ({edge.rationale})" if edge.rationale else ""
+        return f"- {edge.src_ref} --[{edge.relation}]--> {edge.dst_ref}{why}"
+
+    @staticmethod
+    def _render_hint_lines(hints: list[ExpansionHint]) -> list[str]:
+        # Prioritize capsules with undisclosed system caveats first.
+        ordered = sorted(
+            hints,
+            key=lambda h: (0 if "caveat/contradiction" in h.reason else 1, h.capsule_id),
+        )
+        return [
+            f"- Capsule {h.capsule_id} (node {h.capsule_node_id}): {h.reason} "
+            f"[{', '.join(h.candidate_node_ids[:4])}]"
+            for h in ordered
+        ]

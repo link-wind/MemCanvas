@@ -1,0 +1,415 @@
+"""MemCanvasBackend (full + configurable ablations) and ModularGraphBackend baseline."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from dataclasses import dataclass
+from typing import Any
+
+from memcanvas.compiler.context_compiler import CompilerConfig
+from memcanvas.domain.errors import MemCanvasError
+from memcanvas.domain.models import CapsuleContract, CompiledContext
+from memcanvas.engine.composition import estimate_tokens
+from memcanvas.runtime.protocol import TaskState, ToolResult, ToolSpec
+from memcanvas.workspace import MemCanvasWorkspace
+
+
+@dataclass(frozen=True)
+class MemCanvasPolicy:
+    """Feature flags enabling strict controlled ablations on the same underlying engine."""
+
+    enable_edges: bool = True
+    enable_lint: bool = True
+    enable_detail_index: bool = True
+    enable_expansion_hints: bool = True
+    conflict_aware_expand: bool = True
+    enable_lazy_expand: bool = True
+
+
+class MemCanvasBackend:
+    """Full MemCanvas MemoryBackend exposing 6 core composable canvas tools."""
+
+    def __init__(
+        self,
+        workspace: MemCanvasWorkspace,
+        *,
+        name: str = "memcanvas",
+        policy: MemCanvasPolicy | None = None,
+    ) -> None:
+        self.workspace = workspace
+        self.name = name
+        self.policy = policy or MemCanvasPolicy()
+        self._compiler_cfg = CompilerConfig(
+            enable_edges=self.policy.enable_edges,
+            enable_expansion_hints=self.policy.enable_expansion_hints,
+        )
+
+    def compile_working_context(
+        self,
+        agent_id: str,
+        task_state: TaskState,
+        budget: int,
+    ) -> CompiledContext:
+        return self.workspace.compiler.compile(
+            agent_id,
+            task_state.canvas_id,
+            query=task_state.query,
+            token_budget=budget,
+            config=self._compiler_cfg,
+            run_id=task_state.task_id,
+        )
+
+    def get_tool_specs(self, agent_id: str) -> list[ToolSpec]:
+        _ = agent_id
+        tools = [
+            ToolSpec(
+                name="upsert_node",
+                description="Create or update a node in a canvas using optimistic concurrency.",
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "canvas_id": {"type": "string"},
+                        "expected_rev": {"type": "integer"},
+                        "node_id": {"type": "string"},
+                        "kind": {
+                            "type": "string",
+                            "enum": ["evidence", "claim", "decision", "question"],
+                        },
+                        "title": {"type": "string"},
+                        "content": {"type": "string"},
+                        "source_ref": {"type": "string"},
+                    },
+                    "required": ["canvas_id", "expected_rev", "kind", "title"],
+                },
+            ),
+            ToolSpec(
+                name="link_nodes",
+                description=(
+                    "Link one or multiple NodeRef pairs with typed semantic relations in one "
+                    "atomic revision bump (pass either src_ref/dst_ref/relation OR edges=[...])."
+                ),
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "canvas_id": {"type": "string"},
+                        "expected_rev": {"type": "integer"},
+                        "src_ref": {"type": "string"},
+                        "dst_ref": {"type": "string"},
+                        "relation": {
+                            "type": "string",
+                            "enum": [
+                                "supports",
+                                "contradicts",
+                                "qualifies",
+                                "depends_on",
+                                "supersedes",
+                                "cites",
+                            ],
+                        },
+                        "rationale": {"type": "string"},
+                        "edges": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "src_ref": {"type": "string"},
+                                    "dst_ref": {"type": "string"},
+                                    "relation": {"type": "string"},
+                                    "rationale": {"type": "string"},
+                                },
+                                "required": ["src_ref", "dst_ref", "relation"],
+                            },
+                        },
+                    },
+                    "required": ["canvas_id", "expected_rev"],
+                },
+            ),
+            ToolSpec(
+                name="inspect",
+                description=(
+                    "Inspect a NodeRef (optionally with neighbors) OR expand an imported "
+                    "Capsule recursively under a token budget."
+                ),
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "node_ref": {"type": "string"},
+                        "capsule_id": {"type": "string"},
+                        "via_canvas_id": {"type": "string"},
+                        "query": {"type": "string"},
+                        "depth": {"type": "integer"},
+                        "budget": {"type": "integer"},
+                    },
+                },
+            ),
+            ToolSpec(
+                name="search_memory",
+                description="Full-text BM25 search across authorized canvases.",
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "canvas_ids": {"type": "array", "items": {"type": "string"}},
+                        "limit": {"type": "integer"},
+                    },
+                    "required": ["query"],
+                },
+            ),
+            ToolSpec(
+                name="pack_canvas",
+                description=(
+                    "Freeze an immutable snapshot of canvas_id and publish a Capsule "
+                    "with an explicit interface contract."
+                ),
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "canvas_id": {"type": "string"},
+                        "expected_rev": {"type": "integer"},
+                        "contract": {"type": "object"},
+                        "commit_msg": {"type": "string"},
+                    },
+                    "required": ["canvas_id", "expected_rev", "contract"],
+                },
+            ),
+            ToolSpec(
+                name="import_capsule",
+                description="Import an immutable Capsule into target_canvas_id as a capsule node.",
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "target_canvas_id": {"type": "string"},
+                        "capsule_id": {"type": "string"},
+                        "expected_rev": {"type": "integer"},
+                    },
+                    "required": ["target_canvas_id", "capsule_id", "expected_rev"],
+                },
+            ),
+        ]
+        if not self.policy.enable_edges:
+            tools = [t for t in tools if t.name != "link_nodes"]
+        return tools
+
+    def execute_tool(
+        self,
+        agent_id: str,
+        tool_name: str,
+        args: dict[str, Any],
+    ) -> ToolResult:
+        trace_id = f"tr_{uuid.uuid4().hex[:8]}"
+        try:
+            data = self._dispatch(agent_id, tool_name, args)
+            cost = estimate_tokens(json.dumps(data, ensure_ascii=False))
+            return ToolResult(ok=True, data=data, token_cost=cost, trace_id=trace_id)
+        except MemCanvasError as exc:
+            err = exc.to_dict()
+            return ToolResult(
+                ok=False,
+                error=err,
+                token_cost=estimate_tokens(json.dumps(err, ensure_ascii=False)),
+                trace_id=trace_id,
+            )
+        except Exception as exc:
+            err = {"code": "TOOL_EXECUTION_ERROR", "message": str(exc), "details": {}}
+            return ToolResult(
+                ok=False,
+                error=err,
+                token_cost=estimate_tokens(json.dumps(err, ensure_ascii=False)),
+                trace_id=trace_id,
+            )
+
+    def _dispatch(self, agent_id: str, tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if tool_name == "upsert_node":
+            node, new_rev = self.workspace.canvas.upsert_node(
+                agent_id,
+                args["canvas_id"],
+                expected_rev=int(args["expected_rev"]),
+                node_id=args.get("node_id"),
+                kind=args["kind"],
+                title=args["title"],
+                content=args.get("content", ""),
+                source_ref=args.get("source_ref"),
+            )
+            return {"node_id": node.id, "revision": new_rev}
+
+        if tool_name == "link_nodes":
+            if not self.policy.enable_edges:
+                raise MemCanvasError("Edges are disabled in current ablation policy")
+            if args.get("edges"):
+                edges, new_rev = self.workspace.canvas.link_nodes_batch(
+                    agent_id,
+                    args["canvas_id"],
+                    expected_rev=int(args["expected_rev"]),
+                    links=list(args["edges"]),
+                )
+                return {"edge_ids": [e.id for e in edges], "revision": new_rev}
+            edge, new_rev = self.workspace.canvas.link_nodes(
+                agent_id,
+                args["canvas_id"],
+                expected_rev=int(args["expected_rev"]),
+                src_ref=args["src_ref"],
+                dst_ref=args["dst_ref"],
+                relation=args["relation"],
+                rationale=args.get("rationale", ""),
+            )
+            return {"edge_id": edge.id, "revision": new_rev}
+
+        if tool_name == "inspect":
+            if args.get("capsule_id"):
+                if not self.policy.enable_lazy_expand:
+                    cap = self.workspace.store.get_capsule(args["capsule_id"])
+                    return {
+                        "capsule_id": cap.id,
+                        "note": "Lazy expansion disabled in ablation; returning contract only",
+                        "contract": cap.contract.model_dump(),
+                    }
+                exp = self.workspace.composition.expand_capsule(
+                    agent_id,
+                    args["capsule_id"],
+                    query=args.get("query", ""),
+                    token_budget=int(args.get("budget", 1200)),
+                    max_depth=int(args.get("depth", 2)),
+                    via_canvas_id=args.get("via_canvas_id"),
+                    conflict_aware=self.policy.conflict_aware_expand,
+                )
+                return {
+                    "expanded_capsule_id": exp.capsule_id,
+                    "source_canvas_id": exp.source_canvas_id,
+                    "source_version": exp.source_version,
+                    "depth_reached": exp.depth_reached,
+                    "estimated_tokens": exp.estimated_tokens,
+                    "nodes": [
+                        {
+                            "id": n.id,
+                            "canvas_id": n.canvas_id,
+                            "kind": n.kind,
+                            "title": n.title,
+                            "content": n.content,
+                            "source_ref": n.source_ref,
+                        }
+                        for n in exp.nodes
+                    ],
+                    "edges": [
+                        {
+                            "src_ref": e.src_ref,
+                            "dst_ref": e.dst_ref,
+                            "relation": e.relation,
+                            "rationale": e.rationale,
+                        }
+                        for e in exp.edges
+                    ]
+                    if self.policy.enable_edges
+                    else [],
+                    "omitted_node_ids": exp.omitted_node_ids,
+                    "warnings": exp.warnings,
+                }
+
+            node_ref = args.get("node_ref")
+            if not node_ref:
+                raise MemCanvasError("inspect requires either 'capsule_id' or 'node_ref'")
+            node = self.workspace.canvas.read_node(
+                agent_id, node_ref, via_canvas_id=args.get("via_canvas_id")
+            )
+            payload: dict[str, Any] = {
+                "node": {
+                    "node_ref": f"{node.canvas_id}@HEAD:{node.id}",
+                    "id": node.id,
+                    "canvas_id": node.canvas_id,
+                    "kind": node.kind,
+                    "title": node.title,
+                    "content": node.content,
+                    "source_ref": node.source_ref,
+                    "metadata": node.metadata,
+                }
+            }
+            if node.kind == "capsule" and isinstance(node.metadata.get("capsule_id"), str):
+                payload["capsule_id"] = node.metadata["capsule_id"]
+                payload["hint"] = (
+                    f"Call inspect(capsule_id='{node.metadata['capsule_id']}', "
+                    f"via_canvas_id='{node.canvas_id}', query=...) to expand internal nodes."
+                )
+            depth = int(args.get("depth", 0))
+            if depth > 0 and self.policy.enable_edges and "@HEAD:" in node_ref:
+                neighbors, edges = self.workspace.canvas.get_neighbors(
+                    agent_id, node.canvas_id, node.id, depth=depth
+                )
+                payload["neighbors"] = [
+                    {"id": n.id, "kind": n.kind, "title": n.title, "source_ref": n.source_ref}
+                    for n in neighbors
+                ]
+                payload["edges"] = [
+                    {"src_ref": e.src_ref, "dst_ref": e.dst_ref, "relation": e.relation}
+                    for e in edges
+                ]
+            return payload
+
+        if tool_name == "search_memory":
+            hits = self.workspace.canvas.search(
+                agent_id,
+                args["query"],
+                canvas_ids=args.get("canvas_ids"),
+                limit=int(args.get("limit", 10)),
+            )
+            return {
+                "hits": [
+                    {
+                        "node_ref": f"{n.canvas_id}@HEAD:{n.id}",
+                        "canvas_id": n.canvas_id,
+                        "node_id": n.id,
+                        "kind": n.kind,
+                        "title": n.title,
+                        "source_ref": n.source_ref,
+                        "score": round(score, 4),
+                    }
+                    for n, score in hits
+                ]
+            }
+
+        if tool_name == "pack_canvas":
+            contract = CapsuleContract.model_validate(args["contract"])
+            cap, new_rev = self.workspace.composition.pack_canvas(
+                agent_id,
+                args["canvas_id"],
+                contract,
+                expected_rev=int(args["expected_rev"]),
+                commit_msg=args.get("commit_msg", "pack_canvas"),
+                enable_lint=self.policy.enable_lint,
+                enable_detail_index=self.policy.enable_detail_index,
+            )
+            return {
+                "capsule_id": cap.id,
+                "source_version": cap.source_version,
+                "revision": new_rev,
+                "lint_warnings": [w.model_dump() for w in cap.lint_warnings],
+                "system_caveat_refs": cap.system_caveat_refs,
+            }
+
+        if tool_name == "import_capsule":
+            node, new_rev = self.workspace.composition.import_capsule(
+                agent_id,
+                args["target_canvas_id"],
+                args["capsule_id"],
+                expected_rev=int(args["expected_rev"]),
+            )
+            return {"node_id": node.id, "revision": new_rev}
+
+        raise MemCanvasError(f"Unknown tool '{tool_name}'")
+
+
+class ModularGraphBackend(MemCanvasBackend):
+    """Controlled strong baseline: subgraph snapshots & summaries without contracts/lint/hints."""
+
+    def __init__(self, workspace: MemCanvasWorkspace) -> None:
+        super().__init__(
+            workspace,
+            name="modular_graph",
+            policy=MemCanvasPolicy(
+                enable_edges=True,
+                enable_lint=False,
+                enable_detail_index=False,
+                enable_expansion_hints=False,
+                conflict_aware_expand=False,
+                enable_lazy_expand=True,
+            ),
+        )

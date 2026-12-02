@@ -1,0 +1,166 @@
+export type NodeKind = "evidence" | "claim" | "decision" | "question" | "capsule";
+export type EdgeRelation =
+  | "supports"
+  | "contradicts"
+  | "qualifies"
+  | "depends_on"
+  | "supersedes"
+  | "cites";
+
+export interface WorkspaceInfo {
+  workspace_dir: string;
+  name: string;
+  canvas_count: number;
+  capsule_count: number;
+}
+
+export interface CanvasModel {
+  id: string;
+  title: string;
+  description: string;
+  working_rev: number;
+  latest_version: number;
+  owner_scope: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NodeModel {
+  id: string;
+  canvas_id: string;
+  kind: NodeKind;
+  title: string;
+  content: string;
+  source_ref: string | null;
+  status: "active" | "proposed" | "archived";
+  metadata: Record<string, unknown>;
+}
+
+export interface EdgeModel {
+  id: string;
+  canvas_id: string;
+  src_ref: string;
+  dst_ref: string;
+  relation: EdgeRelation;
+  status: "active" | "proposed";
+  rationale: string;
+}
+
+export interface ViewStateModel {
+  canvas_id: string;
+  node_id: string;
+  x: number;
+  y: number;
+  width: number | null;
+  height: number | null;
+  collapsed: boolean;
+  pinned_by_user: boolean;
+  color: string | null;
+}
+
+export interface LintWarning {
+  code: string;
+  severity: "warning" | "error";
+  message: string;
+  node_ids: string[];
+}
+
+export interface CapsuleContract {
+  purpose: string;
+  key_claims: Array<{ statement: string; evidence_node_ids: string[] }>;
+  caveats_and_assumptions: Array<{ condition: string; source_node_ids: string[] }>;
+  open_questions: string[];
+  exported_node_ids: string[];
+}
+
+export interface CapsuleModel {
+  id: string;
+  source_canvas_id: string;
+  source_version: number;
+  contract: CapsuleContract;
+  lint_warnings: LintWarning[];
+  system_caveat_refs: string[];
+  node_stats: Record<string, number>;
+  created_at: string;
+}
+
+export interface CanvasDetailResponse {
+  canvas: CanvasModel;
+  nodes: NodeModel[];
+  edges: EdgeModel[];
+  imports: Array<{ target_canvas_id: string; target_node_id: string; capsule_id: string }>;
+  imported_capsules: Record<string, CapsuleModel>;
+  view_states: ViewStateModel[];
+}
+
+export interface ExpansionHint {
+  capsule_id: string;
+  capsule_node_id: string;
+  matched_terms: string[];
+  candidate_node_ids: string[];
+  reason: string;
+}
+
+export interface CompiledContext {
+  canvas_id: string;
+  token_budget: number;
+  estimated_tokens: number;
+  text: string;
+  included_refs: string[];
+  omitted_refs: string[];
+  expansion_hints: ExpansionHint[];
+  warnings: string[];
+}
+
+export interface ExpandResult {
+  capsule_id: string;
+  source_canvas_id: string;
+  source_version: number;
+  depth_reached: number;
+  token_budget: number;
+  estimated_tokens: number;
+  nodes: NodeModel[];
+  edges: EdgeModel[];
+  omitted_node_ids: string[];
+  visited_capsules: string[];
+  warnings: string[];
+}
+
+export interface DiscoveredModel {
+  id: string;
+  display_name: string;
+  tool_call: boolean;
+  reasoning: boolean;
+  reasoning_levels: string[];
+}
+
+export interface AgentRunResult {
+  task_id: string;
+  backend_name: string;
+  final_answer: string;
+  steps_taken: number;
+  terminated_reason: string;
+  cost: {
+    llm_calls: number;
+    prompt_tokens: number;
+    completion_tokens: number;
+    cache_hit_tokens: number;
+    tool_calls: number;
+    expand_calls: number;
+    estimated_cost_usd: number;
+  };
+  traces: Array<{
+    step: number;
+    compiled_tokens: number;
+    expansion_hint_count: number;
+    tool_calls: Array<{ name: string; ok: boolean; token_cost: number; args: Record<string, unknown> }>;
+  }>;
+}
+
+export interface ServerEvent {
+  seq?: number;
+  event_type: string;
+  actor_id?: string;
+  canvas_id?: string | null;
+  payload?: Record<string, unknown>;
+}

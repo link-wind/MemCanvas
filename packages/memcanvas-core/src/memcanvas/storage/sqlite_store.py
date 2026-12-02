@@ -1,0 +1,827 @@
+"""SQLite WAL storage backend with immutable snapshots, FTS5 search, and event bus."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from memcanvas.domain.errors import NotFoundError, RevisionConflictError, SnapshotInUseError
+from memcanvas.domain.models import (
+    Canvas,
+    CanvasSnapshot,
+    Capsule,
+    CapsuleContract,
+    CapsuleImport,
+    Edge,
+    EventRecord,
+    LintWarning,
+    Node,
+    NodeRef,
+    NodeViewState,
+    ScopeGrant,
+    ScopeRole,
+    utc_now,
+)
+from memcanvas.storage.schema import SCHEMA_SQL
+
+_FTS_TOKEN_RE = re.compile(r"[A-Za-z0-9_\u4e00-\u9fff]+")
+
+EventSubscriber = Callable[[EventRecord], None]
+
+
+def _dt_to_iso(dt: datetime) -> str:
+    return dt.isoformat()
+
+
+def _iso_to_dt(raw: str) -> datetime:
+    return datetime.fromisoformat(raw)
+
+
+def _freeze_ref(ref_uri: str, canvas_id: str, version: int) -> str:
+    """Pin intra-canvas HEAD refs to the newly created immutable snapshot version."""
+    ref = NodeRef.parse(ref_uri)
+    if ref.canvas_id == canvas_id and ref.version is None:
+        return NodeRef(canvas_id=canvas_id, node_id=ref.node_id, version=version).to_uri()
+    return ref.to_uri()
+
+
+def _sanitize_fts_query(query: str) -> str | None:
+    tokens = _FTS_TOKEN_RE.findall(query)
+    if not tokens:
+        return None
+    # Quote each token to prevent FTS5 operator syntax errors and join with OR for recall.
+    unique_tokens = list(dict.fromkeys(tokens))[:24]
+    return " OR ".join(f'"{tok}"' for tok in unique_tokens)
+
+
+class SQLiteStore:
+    """Single-file SQLite WAL store for MemCanvas semantic state, snapshots, and UI view state."""
+
+    def __init__(self, db_path: str | Path = ":memory:") -> None:
+        self.db_path = str(db_path)
+        if self.db_path != ":memory:":
+            Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._subscribers: list[EventSubscriber] = []
+        self._in_tx = False
+        self._init_db()
+
+    def _init_db(self) -> None:
+        self._conn.execute("PRAGMA foreign_keys = ON;")
+        self._conn.execute("PRAGMA busy_timeout = 5000;")
+        if self.db_path != ":memory:":
+            self._conn.execute("PRAGMA journal_mode = WAL;")
+        self._conn.executescript(SCHEMA_SQL)
+        self._conn.commit()
+
+    def close(self) -> None:
+        if self.db_path != ":memory:":
+            try:
+                self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            except sqlite3.Error:
+                pass
+        self._conn.close()
+
+    def subscribe_events(self, callback: EventSubscriber) -> None:
+        """Register an in-process listener (used by FastAPI WebSocket bridge in Phase 2)."""
+        self._subscribers.append(callback)
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        if self._in_tx:
+            yield self._conn
+            return
+        self._in_tx = True
+        try:
+            self._conn.execute("BEGIN IMMEDIATE;")
+            yield self._conn
+            self._conn.commit()
+        except Exception:
+            self._conn.rollback()
+            raise
+        finally:
+            self._in_tx = False
+
+    # ------------------------------------------------------------------
+    # Canvases & Optimistic Concurrency
+    # ------------------------------------------------------------------
+
+    def create_canvas(self, canvas: Canvas) -> Canvas:
+        with self.transaction():
+            self._conn.execute(
+                """
+                INSERT INTO canvases (
+                    id, title, description, working_rev, latest_version,
+                    owner_scope, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    canvas.id,
+                    canvas.title,
+                    canvas.description,
+                    canvas.working_rev,
+                    canvas.latest_version,
+                    canvas.owner_scope,
+                    _dt_to_iso(canvas.created_at),
+                    _dt_to_iso(canvas.updated_at),
+                ),
+            )
+        return canvas
+
+    def get_canvas(self, canvas_id: str) -> Canvas:
+        row = self._conn.execute("SELECT * FROM canvases WHERE id = ?", (canvas_id,)).fetchone()
+        if row is None:
+            raise NotFoundError(f"Canvas '{canvas_id}' not found", details={"canvas_id": canvas_id})
+        return self._row_to_canvas(row)
+
+    def list_canvases(self) -> list[Canvas]:
+        rows = self._conn.execute("SELECT * FROM canvases ORDER BY created_at ASC").fetchall()
+        return [self._row_to_canvas(r) for r in rows]
+
+    def bump_working_rev(self, canvas_id: str, expected_rev: int) -> int:
+        """Atomically verify expected_rev and increment working_rev inside current transaction."""
+        now_iso = _dt_to_iso(utc_now())
+        cur = self._conn.execute(
+            """
+            UPDATE canvases
+               SET working_rev = working_rev + 1,
+                   updated_at = ?
+             WHERE id = ? AND working_rev = ?
+            """,
+            (now_iso, canvas_id, expected_rev),
+        )
+        if cur.rowcount == 0:
+            canvas = self.get_canvas(canvas_id)
+            raise RevisionConflictError(canvas_id, expected_rev, canvas.working_rev)
+        return expected_rev + 1
+
+    # ------------------------------------------------------------------
+    # Working Tree Nodes & Edges (with synchronized FTS5 index)
+    # ------------------------------------------------------------------
+
+    def upsert_working_node(self, node: Node, expected_rev: int) -> tuple[Node, int]:
+        with self.transaction():
+            new_rev = self.bump_working_rev(node.canvas_id, expected_rev)
+            existing = self._conn.execute(
+                "SELECT created_at FROM working_nodes WHERE canvas_id = ? AND id = ?",
+                (node.canvas_id, node.id),
+            ).fetchone()
+            created_at = _iso_to_dt(existing["created_at"]) if existing else node.created_at
+            updated_at = utc_now()
+            saved = node.model_copy(update={"created_at": created_at, "updated_at": updated_at})
+
+            self._conn.execute(
+                """
+                INSERT INTO working_nodes (
+                    canvas_id, id, kind, title, content, source_ref,
+                    status, metadata_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(canvas_id, id) DO UPDATE SET
+                    kind = excluded.kind,
+                    title = excluded.title,
+                    content = excluded.content,
+                    source_ref = excluded.source_ref,
+                    status = excluded.status,
+                    metadata_json = excluded.metadata_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    saved.canvas_id,
+                    saved.id,
+                    saved.kind,
+                    saved.title,
+                    saved.content,
+                    saved.source_ref,
+                    saved.status,
+                    json.dumps(saved.metadata, ensure_ascii=False),
+                    _dt_to_iso(saved.created_at),
+                    _dt_to_iso(saved.updated_at),
+                ),
+            )
+            self._sync_fts_node(saved)
+        return saved, new_rev
+
+    def delete_working_node(self, canvas_id: str, node_id: str, expected_rev: int) -> int:
+        with self.transaction():
+            new_rev = self.bump_working_rev(canvas_id, expected_rev)
+            cur = self._conn.execute(
+                "DELETE FROM working_nodes WHERE canvas_id = ? AND id = ?",
+                (canvas_id, node_id),
+            )
+            if cur.rowcount == 0:
+                raise NotFoundError(
+                    f"Node '{node_id}' not found in canvas '{canvas_id}'",
+                    details={"canvas_id": canvas_id, "node_id": node_id},
+                )
+            self._conn.execute(
+                "DELETE FROM capsule_imports WHERE target_canvas_id = ? AND target_node_id = ?",
+                (canvas_id, node_id),
+            )
+            self._conn.execute(
+                "DELETE FROM fts_nodes WHERE canvas_id = ? AND node_id = ?",
+                (canvas_id, node_id),
+            )
+        return new_rev
+
+    def get_working_node(self, canvas_id: str, node_id: str) -> Node:
+        row = self._conn.execute(
+            "SELECT * FROM working_nodes WHERE canvas_id = ? AND id = ?",
+            (canvas_id, node_id),
+        ).fetchone()
+        if row is None:
+            raise NotFoundError(
+                f"Node '{node_id}' not found in canvas '{canvas_id}'",
+                details={"canvas_id": canvas_id, "node_id": node_id},
+            )
+        return self._row_to_node(row)
+
+    def list_working_nodes(self, canvas_id: str) -> list[Node]:
+        rows = self._conn.execute(
+            "SELECT * FROM working_nodes WHERE canvas_id = ? ORDER BY created_at ASC, id ASC",
+            (canvas_id,),
+        ).fetchall()
+        return [self._row_to_node(r) for r in rows]
+
+    def upsert_working_edge(self, edge: Edge, expected_rev: int) -> tuple[Edge, int]:
+        saved, new_rev = self.upsert_working_edges_batch(edge.canvas_id, [edge], expected_rev)
+        return saved[0], new_rev
+
+    def upsert_working_edges_batch(
+        self,
+        canvas_id: str,
+        edges: list[Edge],
+        expected_rev: int,
+    ) -> tuple[list[Edge], int]:
+        with self.transaction():
+            new_rev = self.bump_working_rev(canvas_id, expected_rev)
+            for edge in edges:
+                self._conn.execute(
+                    """
+                    INSERT INTO working_edges (
+                        canvas_id, id, src_ref, dst_ref, relation, status, rationale, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(canvas_id, id) DO UPDATE SET
+                        src_ref = excluded.src_ref,
+                        dst_ref = excluded.dst_ref,
+                        relation = excluded.relation,
+                        status = excluded.status,
+                        rationale = excluded.rationale
+                    """,
+                    (
+                        canvas_id,
+                        edge.id,
+                        edge.src_ref,
+                        edge.dst_ref,
+                        edge.relation,
+                        edge.status,
+                        edge.rationale,
+                        _dt_to_iso(edge.created_at),
+                    ),
+                )
+        return edges, new_rev
+
+    def list_working_edges(self, canvas_id: str) -> list[Edge]:
+        rows = self._conn.execute(
+            "SELECT * FROM working_edges WHERE canvas_id = ? ORDER BY created_at ASC, id ASC",
+            (canvas_id,),
+        ).fetchall()
+        return [self._row_to_edge(r) for r in rows]
+
+    def _sync_fts_node(self, node: Node) -> None:
+        self._conn.execute(
+            "DELETE FROM fts_nodes WHERE canvas_id = ? AND node_id = ?",
+            (node.canvas_id, node.id),
+        )
+        self._conn.execute(
+            """
+            INSERT INTO fts_nodes (canvas_id, node_id, title, content, source_ref)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (node.canvas_id, node.id, node.title, node.content, node.source_ref or ""),
+        )
+
+    def search_working_nodes(
+        self,
+        query: str,
+        canvas_ids: list[str],
+        limit: int = 20,
+    ) -> list[tuple[Node, float]]:
+        """BM25 full-text search across authorized canvases (higher score = better match)."""
+        if not canvas_ids:
+            return []
+        fts_query = _sanitize_fts_query(query)
+        if fts_query is None:
+            return []
+        placeholders = ",".join("?" for _ in canvas_ids)
+        sql = f"""
+            SELECT wn.*, bm25(fts_nodes) AS rank_score
+              FROM fts_nodes
+              JOIN working_nodes wn
+                ON wn.canvas_id = fts_nodes.canvas_id AND wn.id = fts_nodes.node_id
+             WHERE fts_nodes MATCH ?
+               AND fts_nodes.canvas_id IN ({placeholders})
+             ORDER BY rank_score ASC
+             LIMIT ?
+        """
+        rows = self._conn.execute(sql, [fts_query, *canvas_ids, limit]).fetchall()
+        # SQLite bm25() returns negative values where more negative = better match.
+        return [(self._row_to_node(r), float(-r["rank_score"])) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Immutable Snapshots
+    # ------------------------------------------------------------------
+
+    def commit_snapshot(
+        self,
+        canvas_id: str,
+        expected_rev: int,
+        commit_msg: str = "",
+    ) -> tuple[CanvasSnapshot, int]:
+        """Freeze the working tree into an immutable version snapshot."""
+        with self.transaction():
+            canvas = self.get_canvas(canvas_id)
+            if canvas.working_rev != expected_rev:
+                raise RevisionConflictError(canvas_id, expected_rev, canvas.working_rev)
+
+            new_version = canvas.latest_version + 1
+            parent_version = canvas.latest_version if canvas.latest_version > 0 else None
+            new_rev = canvas.working_rev + 1
+            now = utc_now()
+            now_iso = _dt_to_iso(now)
+
+            self._conn.execute(
+                """
+                UPDATE canvases
+                   SET working_rev = ?,
+                       latest_version = ?,
+                       updated_at = ?
+                 WHERE id = ? AND working_rev = ?
+                """,
+                (new_rev, new_version, now_iso, canvas_id, expected_rev),
+            )
+            self._conn.execute(
+                """
+                INSERT INTO snapshots (canvas_id, version, parent_version, commit_msg, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (canvas_id, new_version, parent_version, commit_msg, now_iso),
+            )
+
+            nodes = self.list_working_nodes(canvas_id)
+            for node in nodes:
+                self._conn.execute(
+                    """
+                    INSERT INTO snapshot_nodes (
+                        canvas_id, version, id, kind, title, content, source_ref,
+                        status, metadata_json, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        canvas_id,
+                        new_version,
+                        node.id,
+                        node.kind,
+                        node.title,
+                        node.content,
+                        node.source_ref,
+                        node.status,
+                        json.dumps(node.metadata, ensure_ascii=False),
+                        _dt_to_iso(node.created_at),
+                        _dt_to_iso(node.updated_at),
+                    ),
+                )
+
+            frozen_edges: list[Edge] = []
+            for edge in self.list_working_edges(canvas_id):
+                frozen = edge.model_copy(
+                    update={
+                        "src_ref": _freeze_ref(edge.src_ref, canvas_id, new_version),
+                        "dst_ref": _freeze_ref(edge.dst_ref, canvas_id, new_version),
+                    }
+                )
+                frozen_edges.append(frozen)
+                self._conn.execute(
+                    """
+                    INSERT INTO snapshot_edges (
+                        canvas_id, version, id, src_ref, dst_ref,
+                        relation, status, rationale, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        canvas_id,
+                        new_version,
+                        frozen.id,
+                        frozen.src_ref,
+                        frozen.dst_ref,
+                        frozen.relation,
+                        frozen.status,
+                        frozen.rationale,
+                        _dt_to_iso(frozen.created_at),
+                    ),
+                )
+
+            snapshot = CanvasSnapshot(
+                canvas_id=canvas_id,
+                version=new_version,
+                parent_version=parent_version,
+                commit_msg=commit_msg,
+                created_at=now,
+                nodes=nodes,
+                edges=frozen_edges,
+            )
+        return snapshot, new_rev
+
+    def get_snapshot(self, canvas_id: str, version: int) -> CanvasSnapshot:
+        row = self._conn.execute(
+            "SELECT * FROM snapshots WHERE canvas_id = ? AND version = ?",
+            (canvas_id, version),
+        ).fetchone()
+        if row is None:
+            raise NotFoundError(
+                f"Snapshot '{canvas_id}@v{version}' not found",
+                details={"canvas_id": canvas_id, "version": version},
+            )
+        node_rows = self._conn.execute(
+            """
+            SELECT * FROM snapshot_nodes
+             WHERE canvas_id = ? AND version = ?
+             ORDER BY created_at ASC, id ASC
+            """,
+            (canvas_id, version),
+        ).fetchall()
+        edge_rows = self._conn.execute(
+            """
+            SELECT * FROM snapshot_edges
+             WHERE canvas_id = ? AND version = ?
+             ORDER BY created_at ASC, id ASC
+            """,
+            (canvas_id, version),
+        ).fetchall()
+        return CanvasSnapshot(
+            canvas_id=row["canvas_id"],
+            version=row["version"],
+            parent_version=row["parent_version"],
+            commit_msg=row["commit_msg"],
+            created_at=_iso_to_dt(row["created_at"]),
+            nodes=[self._row_to_node(r) for r in node_rows],
+            edges=[self._row_to_edge(r) for r in edge_rows],
+        )
+
+    def get_snapshot_node(self, canvas_id: str, version: int, node_id: str) -> Node:
+        row = self._conn.execute(
+            """
+            SELECT * FROM snapshot_nodes
+             WHERE canvas_id = ? AND version = ? AND id = ?
+            """,
+            (canvas_id, version, node_id),
+        ).fetchone()
+        if row is None:
+            raise NotFoundError(
+                f"Node '{canvas_id}@v{version}:{node_id}' not found",
+                details={"canvas_id": canvas_id, "version": version, "node_id": node_id},
+            )
+        return self._row_to_node(row)
+
+    def delete_snapshot(self, canvas_id: str, version: int) -> None:
+        """Delete an immutable snapshot only if no capsules reference it."""
+        with self.transaction():
+            ref_row = self._conn.execute(
+                """
+                SELECT id FROM capsules
+                 WHERE source_canvas_id = ? AND source_version = ?
+                 LIMIT 1
+                """,
+                (canvas_id, version),
+            ).fetchone()
+            if ref_row is not None:
+                raise SnapshotInUseError(
+                    f"Cannot delete snapshot '{canvas_id}@v{version}': "
+                    f"referenced by capsule '{ref_row['id']}'",
+                    details={
+                        "canvas_id": canvas_id,
+                        "version": version,
+                        "capsule_id": ref_row["id"],
+                    },
+                )
+            cur = self._conn.execute(
+                "DELETE FROM snapshots WHERE canvas_id = ? AND version = ?",
+                (canvas_id, version),
+            )
+            if cur.rowcount == 0:
+                raise NotFoundError(
+                    f"Snapshot '{canvas_id}@v{version}' not found",
+                    details={"canvas_id": canvas_id, "version": version},
+                )
+
+    def resolve_node_ref(self, ref_uri: str) -> Node:
+        ref = NodeRef.parse(ref_uri)
+        if ref.version is None:
+            return self.get_working_node(ref.canvas_id, ref.node_id)
+        return self.get_snapshot_node(ref.canvas_id, ref.version, ref.node_id)
+
+    # ------------------------------------------------------------------
+    # Capsules & Containment Graph
+    # ------------------------------------------------------------------
+
+    def save_capsule(self, capsule: Capsule) -> Capsule:
+        with self.transaction():
+            self._conn.execute(
+                """
+                INSERT INTO capsules (
+                    id, source_canvas_id, source_version, contract_json,
+                    lint_warnings_json, system_caveat_refs_json, detail_index_json,
+                    node_stats_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    capsule.id,
+                    capsule.source_canvas_id,
+                    capsule.source_version,
+                    capsule.contract.model_dump_json(),
+                    json.dumps([w.model_dump() for w in capsule.lint_warnings], ensure_ascii=False),
+                    json.dumps(capsule.system_caveat_refs, ensure_ascii=False),
+                    json.dumps(capsule.detail_index, ensure_ascii=False),
+                    json.dumps(capsule.node_stats, ensure_ascii=False),
+                    _dt_to_iso(capsule.created_at),
+                ),
+            )
+        return capsule
+
+    def get_capsule(self, capsule_id: str) -> Capsule:
+        row = self._conn.execute("SELECT * FROM capsules WHERE id = ?", (capsule_id,)).fetchone()
+        if row is None:
+            raise NotFoundError(
+                f"Capsule '{capsule_id}' not found", details={"capsule_id": capsule_id}
+            )
+        return self._row_to_capsule(row)
+
+    def list_capsules(self, source_canvas_id: str | None = None) -> list[Capsule]:
+        if source_canvas_id is None:
+            rows = self._conn.execute("SELECT * FROM capsules ORDER BY created_at ASC").fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM capsules WHERE source_canvas_id = ? ORDER BY source_version ASC",
+                (source_canvas_id,),
+            ).fetchall()
+        return [self._row_to_capsule(r) for r in rows]
+
+    def record_capsule_import(self, imp: CapsuleImport) -> CapsuleImport:
+        with self.transaction():
+            self._conn.execute(
+                """
+                INSERT INTO capsule_imports (
+                    target_canvas_id, target_node_id, capsule_id, created_at
+                ) VALUES (?, ?, ?, ?)
+                """,
+                (
+                    imp.target_canvas_id,
+                    imp.target_node_id,
+                    imp.capsule_id,
+                    _dt_to_iso(imp.created_at),
+                ),
+            )
+        return imp
+
+    def list_canvas_imports(self, target_canvas_id: str) -> list[CapsuleImport]:
+        rows = self._conn.execute(
+            """
+            SELECT * FROM capsule_imports
+             WHERE target_canvas_id = ?
+             ORDER BY created_at ASC
+            """,
+            (target_canvas_id,),
+        ).fetchall()
+        return [
+            CapsuleImport(
+                target_canvas_id=r["target_canvas_id"],
+                target_node_id=r["target_node_id"],
+                capsule_id=r["capsule_id"],
+                created_at=_iso_to_dt(r["created_at"]),
+            )
+            for r in rows
+        ]
+
+    def list_containment_pairs(self) -> list[tuple[str, str]]:
+        """Return (container_canvas_id, contained_source_canvas_id) pairs across all imports."""
+        rows = self._conn.execute(
+            """
+            SELECT ci.target_canvas_id AS container_id,
+                   c.source_canvas_id AS contained_id
+              FROM capsule_imports ci
+              JOIN capsules c ON c.id = ci.capsule_id
+            """
+        ).fetchall()
+        return [(r["container_id"], r["contained_id"]) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Scope Grants
+    # ------------------------------------------------------------------
+
+    def grant_scope(self, grant: ScopeGrant) -> ScopeGrant:
+        with self.transaction():
+            self._conn.execute(
+                """
+                INSERT INTO scope_grants (agent_id, canvas_id, role, created_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(agent_id, canvas_id) DO UPDATE SET role = excluded.role
+                """,
+                (grant.agent_id, grant.canvas_id, grant.role, _dt_to_iso(grant.created_at)),
+            )
+        return grant
+
+    def get_scope_role(self, agent_id: str, canvas_id: str) -> ScopeRole | None:
+        row = self._conn.execute(
+            "SELECT role FROM scope_grants WHERE agent_id = ? AND canvas_id = ?",
+            (agent_id, canvas_id),
+        ).fetchone()
+        return row["role"] if row is not None else None
+
+    def list_accessible_canvas_ids(self, agent_id: str) -> list[str]:
+        rows = self._conn.execute(
+            "SELECT canvas_id FROM scope_grants WHERE agent_id = ? ORDER BY canvas_id ASC",
+            (agent_id,),
+        ).fetchall()
+        return [r["canvas_id"] for r in rows]
+
+    # ------------------------------------------------------------------
+    # Isolated UI View State (never modifies semantic working_rev!)
+    # ------------------------------------------------------------------
+
+    def upsert_view_state(self, view: NodeViewState) -> NodeViewState:
+        with self.transaction():
+            self._conn.execute(
+                """
+                INSERT INTO canvas_view_state (
+                    canvas_id, node_id, x, y, width, height,
+                    collapsed, pinned_by_user, color
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(canvas_id, node_id) DO UPDATE SET
+                    x = excluded.x,
+                    y = excluded.y,
+                    width = excluded.width,
+                    height = excluded.height,
+                    collapsed = excluded.collapsed,
+                    pinned_by_user = excluded.pinned_by_user,
+                    color = excluded.color
+                """,
+                (
+                    view.canvas_id,
+                    view.node_id,
+                    view.x,
+                    view.y,
+                    view.width,
+                    view.height,
+                    int(view.collapsed),
+                    int(view.pinned_by_user),
+                    view.color,
+                ),
+            )
+        return view
+
+    def list_view_states(self, canvas_id: str) -> list[NodeViewState]:
+        rows = self._conn.execute(
+            "SELECT * FROM canvas_view_state WHERE canvas_id = ?", (canvas_id,)
+        ).fetchall()
+        return [
+            NodeViewState(
+                canvas_id=r["canvas_id"],
+                node_id=r["node_id"],
+                x=r["x"],
+                y=r["y"],
+                width=r["width"],
+                height=r["height"],
+                collapsed=bool(r["collapsed"]),
+                pinned_by_user=bool(r["pinned_by_user"]),
+                color=r["color"],
+            )
+            for r in rows
+        ]
+
+    # ------------------------------------------------------------------
+    # Append-Only Events & Telemetry
+    # ------------------------------------------------------------------
+
+    def append_event(self, event: EventRecord) -> EventRecord:
+        with self.transaction():
+            cur = self._conn.execute(
+                """
+                INSERT INTO events (
+                    run_id, event_type, actor_id, canvas_id,
+                    payload_json, token_in, token_out, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event.run_id,
+                    event.event_type,
+                    event.actor_id,
+                    event.canvas_id,
+                    json.dumps(event.payload, ensure_ascii=False),
+                    event.token_in,
+                    event.token_out,
+                    _dt_to_iso(event.created_at),
+                ),
+            )
+            saved = event.model_copy(update={"seq": cur.lastrowid})
+        for sub in self._subscribers:
+            sub(saved)
+        return saved
+
+    def list_events(
+        self,
+        *,
+        canvas_id: str | None = None,
+        run_id: str | None = None,
+        since_seq: int = 0,
+    ) -> list[EventRecord]:
+        clauses = ["seq > ?"]
+        params: list[Any] = [since_seq]
+        if canvas_id is not None:
+            clauses.append("canvas_id = ?")
+            params.append(canvas_id)
+        if run_id is not None:
+            clauses.append("run_id = ?")
+            params.append(run_id)
+        sql = f"SELECT * FROM events WHERE {' AND '.join(clauses)} ORDER BY seq ASC"
+        rows = self._conn.execute(sql, params).fetchall()
+        return [
+            EventRecord(
+                seq=r["seq"],
+                run_id=r["run_id"],
+                event_type=r["event_type"],
+                actor_id=r["actor_id"],
+                canvas_id=r["canvas_id"],
+                payload=json.loads(r["payload_json"]),
+                token_in=r["token_in"],
+                token_out=r["token_out"],
+                created_at=_iso_to_dt(r["created_at"]),
+            )
+            for r in rows
+        ]
+
+    # ------------------------------------------------------------------
+    # Row Mappers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _row_to_canvas(row: sqlite3.Row) -> Canvas:
+        return Canvas(
+            id=row["id"],
+            title=row["title"],
+            description=row["description"],
+            working_rev=row["working_rev"],
+            latest_version=row["latest_version"],
+            owner_scope=row["owner_scope"],
+            created_at=_iso_to_dt(row["created_at"]),
+            updated_at=_iso_to_dt(row["updated_at"]),
+        )
+
+    @staticmethod
+    def _row_to_node(row: sqlite3.Row) -> Node:
+        return Node(
+            id=row["id"],
+            canvas_id=row["canvas_id"],
+            kind=row["kind"],
+            title=row["title"],
+            content=row["content"],
+            source_ref=row["source_ref"],
+            status=row["status"],
+            metadata=json.loads(row["metadata_json"]),
+            created_at=_iso_to_dt(row["created_at"]),
+            updated_at=_iso_to_dt(row["updated_at"]),
+        )
+
+    @staticmethod
+    def _row_to_edge(row: sqlite3.Row) -> Edge:
+        return Edge(
+            id=row["id"],
+            canvas_id=row["canvas_id"],
+            src_ref=row["src_ref"],
+            dst_ref=row["dst_ref"],
+            relation=row["relation"],
+            status=row["status"],
+            rationale=row["rationale"],
+            created_at=_iso_to_dt(row["created_at"]),
+        )
+
+    @staticmethod
+    def _row_to_capsule(row: sqlite3.Row) -> Capsule:
+        return Capsule(
+            id=row["id"],
+            source_canvas_id=row["source_canvas_id"],
+            source_version=row["source_version"],
+            contract=CapsuleContract.model_validate_json(row["contract_json"]),
+            lint_warnings=[
+                LintWarning.model_validate(w) for w in json.loads(row["lint_warnings_json"])
+            ],
+            system_caveat_refs=json.loads(row["system_caveat_refs_json"]),
+            detail_index=json.loads(row["detail_index_json"]),
+            node_stats=json.loads(row["node_stats_json"]),
+            created_at=_iso_to_dt(row["created_at"]),
+        )
