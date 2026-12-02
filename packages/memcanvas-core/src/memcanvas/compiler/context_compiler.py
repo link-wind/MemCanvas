@@ -59,6 +59,7 @@ class ContextCompiler:
         token_budget: int = 2000,
         config: CompilerConfig | None = None,
         run_id: str | None = None,
+        exclude_capsule_ids: set[str] | None = None,
     ) -> CompiledContext:
         self._scope.require(actor_id, canvas_id, "read")
         cfg = config or self.config
@@ -85,10 +86,12 @@ class ContextCompiler:
                 degree[dst.node_id] += 2 if edge.relation in ("contradicts", "qualifies") else 1
         max_degree = max(degree.values(), default=1)
 
-        # Generate Expansion Hints for imported capsules.
+        # Generate Expansion Hints for imported capsules (skipping already-expanded ones).
         hints: list[ExpansionHint] = []
         if cfg.enable_expansion_hints:
-            hints = self._compute_expansion_hints(canvas_id, query_terms)
+            hints = self._compute_expansion_hints(
+                canvas_id, query_terms, exclude_capsule_ids=exclude_capsule_ids
+            )
 
         # Score nodes with normalized interpretable formula.
         node_costs = {n.id: max(1, estimate_tokens(self._render_node(n))) for n in nodes}
@@ -127,7 +130,7 @@ class ContextCompiler:
         # Reserve budget for high-signal Expansion Hints (rendered incrementally).
         hint_lines = self._render_hint_lines(hints)
         reserved_hint_budget = min(
-            estimate_tokens("\n".join(hint_lines)) if hint_lines else 0,
+            estimate_tokens("## Expansion Hints\n" + "\n".join(hint_lines)) if hint_lines else 0,
             max(0, (token_budget - used_tokens) // 3),
         )
         node_budget = max(0, token_budget - used_tokens - reserved_hint_budget)
@@ -236,10 +239,15 @@ class ContextCompiler:
         self,
         canvas_id: str,
         query_terms: set[str],
+        *,
+        exclude_capsule_ids: set[str] | None = None,
     ) -> list[ExpansionHint]:
         hints: list[ExpansionHint] = []
+        excluded = exclude_capsule_ids or set()
         imports = self._store.list_canvas_imports(canvas_id)
         for imp in imports:
+            if imp.capsule_id in excluded:
+                continue
             cap = self._store.get_capsule(imp.capsule_id)
             matched_terms: list[str] = []
             candidate_nodes: set[str] = set()
@@ -292,13 +300,28 @@ class ContextCompiler:
 
     @staticmethod
     def _render_hint_lines(hints: list[ExpansionHint]) -> list[str]:
-        # Prioritize capsules with undisclosed system caveats first.
+        # Prioritize capsules with undisclosed system caveats and strongest query term matches.
         ordered = sorted(
             hints,
-            key=lambda h: (0 if "caveat/contradiction" in h.reason else 1, h.capsule_id),
+            key=lambda h: (
+                0 if "caveat/contradiction" in h.reason else 1,
+                -len(h.matched_terms),
+                h.capsule_id,
+            ),
         )
-        return [
-            f"- Capsule {h.capsule_id} (node {h.capsule_node_id}): {h.reason} "
-            f"[{', '.join(h.candidate_node_ids[:4])}]"
-            for h in ordered
-        ]
+        lines: list[str] = []
+        for h in ordered:
+            parts: list[str] = []
+            if "caveat/contradiction" in h.reason:
+                caveat_seg = h.reason.split("has ", 1)[-1].replace(
+                    "undisclosed caveat/contradiction ref(s)", "caveat(s)"
+                )
+                parts.append(caveat_seg)
+            if h.matched_terms:
+                parts.append(f"terms=[{', '.join(h.matched_terms[:4])}]")
+            if h.candidate_node_ids:
+                parts.append(f"nodes=[{', '.join(h.candidate_node_ids[:3])}]")
+            lines.append(
+                f"- Capsule {h.capsule_id} (node {h.capsule_node_id}): {'; '.join(parts)}"
+            )
+        return lines

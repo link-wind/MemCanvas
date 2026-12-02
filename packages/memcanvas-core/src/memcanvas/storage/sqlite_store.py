@@ -169,46 +169,63 @@ class SQLiteStore:
     # ------------------------------------------------------------------
 
     def upsert_working_node(self, node: Node, expected_rev: int) -> tuple[Node, int]:
-        with self.transaction():
-            new_rev = self.bump_working_rev(node.canvas_id, expected_rev)
-            existing = self._conn.execute(
-                "SELECT created_at FROM working_nodes WHERE canvas_id = ? AND id = ?",
-                (node.canvas_id, node.id),
-            ).fetchone()
-            created_at = _iso_to_dt(existing["created_at"]) if existing else node.created_at
-            updated_at = utc_now()
-            saved = node.model_copy(update={"created_at": created_at, "updated_at": updated_at})
+        saved, new_rev = self.upsert_working_nodes_batch(node.canvas_id, [node], expected_rev)
+        return saved[0], new_rev
 
-            self._conn.execute(
-                """
-                INSERT INTO working_nodes (
-                    canvas_id, id, kind, title, content, source_ref,
-                    status, metadata_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(canvas_id, id) DO UPDATE SET
-                    kind = excluded.kind,
-                    title = excluded.title,
-                    content = excluded.content,
-                    source_ref = excluded.source_ref,
-                    status = excluded.status,
-                    metadata_json = excluded.metadata_json,
-                    updated_at = excluded.updated_at
-                """,
-                (
-                    saved.canvas_id,
-                    saved.id,
-                    saved.kind,
-                    saved.title,
-                    saved.content,
-                    saved.source_ref,
-                    saved.status,
-                    json.dumps(saved.metadata, ensure_ascii=False),
-                    _dt_to_iso(saved.created_at),
-                    _dt_to_iso(saved.updated_at),
-                ),
-            )
-            self._sync_fts_node(saved)
-        return saved, new_rev
+    def upsert_working_nodes_batch(
+        self,
+        canvas_id: str,
+        nodes: list[Node],
+        expected_rev: int,
+    ) -> tuple[list[Node], int]:
+        with self.transaction():
+            new_rev = self.bump_working_rev(canvas_id, expected_rev)
+            saved_list: list[Node] = []
+            for node in nodes:
+                existing = self._conn.execute(
+                    "SELECT created_at FROM working_nodes WHERE canvas_id = ? AND id = ?",
+                    (canvas_id, node.id),
+                ).fetchone()
+                created_at = _iso_to_dt(existing["created_at"]) if existing else node.created_at
+                updated_at = utc_now()
+                saved = node.model_copy(
+                    update={
+                        "canvas_id": canvas_id,
+                        "created_at": created_at,
+                        "updated_at": updated_at,
+                    }
+                )
+                self._conn.execute(
+                    """
+                    INSERT INTO working_nodes (
+                        canvas_id, id, kind, title, content, source_ref,
+                        status, metadata_json, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(canvas_id, id) DO UPDATE SET
+                        kind = excluded.kind,
+                        title = excluded.title,
+                        content = excluded.content,
+                        source_ref = excluded.source_ref,
+                        status = excluded.status,
+                        metadata_json = excluded.metadata_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        saved.canvas_id,
+                        saved.id,
+                        saved.kind,
+                        saved.title,
+                        saved.content,
+                        saved.source_ref,
+                        saved.status,
+                        json.dumps(saved.metadata, ensure_ascii=False),
+                        _dt_to_iso(saved.created_at),
+                        _dt_to_iso(saved.updated_at),
+                    ),
+                )
+                self._sync_fts_node(saved)
+                saved_list.append(saved)
+        return saved_list, new_rev
 
     def delete_working_node(self, canvas_id: str, node_id: str, expected_rev: int) -> int:
         with self.transaction():

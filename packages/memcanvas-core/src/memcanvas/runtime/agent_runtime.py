@@ -90,9 +90,12 @@ class AgentRuntime:
         traces: list[StepTrace] = []
         final_answer = ""
         terminated_reason = "max_steps"
+        expanded_capsule_ids: list[str] = list(task_state.expanded_capsule_ids)
 
         for step in range(1, max_steps + 1):
-            cur_state = task_state.model_copy(update={"step": step})
+            cur_state = task_state.model_copy(
+                update={"step": step, "expanded_capsule_ids": list(expanded_capsule_ids)}
+            )
             compiled = self.backend.compile_working_context(agent_id, cur_state, working_budget)
             tracker.record_context_compile(compiled.estimated_tokens)
 
@@ -145,6 +148,10 @@ class AgentRuntime:
                     or call.name == "read_file"
                     or bool(res.data.get("expanded_capsule_id"))
                 )
+                if res.ok:
+                    exp_cid = res.data.get("expanded_capsule_id")
+                    if isinstance(exp_cid, str) and exp_cid not in expanded_capsule_ids:
+                        expanded_capsule_ids.append(exp_cid)
                 tracker.record_tool_call(
                     call.name,
                     output_tokens=out_tokens,
@@ -174,6 +181,51 @@ class AgentRuntime:
                 terminated_reason = "token_budget_exceeded"
                 final_answer = response.content.strip()
                 break
+
+        # If tool turns exhausted before a final text answer, grant one tool-free synthesis turn.
+        if terminated_reason != "completed" and _extract_json_object(final_answer) is None:
+            cur_state = task_state.model_copy(
+                update={
+                    "step": len(traces) + 1,
+                    "expanded_capsule_ids": list(expanded_capsule_ids),
+                }
+            )
+            compiled = self.backend.compile_working_context(agent_id, cur_state, working_budget)
+            final_messages = [
+                ChatMessage(role="system", content=self.system_prompt),
+                ChatMessage(
+                    role="system",
+                    content=f"## Current Working Memory (budget={working_budget})\n{compiled.text}",
+                ),
+                *history,
+                ChatMessage(
+                    role="user",
+                    content=(
+                        "Tool budget exhausted. Do NOT request more tools. "
+                        "Synthesize and return ONLY the final valid JSON answer now "
+                        "using all evidence already gathered."
+                    ),
+                ),
+            ]
+            resp_final = self.provider.generate(final_messages, [])
+            tracker.record_llm_call(
+                prompt_tokens=resp_final.prompt_tokens,
+                completion_tokens=resp_final.completion_tokens,
+                cache_hit_tokens=resp_final.cache_hit_tokens,
+                reasoning_tokens=resp_final.reasoning_tokens,
+                latency_ms=resp_final.latency_ms,
+            )
+            if resp_final.content.strip():
+                final_answer = resp_final.content.strip()
+            traces.append(
+                StepTrace(
+                    step=len(traces) + 1,
+                    compiled_tokens=compiled.estimated_tokens,
+                    expansion_hint_count=len(compiled.expansion_hints),
+                    omitted_ref_count=len(compiled.omitted_refs),
+                    assistant_content=final_answer,
+                )
+            )
 
         parsed = _extract_json_object(final_answer)
         return AgentRunResult(

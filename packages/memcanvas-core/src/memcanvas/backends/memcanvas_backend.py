@@ -58,6 +58,7 @@ class MemCanvasBackend:
             token_budget=budget,
             config=self._compiler_cfg,
             run_id=task_state.task_id,
+            exclude_capsule_ids=set(task_state.expanded_capsule_ids),
         )
 
     def get_tool_specs(self, agent_id: str) -> list[ToolSpec]:
@@ -65,7 +66,10 @@ class MemCanvasBackend:
         tools = [
             ToolSpec(
                 name="upsert_node",
-                description="Create or update a node in a canvas using optimistic concurrency.",
+                description=(
+                    "Create or update one or multiple nodes in a canvas in a single atomic "
+                    "revision bump (pass either kind/title OR nodes=[...] for batch writes)."
+                ),
                 parameters_schema={
                     "type": "object",
                     "properties": {
@@ -79,8 +83,25 @@ class MemCanvasBackend:
                         "title": {"type": "string"},
                         "content": {"type": "string"},
                         "source_ref": {"type": "string"},
+                        "nodes": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "node_id": {"type": "string"},
+                                    "kind": {
+                                        "type": "string",
+                                        "enum": ["evidence", "claim", "decision", "question"],
+                                    },
+                                    "title": {"type": "string"},
+                                    "content": {"type": "string"},
+                                    "source_ref": {"type": "string"},
+                                },
+                                "required": ["kind", "title"],
+                            },
+                        },
                     },
-                    "required": ["canvas_id", "expected_rev", "kind", "title"],
+                    "required": ["canvas_id", "expected_rev"],
                 },
             ),
             ToolSpec(
@@ -128,8 +149,9 @@ class MemCanvasBackend:
             ToolSpec(
                 name="inspect",
                 description=(
-                    "Inspect a NodeRef (optionally with neighbors) OR expand an imported "
-                    "Capsule recursively under a token budget."
+                    "Inspect a NodeRef, resolve a document provenance source_ref "
+                    "(e.g. 'arxiv_2603_03296#p1_c1'), OR expand an imported Capsule "
+                    "recursively under a token budget."
                 ),
                 parameters_schema={
                     "type": "object",
@@ -221,6 +243,14 @@ class MemCanvasBackend:
 
     def _dispatch(self, agent_id: str, tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
         if tool_name == "upsert_node":
+            if args.get("nodes"):
+                saved_nodes, new_rev = self.workspace.canvas.upsert_nodes_batch(
+                    agent_id,
+                    args["canvas_id"],
+                    expected_rev=int(args["expected_rev"]),
+                    nodes=list(args["nodes"]),
+                )
+                return {"node_ids": [n.id for n in saved_nodes], "revision": new_rev}
             node, new_rev = self.workspace.canvas.upsert_node(
                 agent_id,
                 args["canvas_id"],
@@ -308,6 +338,20 @@ class MemCanvasBackend:
             node_ref = args.get("node_ref")
             if not node_ref:
                 raise MemCanvasError("inspect requires either 'capsule_id' or 'node_ref'")
+            # Support 3rd-tier provenance drill-down directly into indexed PDF/Markdown chunks!
+            if "#" in str(node_ref) and "@" not in str(node_ref):
+                resolved = self.workspace.store.resolve_source_ref(str(node_ref))
+                if resolved is not None:
+                    doc, chunk, window = resolved
+                    return {
+                        "source_ref": chunk.source_ref,
+                        "document_id": doc.id,
+                        "document_title": doc.title,
+                        "page_no": chunk.page_no,
+                        "section": chunk.section,
+                        "text": chunk.text,
+                        "surrounding_refs": [c.source_ref for c in window],
+                    }
             node = self.workspace.canvas.read_node(
                 agent_id, node_ref, via_canvas_id=args.get("via_canvas_id")
             )

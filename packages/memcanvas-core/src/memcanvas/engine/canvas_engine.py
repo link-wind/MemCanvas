@@ -117,6 +117,46 @@ class CanvasEngine:
         )
         return saved, new_rev
 
+    def upsert_nodes_batch(
+        self,
+        actor_id: str,
+        canvas_id: str,
+        *,
+        expected_rev: int,
+        nodes: list[dict[str, Any]],
+        run_id: str | None = None,
+    ) -> tuple[list[Node], int]:
+        """Atomically create or update multiple nodes in a single optimistic revision bump."""
+        self._scope.require(actor_id, canvas_id, "write")
+        to_save: list[Node] = []
+        for item in nodes:
+            to_save.append(
+                Node(
+                    id=item.get("node_id") or _new_id("n"),
+                    canvas_id=canvas_id,
+                    kind=item["kind"],
+                    title=item["title"],
+                    content=item.get("content", ""),
+                    source_ref=item.get("source_ref"),
+                    status=item.get("status", "active"),
+                    metadata=item.get("metadata") or {},
+                )
+            )
+        saved_list, new_rev = self._store.upsert_working_nodes_batch(
+            canvas_id, to_save, expected_rev
+        )
+        for saved in saved_list:
+            self._store.append_event(
+                EventRecord(
+                    run_id=run_id,
+                    event_type="canvas.node_upserted",
+                    actor_id=actor_id,
+                    canvas_id=canvas_id,
+                    payload={"node_id": saved.id, "kind": saved.kind, "rev": new_rev},
+                )
+            )
+        return saved_list, new_rev
+
     def link_nodes(
         self,
         actor_id: str,

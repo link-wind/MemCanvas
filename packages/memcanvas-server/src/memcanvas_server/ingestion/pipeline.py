@@ -235,13 +235,14 @@ def ingest_arxiv(
         with urllib.request.urlopen(req_pdf, timeout=timeout_seconds) as res:
             pdf_bytes = res.read()
         if pdf_bytes.startswith(b"%PDF"):
+            resolved_meta_title = title if title != f"arXiv:{arxiv_id}" else None
             return ingest_pdf_bytes(
                 store,
                 corpus_dir,
-                filename=f"{arxiv_id}.pdf",
+                filename=f"arXiv:{arxiv_id}.pdf",
                 raw_bytes=pdf_bytes,
                 doc_id=did,
-                title=title,
+                title=resolved_meta_title,
                 authors=authors,
                 source_type="arxiv",
                 source_uri=abs_url,
