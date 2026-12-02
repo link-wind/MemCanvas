@@ -385,7 +385,7 @@ class CompositionEngine:
                         nested_cap_id = node.metadata.get("capsule_id")
                         if isinstance(nested_cap_id, str):
                             nested_to_expand.append(self._store.get_capsule(nested_cap_id))
-                else:
+                elif node.id in system_caveat_ids or node.id in exported_set:
                     omitted_node_ids.append(
                         NodeRef(
                             canvas_id=cap.source_canvas_id,

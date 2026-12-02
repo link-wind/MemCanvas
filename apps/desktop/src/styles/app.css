@@ -314,12 +314,33 @@ body,
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   color: var(--text-2);
   background: var(--bg-3);
+  border: none;
   padding: 1px 5px;
   border-radius: 4px;
   max-width: 135px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.mc-source-clickable {
+  cursor: pointer;
+  color: #7dd3fc;
+}
+.mc-source-clickable:hover {
+  background: #0c4a6e;
+  color: #e0f2fe;
+}
+.mc-chunk-highlight {
+  background: #082f49;
+  border: 1px solid #38bdf8;
+  border-radius: 6px;
+  padding: 8px;
+}
+.mc-chunk-normal {
+  background: var(--bg-1);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px;
 }
 
 .mc-node-title {

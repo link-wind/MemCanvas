@@ -6,9 +6,17 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import (
+    FastAPI,
+    File,
+    HTTPException,
+    Request,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from memcanvas.backends import MemCanvasBackend
@@ -27,16 +35,19 @@ from memcanvas.domain.models import NodeViewState
 from memcanvas.runtime import AgentRuntime, TaskState
 
 from memcanvas_server.demo import seed_scientific_demo
+from memcanvas_server.ingestion import ingest_arxiv, ingest_markdown_text, ingest_pdf_bytes
 from memcanvas_server.schemas import (
     AgentRunRequest,
     CompileContextRequest,
     CreateCanvasRequest,
     ExpandCapsuleRequest,
     ImportCapsuleRequest,
+    IngestArxivRequest,
     LinkEdgesRequest,
     OpenWorkspaceRequest,
     PackCanvasRequest,
     SaveViewStateRequest,
+    SearchCorpusRequest,
     UpsertNodeRequest,
 )
 from memcanvas_server.state import ServerState
@@ -311,6 +322,102 @@ def create_app(
             conflict_aware=req.conflict_aware,
         )
         return res.model_dump(mode="json")
+
+    # ------------------------------------------------------------------
+    # Local Literature Corpus (PDF / Markdown / arXiv Ingestion & Provenance)
+    # ------------------------------------------------------------------
+
+    @app.get("/api/corpus/documents")
+    def list_documents() -> list[dict[str, Any]]:
+        return [d.model_dump(mode="json") for d in state.workspace.store.list_documents()]
+
+    @app.get("/api/corpus/documents/{doc_id}")
+    def get_document_detail(doc_id: str) -> dict[str, Any]:
+        doc = state.workspace.store.get_document(doc_id)
+        chunks = state.workspace.store.list_doc_chunks(doc_id)
+        return {
+            "document": doc.model_dump(mode="json"),
+            "chunks": [c.model_dump(mode="json") for c in chunks],
+        }
+
+    @app.post("/api/corpus/upload")
+    async def upload_document(file: Annotated[UploadFile, File()]) -> dict[str, Any]:
+        filename = file.filename or "document.txt"
+        raw = await file.read()
+        corpus_dir = state.workspace_dir / "corpus"
+        lower = filename.lower()
+        if lower.endswith(".pdf"):
+            doc, chunks = await asyncio.to_thread(
+                ingest_pdf_bytes,
+                state.workspace.store,
+                corpus_dir,
+                filename=filename,
+                raw_bytes=raw,
+            )
+        else:
+            text = raw.decode("utf-8", errors="replace")
+            doc, chunks = await asyncio.to_thread(
+                ingest_markdown_text,
+                state.workspace.store,
+                corpus_dir,
+                title=Path(filename).stem,
+                text=text,
+                source_type="markdown" if lower.endswith(".md") else "text",
+                filename=filename,
+            )
+        return {
+            "document": doc.model_dump(mode="json"),
+            "chunk_count": len(chunks),
+        }
+
+    @app.post("/api/corpus/arxiv")
+    async def fetch_arxiv_document(req: IngestArxivRequest) -> dict[str, Any]:
+        corpus_dir = state.workspace_dir / "corpus"
+        try:
+            doc, chunks = await asyncio.to_thread(
+                ingest_arxiv,
+                state.workspace.store,
+                corpus_dir,
+                req.arxiv_id,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "document": doc.model_dump(mode="json"),
+            "chunk_count": len(chunks),
+        }
+
+    @app.post("/api/corpus/search")
+    def search_corpus(req: SearchCorpusRequest) -> dict[str, Any]:
+        hits = state.workspace.store.search_doc_chunks(
+            req.query, doc_ids=req.doc_ids, limit=req.limit
+        )
+        return {
+            "hits": [
+                {
+                    "document": d.model_dump(mode="json"),
+                    "chunk": c.model_dump(mode="json"),
+                    "source_ref": c.source_ref,
+                    "score": round(score, 4),
+                }
+                for d, c, score in hits
+            ]
+        }
+
+    @app.get("/api/corpus/resolve")
+    def resolve_source_ref(source_ref: str) -> dict[str, Any]:
+        resolved = state.workspace.store.resolve_source_ref(source_ref)
+        if resolved is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"未在本地文献库中找到出处 '{source_ref}'",
+            )
+        doc, target, context_chunks = resolved
+        return {
+            "document": doc.model_dump(mode="json"),
+            "target_chunk": target.model_dump(mode="json"),
+            "context_chunks": [c.model_dump(mode="json") for c in context_chunks],
+        }
 
     # ------------------------------------------------------------------
     # Provider Gateway Discovery & Live Agent Execution

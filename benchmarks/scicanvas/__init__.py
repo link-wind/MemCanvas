@@ -1,5 +1,6 @@
 from benchmarks.scicanvas.generator import build_scaled_tasks
 from benchmarks.scicanvas.loader import materialize_task
+from benchmarks.scicanvas.multi_capsule import build_multi_capsule_tasks
 from benchmarks.scicanvas.schema import (
     ConflictCriterion,
     PaperNodeSpec,
@@ -19,6 +20,7 @@ __all__ = [
     "TaskGroundTruth",
     "TaskScore",
     "TopicSpec",
+    "build_multi_capsule_tasks",
     "build_scaled_tasks",
     "get_seed_tasks",
     "materialize_task",

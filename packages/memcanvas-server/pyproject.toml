@@ -10,6 +10,8 @@ requires-python = ">=3.12"
 dependencies = [
     "memcanvas-core",
     "fastapi>=0.115.0",
+    "pypdf>=5.0.0",
+    "python-multipart>=0.0.18",
     "uvicorn[standard]>=0.32.0",
 ]
 

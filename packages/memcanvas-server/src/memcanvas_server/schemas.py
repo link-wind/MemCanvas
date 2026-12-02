@@ -105,3 +105,13 @@ class AgentRunRequest(BaseModel):
     working_budget: int = 800
     max_steps: int = 6
     actor_id: str = "human"
+
+
+class IngestArxivRequest(BaseModel):
+    arxiv_id: str = Field(min_length=1)
+
+
+class SearchCorpusRequest(BaseModel):
+    query: str = Field(min_length=1)
+    doc_ids: list[str] | None = None
+    limit: int = 12

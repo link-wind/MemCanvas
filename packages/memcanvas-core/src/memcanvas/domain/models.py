@@ -195,6 +195,38 @@ class NodeViewState(BaseModel):
     color: str | None = None
 
 
+DocSourceType = Literal["pdf", "arxiv", "markdown", "text"]
+
+
+class Document(BaseModel):
+    """Local ingested scientific paper or reference document in workspace corpus/."""
+
+    id: str
+    title: str
+    authors: list[str] = Field(default_factory=list)
+    source_type: DocSourceType = "markdown"
+    source_uri: str = ""
+    file_path: str = ""
+    page_count: int = 1
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime = Field(default_factory=utc_now)
+
+
+class DocChunk(BaseModel):
+    """Indexed paragraph/section excerpt supporting clickable evidence provenance."""
+
+    doc_id: str
+    chunk_id: str
+    page_no: int = 1
+    section: str = ""
+    text: str
+    token_count: int = 0
+
+    @property
+    def source_ref(self) -> str:
+        return f"{self.doc_id}#{self.chunk_id}"
+
+
 class EventRecord(BaseModel):
     seq: int | None = None
     run_id: str | None = None

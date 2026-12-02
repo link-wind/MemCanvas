@@ -18,6 +18,7 @@ export interface CanvasFlowNodeData extends Record<string, unknown> {
   highlighted?: boolean;
   locale: Locale;
   onExpandCapsule?: (capsuleId: string) => void;
+  onOpenSourceRef?: (sourceRef: string) => void;
 }
 
 const KIND_STYLE: Record<NodeModel["kind"], { badgeClass: string; borderClass: string }> = {
@@ -44,7 +45,8 @@ function KindIcon({ kind }: { kind: NodeModel["kind"] }) {
 }
 
 export function CanvasNodeCard({ data, selected }: NodeProps) {
-  const { node, capsule, highlighted, locale, onExpandCapsule } = data as CanvasFlowNodeData;
+  const { node, capsule, highlighted, locale, onExpandCapsule, onOpenSourceRef } =
+    data as CanvasFlowNodeData;
   const t = TRANSLATIONS[locale || "zh"];
   const style = KIND_STYLE[node.kind];
   const caveatCount = capsule ? capsule.system_caveat_refs.length : 0;
@@ -64,7 +66,19 @@ export function CanvasNodeCard({ data, selected }: NodeProps) {
           <KindIcon kind={node.kind} />
           {t.nodeKinds[node.kind]}
         </span>
-        {node.source_ref && <span className="mc-source-pill">{node.source_ref}</span>}
+        {node.source_ref && (
+          <button
+            type="button"
+            className="mc-source-pill mc-source-clickable nodrag"
+            title={node.source_ref}
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenSourceRef?.(node.source_ref!);
+            }}
+          >
+            {node.source_ref}
+          </button>
+        )}
       </div>
 
       <div className="mc-node-title">{node.title}</div>

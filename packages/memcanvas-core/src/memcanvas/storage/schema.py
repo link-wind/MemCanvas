@@ -167,4 +167,36 @@ CREATE VIRTUAL TABLE IF NOT EXISTS fts_nodes USING fts5(
     source_ref,
     tokenize='unicode61'
 );
+
+CREATE TABLE IF NOT EXISTS documents (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    authors_json TEXT NOT NULL DEFAULT '[]',
+    source_type TEXT NOT NULL DEFAULT 'markdown',
+    source_uri TEXT NOT NULL DEFAULT '',
+    file_path TEXT NOT NULL DEFAULT '',
+    page_count INTEGER NOT NULL DEFAULT 1,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS doc_chunks (
+    doc_id TEXT NOT NULL,
+    chunk_id TEXT NOT NULL,
+    page_no INTEGER NOT NULL DEFAULT 1,
+    section TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL,
+    token_count INTEGER NOT NULL DEFAULT 0,
+    seq_order INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (doc_id, chunk_id),
+    FOREIGN KEY (doc_id) REFERENCES documents(id) ON DELETE CASCADE
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS fts_chunks USING fts5(
+    doc_id UNINDEXED,
+    chunk_id UNINDEXED,
+    section,
+    text,
+    tokenize='unicode61'
+);
 """

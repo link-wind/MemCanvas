@@ -30,6 +30,7 @@ interface CanvasBoardProps {
     items: Array<{ node_id: string; x: number; y: number; pinned_by_user: boolean }>
   ) => void;
   onExpandCapsule: (capsuleId: string) => void;
+  onOpenSourceRef: (sourceRef: string) => void;
   onCloseExpand: () => void;
 }
 
@@ -53,6 +54,7 @@ export function CanvasBoard({
   onSelectNode,
   onSavePositions,
   onExpandCapsule,
+  onOpenSourceRef,
   onCloseExpand,
 }: CanvasBoardProps) {
   const t = TRANSLATIONS[locale];
@@ -96,6 +98,7 @@ export function CanvasBoard({
             highlighted: highlightedNodeIds.has(n.id),
             locale,
             onExpandCapsule,
+            onOpenSourceRef,
           },
         };
       });
@@ -105,7 +108,7 @@ export function CanvasBoard({
     return () => {
       cancelled = true;
     };
-  }, [detail, locale, selectedNodeId, highlightedNodeIds, onExpandCapsule]);
+  }, [detail, locale, selectedNodeId, highlightedNodeIds, onExpandCapsule, onOpenSourceRef]);
 
   const flowEdges: Edge[] = useMemo(() => {
     const validIds = new Set(detail.nodes.map((n) => n.id));
@@ -272,7 +275,15 @@ export function CanvasBoard({
                     <span className={`mc-kind-badge badge-${n.kind}`}>
                       {t.nodeKinds[n.kind]}
                     </span>
-                    {n.source_ref && <span className="mc-source-pill">{n.source_ref}</span>}
+                    {n.source_ref && (
+                      <button
+                        type="button"
+                        className="mc-source-pill mc-source-clickable"
+                        onClick={() => onOpenSourceRef(n.source_ref!)}
+                      >
+                        {n.source_ref}
+                      </button>
+                    )}
                   </div>
                   <div className="mc-mini-card-title">{n.title}</div>
                   <div className="mc-mini-card-body">{n.content}</div>

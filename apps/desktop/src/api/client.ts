@@ -6,10 +6,13 @@ import type {
   CapsuleContract,
   CapsuleModel,
   CompiledContext,
+  CorpusSearchHit,
   DiscoveredModel,
+  DocumentModel,
   EdgeRelation,
   ExpandResult,
   NodeKind,
+  ResolvedSourceRef,
   ServerEvent,
   WorkspaceInfo,
 } from "./types";
@@ -163,6 +166,46 @@ export class MemCanvasApiClient {
 
   listModels(provider = "magpie"): Promise<{ provider: string; models: DiscoveredModel[] }> {
     return this.request(`/api/models?provider=${encodeURIComponent(provider)}`);
+  }
+
+  listDocuments(): Promise<DocumentModel[]> {
+    return this.request("/api/corpus/documents");
+  }
+
+  async uploadDocument(file: File): Promise<{ document: DocumentModel; chunk_count: number }> {
+    const form = new FormData();
+    form.append("file", file);
+    const headers: Record<string, string> = {};
+    if (this.conn.token) {
+      headers.Authorization = `Bearer ${this.conn.token}`;
+    }
+    const res = await fetch(`${this.conn.baseUrl}/api/corpus/upload`, {
+      method: "POST",
+      headers,
+      body: form,
+    });
+    if (!res.ok) {
+      throw new Error(`上传失败 (HTTP ${res.status})`);
+    }
+    return (await res.json()) as { document: DocumentModel; chunk_count: number };
+  }
+
+  ingestArxiv(arxivId: string): Promise<{ document: DocumentModel; chunk_count: number }> {
+    return this.request("/api/corpus/arxiv", {
+      method: "POST",
+      body: JSON.stringify({ arxiv_id: arxivId }),
+    });
+  }
+
+  searchCorpus(query: string, limit = 10): Promise<{ hits: CorpusSearchHit[] }> {
+    return this.request("/api/corpus/search", {
+      method: "POST",
+      body: JSON.stringify({ query, limit }),
+    });
+  }
+
+  resolveSourceRef(sourceRef: string): Promise<ResolvedSourceRef> {
+    return this.request(`/api/corpus/resolve?source_ref=${encodeURIComponent(sourceRef)}`);
   }
 
   runAgent(

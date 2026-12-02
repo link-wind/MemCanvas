@@ -164,3 +164,36 @@ export interface ServerEvent {
   canvas_id?: string | null;
   payload?: Record<string, unknown>;
 }
+
+export interface DocumentModel {
+  id: string;
+  title: string;
+  authors: string[];
+  source_type: "pdf" | "arxiv" | "markdown" | "text";
+  source_uri: string;
+  file_path: string;
+  page_count: number;
+  created_at: string;
+}
+
+export interface DocChunkModel {
+  doc_id: string;
+  chunk_id: string;
+  page_no: number;
+  section: string;
+  text: string;
+  token_count: number;
+}
+
+export interface CorpusSearchHit {
+  document: DocumentModel;
+  chunk: DocChunkModel;
+  source_ref: string;
+  score: number;
+}
+
+export interface ResolvedSourceRef {
+  document: DocumentModel;
+  target_chunk: DocChunkModel;
+  context_chunks: DocChunkModel[];
+}

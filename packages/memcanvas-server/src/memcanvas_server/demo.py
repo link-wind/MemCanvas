@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
-from memcanvas.domain.models import CapsuleContract, ContractClaim, NodeViewState
+from memcanvas.domain.models import (
+    CapsuleContract,
+    ContractClaim,
+    DocChunk,
+    Document,
+    NodeViewState,
+)
+from memcanvas.engine.composition import estimate_tokens
 from memcanvas.workspace import MemCanvasWorkspace
 
 
@@ -274,5 +281,96 @@ def seed_scientific_demo(ws: MemCanvasWorkspace, *, actor_id: str = "human") -> 
     ]
     for vs in initial_layouts:
         ws.store.upsert_view_state(vs)
+
+    # 4. Seed provenance literature chunks so clicking P-ALG/P-SYS badges opens original text.
+    demo_docs = [
+        (
+            "P-ALG-1",
+            "HeliosIndex: Spectral Sparse-Graph Indexing for Multi-Hop Retrieval",
+            ["L. Chen", "M. Park"],
+            "sec4",
+            (
+                "Section 4. Main Results: HeliosIndex achieves 93.4% recall@10 on static "
+                "multi-hop scientific citation graphs (5k-node benchmark), outperforming BM25 "
+                "and flat dense retrieval by +8.2 points."
+            ),
+        ),
+        (
+            "P-ALG-2",
+            "VortexTree: Logarithmic Streaming Updates for Dynamic Research Graphs",
+            ["S. Patel", "Y. Wu"],
+            "table2",
+            (
+                "Table 2. Dynamic Scaling Results: Up to 200k streaming nodes, VortexTree "
+                "maintains 89.1% recall@10 with O(log N) incremental inserts, 11ms p99 update "
+                "latency, and 14GB single-GPU VRAM footprint."
+            ),
+        ),
+        (
+            "P-ALG-3",
+            "Spectral Conditioning Bottlenecks in Growing Graph Indexes",
+            ["A. Novak", "H. Lin"],
+            "sec5.2",
+            (
+                "Section 5.2 Scalability Limits: Once corpus size exceeds 8,000 nodes under "
+                "continuous insertion, HeliosIndex must run full-corpus spectral "
+                "re-orthogonalization, spiking p99 latency to 4.2s and VRAM above 64GB."
+            ),
+        ),
+        (
+            "P-ALG-4",
+            "Stress-Testing Hash-Based Citation Indexes under Temporal Drift",
+            ["K. Sato"],
+            "sec3.4",
+            (
+                "Section 3.4 Refutation of ChronoHash: Contrary to static benchmarks (P-ALG-0), "
+                "ChronoHash recall collapses from 95.0% to 41.2% under realistic streaming "
+                "citation drift. Dynamic workloads should migrate to VortexTree."
+            ),
+        ),
+        (
+            "P-SYS-2",
+            "Production Hardware SLAs for Local-First Scientific Memory",
+            ["Systems Working Group"],
+            "sec3",
+            (
+                "Section 3. Operational Envelope: Production research corpora scale continuously "
+                "between 50k and 120k nodes with daily streaming additions. Deployments must fit "
+                "within a single 24GB VRAM GPU and sustain <50ms p99 incremental update latency."
+            ),
+        ),
+        (
+            "P-SYS-3",
+            "Template Leakage Audit of the Kestrel Temporal Benchmark",
+            ["R. Gomez", "Z. Zhou"],
+            "sec4.1",
+            (
+                "Section 4.1 Audit Findings: Kestrel-v1 leaks 27% of query templates between "
+                "training and test folds, invalidating leaderboard comparisons. All reproducible "
+                "evaluations must strictly adopt the leakage-free Kestrel-v2 split."
+            ),
+        ),
+    ]
+    for did, title, authors, sec, body in demo_docs:
+        ws.store.save_document(
+            Document(
+                id=did,
+                title=title,
+                authors=authors,
+                source_type="markdown",
+                source_uri=f"demo://{did}",
+                page_count=1,
+            ),
+            [
+                DocChunk(
+                    doc_id=did,
+                    chunk_id=sec,
+                    page_no=1,
+                    section=sec,
+                    text=body,
+                    token_count=estimate_tokens(body),
+                )
+            ],
+        )
 
     return {"status": "seeded", "default_canvas_id": "comp_retrieval_proposal"}

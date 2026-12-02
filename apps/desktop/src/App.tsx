@@ -19,10 +19,12 @@ import type {
   CapsuleModel,
   CompiledContext,
   DiscoveredModel,
+  DocumentModel,
+  ResolvedSourceRef,
   WorkspaceInfo,
 } from "./api/types";
 import { CanvasBoard } from "./features/canvas/CanvasBoard";
-import { RightInspector } from "./features/inspector/RightInspector";
+import { RightInspector, type InspectorTab } from "./features/inspector/RightInspector";
 import { TRANSLATIONS, type Locale } from "./i18n/translations";
 import { getServerConnection, pickWorkspaceFolder } from "./platform/bridge";
 
@@ -36,6 +38,9 @@ export function App() {
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
   const [canvases, setCanvases] = useState<CanvasModel[]>([]);
   const [capsules, setCapsules] = useState<CapsuleModel[]>([]);
+  const [documents, setDocuments] = useState<DocumentModel[]>([]);
+  const [resolvedSource, setResolvedSource] = useState<ResolvedSourceRef | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("compiler");
   const [models, setModels] = useState<DiscoveredModel[]>([]);
   const [activeCanvasId, setActiveCanvasId] = useState<string | null>(null);
   const [detail, setDetail] = useState<CanvasDetailResponse | null>(null);
@@ -51,14 +56,16 @@ export function App() {
 
   const refreshAll = useCallback(
     async (api: MemCanvasApiClient, preferredCanvasId?: string | null) => {
-      const [wsInfo, cvsList, capList] = await Promise.all([
+      const [wsInfo, cvsList, capList, docList] = await Promise.all([
         api.getWorkspace(),
         api.listCanvases(),
         api.listCapsules(),
+        api.listDocuments(),
       ]);
       setWorkspace(wsInfo);
       setCanvases(cvsList);
       setCapsules(capList);
+      setDocuments(docList);
 
       const targetId =
         preferredCanvasId && cvsList.some((c) => c.id === preferredCanvasId)
@@ -149,6 +156,21 @@ export function App() {
       }
     },
     [client, activeCanvasId]
+  );
+
+  const handleOpenSourceRef = useCallback(
+    async (sourceRef: string) => {
+      if (!client) return;
+      try {
+        setErrorBanner(null);
+        const resolved = await client.resolveSourceRef(sourceRef);
+        setResolvedSource(resolved);
+        setInspectorTab("corpus");
+      } catch (err) {
+        setErrorBanner(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [client]
   );
 
   const handlePackCurrentCanvas = async () => {
@@ -347,6 +369,7 @@ export function App() {
                 }
               }}
               onExpandCapsule={(cid) => void handleExpandCapsule(cid)}
+              onOpenSourceRef={(ref) => void handleOpenSourceRef(ref)}
               onCloseExpand={() => setExpandedResult(null)}
             />
           ) : (
@@ -360,9 +383,13 @@ export function App() {
           <RightInspector
             detail={detail}
             locale={locale}
+            activeTab={inspectorTab}
+            onChangeTab={setInspectorTab}
             selectedNodeId={selectedNodeId}
             compiled={compiled}
             models={models}
+            documents={documents}
+            resolvedSource={resolvedSource}
             agentRunning={agentRunning}
             agentResult={agentResult}
             onAddNode={async (payload) => {
@@ -389,6 +416,31 @@ export function App() {
               setHighlightedNodeIds(includedIds);
             }}
             onExpandCapsule={(cid, q) => void handleExpandCapsule(cid, q)}
+            onUploadFile={async (file) => {
+              if (!client) return;
+              setErrorBanner(null);
+              try {
+                await client.uploadDocument(file);
+                await refreshAll(client, detail.canvas.id);
+              } catch (err) {
+                setErrorBanner(err instanceof Error ? err.message : String(err));
+              }
+            }}
+            onFetchArxiv={async (id) => {
+              if (!client) return;
+              setErrorBanner(null);
+              try {
+                await client.ingestArxiv(id);
+                await refreshAll(client, detail.canvas.id);
+              } catch (err) {
+                setErrorBanner(err instanceof Error ? err.message : String(err));
+              }
+            }}
+            onSearchCorpus={async (q) => {
+              if (!client) return [];
+              const res = await client.searchCorpus(q, 10);
+              return res.hits;
+            }}
             onRunAgent={async (prompt, model, workingBudget) => {
               if (!client) return;
               setAgentRunning(true);

@@ -1,21 +1,42 @@
-import { AlertTriangle, Bot, Cpu, Layers, Maximize2, Plus, Send } from "lucide-react";
-import { useState } from "react";
+import {
+  AlertTriangle,
+  BookText,
+  Bot,
+  Cpu,
+  Download,
+  Layers,
+  Maximize2,
+  Plus,
+  Search,
+  Send,
+  Upload,
+} from "lucide-react";
+import { useEffect, useState } from "react";
 
 import type {
   AgentRunResult,
   CanvasDetailResponse,
   CompiledContext,
+  CorpusSearchHit,
   DiscoveredModel,
+  DocumentModel,
   NodeKind,
+  ResolvedSourceRef,
 } from "../../api/types";
 import { TRANSLATIONS, type Locale } from "../../i18n/translations";
+
+export type InspectorTab = "inspector" | "compiler" | "agent" | "corpus";
 
 interface RightInspectorProps {
   detail: CanvasDetailResponse;
   locale: Locale;
+  activeTab: InspectorTab;
+  onChangeTab: (tab: InspectorTab) => void;
   selectedNodeId: string | null;
   compiled: CompiledContext | null;
   models: DiscoveredModel[];
+  documents: DocumentModel[];
+  resolvedSource: ResolvedSourceRef | null;
   agentRunning: boolean;
   agentResult: AgentRunResult | null;
   onAddNode: (payload: {
@@ -34,14 +55,21 @@ interface RightInspectorProps {
   onCompile: (query: string, budget: number) => Promise<void>;
   onExpandCapsule: (capsuleId: string, query?: string) => void;
   onRunAgent: (prompt: string, model: string, budget: number) => Promise<void>;
+  onUploadFile: (file: File) => Promise<void>;
+  onFetchArxiv: (arxivId: string) => Promise<void>;
+  onSearchCorpus: (query: string) => Promise<CorpusSearchHit[]>;
 }
 
 export function RightInspector({
   detail,
   locale,
+  activeTab,
+  onChangeTab,
   selectedNodeId,
   compiled,
   models,
+  documents,
+  resolvedSource,
   agentRunning,
   agentResult,
   onAddNode,
@@ -49,9 +77,11 @@ export function RightInspector({
   onCompile,
   onExpandCapsule,
   onRunAgent,
+  onUploadFile,
+  onFetchArxiv,
+  onSearchCorpus,
 }: RightInspectorProps) {
   const t = TRANSLATIONS[locale];
-  const [tab, setTab] = useState<"inspector" | "compiler" | "agent">("compiler");
 
   const [query, setQuery] = useState<string>(TRANSLATIONS.zh.defaultQuery);
   const [budget, setBudget] = useState(400);
@@ -64,6 +94,12 @@ export function RightInspector({
   const [agentModel, setAgentModel] = useState("workbuddy/deepseek-v4.1-flash");
   const [agentPrompt, setAgentPrompt] = useState<string>(TRANSLATIONS.zh.defaultAgentPrompt);
 
+  // Corpus / Provenance state
+  const [arxivId, setArxivId] = useState("");
+  const [fetchingArxiv, setFetchingArxiv] = useState(false);
+  const [corpusQuery, setCorpusQuery] = useState("");
+  const [corpusHits, setCorpusHits] = useState<CorpusSearchHit[]>([]);
+
   const selectedNode = detail.nodes.find((n) => n.id === selectedNodeId) || null;
   const selectedCapId =
     selectedNode && typeof selectedNode.metadata.capsule_id === "string"
@@ -73,15 +109,13 @@ export function RightInspector({
 
   const [editTitle, setEditTitle] = useState("");
   const [editContent, setEditContent] = useState("");
-  const [editingId, setEditingId] = useState<string | null>(null);
 
-  if (selectedNode && editingId !== selectedNode.id) {
-    setEditingId(selectedNode.id);
-    setEditTitle(selectedNode.title);
-    setEditContent(selectedNode.content);
-  } else if (!selectedNode && editingId !== null) {
-    setEditingId(null);
-  }
+  useEffect(() => {
+    if (selectedNode) {
+      setEditTitle(selectedNode.title);
+      setEditContent(selectedNode.content);
+    }
+  }, [selectedNode]);
 
   const budgetPct = compiled
     ? Math.min(
@@ -95,24 +129,32 @@ export function RightInspector({
       <div className="mc-tab-bar">
         <button
           type="button"
-          className={`mc-tab ${tab === "inspector" ? "is-active" : ""}`}
-          onClick={() => setTab("inspector")}
+          className={`mc-tab ${activeTab === "inspector" ? "is-active" : ""}`}
+          onClick={() => onChangeTab("inspector")}
         >
           <Layers size={13} />
           {t.tabInspector}
         </button>
         <button
           type="button"
-          className={`mc-tab ${tab === "compiler" ? "is-active" : ""}`}
-          onClick={() => setTab("compiler")}
+          className={`mc-tab ${activeTab === "compiler" ? "is-active" : ""}`}
+          onClick={() => onChangeTab("compiler")}
         >
           <Cpu size={13} />
           {t.tabCompiler}
         </button>
         <button
           type="button"
-          className={`mc-tab ${tab === "agent" ? "is-active" : ""}`}
-          onClick={() => setTab("agent")}
+          className={`mc-tab ${activeTab === "corpus" ? "is-active" : ""}`}
+          onClick={() => onChangeTab("corpus")}
+        >
+          <BookText size={13} />
+          {t.tabCorpus}
+        </button>
+        <button
+          type="button"
+          className={`mc-tab ${activeTab === "agent" ? "is-active" : ""}`}
+          onClick={() => onChangeTab("agent")}
         >
           <Bot size={13} />
           {t.tabAgent}
@@ -120,7 +162,7 @@ export function RightInspector({
       </div>
 
       <div className="mc-panel-body">
-        {tab === "inspector" && (
+        {activeTab === "inspector" && (
           <div className="mc-stack">
             {selectedNode ? (
               <div className="mc-card">
@@ -243,7 +285,7 @@ export function RightInspector({
           </div>
         )}
 
-        {tab === "compiler" && (
+        {activeTab === "compiler" && (
           <div className="mc-stack">
             <div className="mc-card">
               <div className="mc-section-label">{t.compilerLens}</div>
@@ -329,7 +371,158 @@ export function RightInspector({
           </div>
         )}
 
-        {tab === "agent" && (
+        {activeTab === "corpus" && (
+          <div className="mc-stack">
+            <div className="mc-card">
+              <div className="mc-section-label">{t.provenanceTitle}</div>
+              {resolvedSource ? (
+                <div className="mc-stack">
+                  <div>
+                    <div className="mc-list-title">{resolvedSource.document.title}</div>
+                    <div className="mc-muted">
+                      {resolvedSource.document.id}
+                      {resolvedSource.document.authors.length > 0
+                        ? ` · ${resolvedSource.document.authors.join(", ")}`
+                        : ""}
+                    </div>
+                  </div>
+                  {resolvedSource.context_chunks.map((ch) => {
+                    const isTarget = ch.chunk_id === resolvedSource.target_chunk.chunk_id;
+                    return (
+                      <div
+                        key={ch.chunk_id}
+                        className={isTarget ? "mc-chunk-highlight" : "mc-chunk-normal"}
+                      >
+                        <div className="mc-hint-head">
+                          <code>
+                            {ch.doc_id}#{ch.chunk_id}
+                          </code>
+                          <span className="mc-muted">
+                            p.{ch.page_no} · {ch.section}
+                          </span>
+                        </div>
+                        <p className="mc-small-text" style={{ marginTop: 4 }}>
+                          {ch.text}
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="mc-small-text">{t.provenanceHint}</div>
+              )}
+            </div>
+
+            <div className="mc-card">
+              <div className="mc-section-label">{t.corpusImportTitle}</div>
+              <div style={{ display: "flex", gap: 6 }}>
+                <input
+                  className="mc-input"
+                  placeholder={t.arxivPlaceholder}
+                  value={arxivId}
+                  onChange={(e) => setArxivId(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="mc-btn-primary"
+                  style={{ flexShrink: 0 }}
+                  disabled={fetchingArxiv || !arxivId.trim()}
+                  onClick={async () => {
+                    setFetchingArxiv(true);
+                    try {
+                      await onFetchArxiv(arxivId.trim());
+                      setArxivId("");
+                    } finally {
+                      setFetchingArxiv(false);
+                    }
+                  }}
+                >
+                  <Download size={12} />
+                  {fetchingArxiv ? t.fetchingArxivBtn : t.fetchArxivBtn}
+                </button>
+              </div>
+              <label className="mc-btn-secondary" style={{ justifyContent: "center" }}>
+                <Upload size={13} />
+                {t.uploadPdfBtn}
+                <input
+                  type="file"
+                  accept=".pdf,.md,.txt"
+                  style={{ display: "none" }}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) {
+                      void onUploadFile(f);
+                      e.target.value = "";
+                    }
+                  }}
+                />
+              </label>
+            </div>
+
+            <div className="mc-card">
+              <div className="mc-section-label">{t.corpusSearchTitle}</div>
+              <div style={{ display: "flex", gap: 6 }}>
+                <input
+                  className="mc-input"
+                  placeholder={t.corpusSearchPlaceholder}
+                  value={corpusQuery}
+                  onChange={(e) => setCorpusQuery(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="mc-btn-secondary"
+                  disabled={!corpusQuery.trim()}
+                  onClick={async () => {
+                    const hits = await onSearchCorpus(corpusQuery.trim());
+                    setCorpusHits(hits);
+                  }}
+                >
+                  <Search size={12} />
+                  {t.searchBtn}
+                </button>
+              </div>
+              {corpusHits.map((h) => (
+                <div key={h.source_ref} className="mc-hint-item">
+                  <div className="mc-hint-head">
+                    <code>{h.source_ref}</code>
+                    <button
+                      type="button"
+                      className="mc-mini-btn"
+                      onClick={() =>
+                        void onAddNode({
+                          kind: "evidence",
+                          title: `${h.document.title.slice(0, 42)} (${h.chunk.section})`,
+                          content: h.chunk.text.slice(0, 320),
+                          source_ref: h.source_ref,
+                        })
+                      }
+                    >
+                      {t.citeToCanvasBtn}
+                    </button>
+                  </div>
+                  <div className="mc-small-text" style={{ marginTop: 4 }}>
+                    {h.chunk.text.slice(0, 180)}
+                    {h.chunk.text.length > 180 ? "..." : ""}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="mc-card">
+              <div className="mc-section-label">{t.ingestedDocs(documents.length)}</div>
+              {documents.map((d) => (
+                <div key={d.id} className="mc-trace-step">
+                  <div className="mc-list-title">{d.title}</div>
+                  <div className="mc-muted">
+                    {d.id} · {d.source_type} · {d.page_count} 页
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {activeTab === "agent" && (
           <div className="mc-stack">
             <div className="mc-card">
               <div className="mc-section-label">{t.agentTitle}</div>

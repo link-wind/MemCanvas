@@ -66,10 +66,11 @@ class ContextCompiler:
         nodes = [n for n in self._store.list_working_nodes(canvas_id) if n.status != "archived"]
         edges = self._store.list_working_edges(canvas_id) if cfg.enable_edges else []
 
-        # Build query terms from explicit query plus active open questions/decisions.
+        # Build query terms from explicit query plus open question nodes (avoid bloating hints
+        # when an agent writes long summary decision paragraphs).
         focus_texts = [query]
         for n in nodes:
-            if n.kind in ("question", "decision"):
+            if n.kind == "question":
                 focus_texts.append(f"{n.title} {n.content}")
         query_terms = set(extract_terms(" ".join(focus_texts)))
 
