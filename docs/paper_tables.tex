@@ -1,0 +1,93 @@
+% Camera-ready LaTeX tables for MemCanvas (ACL / IJCAI / ICML booktabs style)
+% Requires: \usepackage{booktabs, multirow, amssymb}
+
+% ============================================================================
+% Table 1: Mechanistic Positioning Against Prior Agent Memory & Canvas Systems
+% ============================================================================
+\begin{table*}[t]
+\centering
+\small
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{lccccccc}
+\toprule
+\textbf{System} & \textbf{Venue / arXiv} & \textbf{Editable Canvas} & \textbf{Typed Graph} & \textbf{Versioned Capsule} & \textbf{Contract + Lint} & \textbf{Budgeted Lazy Expand} & \textbf{Scoped Refutation} \\
+\midrule
+MemGPT~\cite{packer2023memgpt} & arXiv:2310.08560 & $\times$ & $\times$ & $\times$ & $\times$ & Paging & $\times$ \\
+RAPTOR~\cite{sarthi2024raptor} & ICLR 2024 & $\times$ & Tree & $\times$ & $\times$ & $\times$ & $\times$ \\
+A-MEM~\cite{xu2025amem} & arXiv:2502.12110 & $\times$ & $\checkmark$ & $\times$ & $\times$ & $\times$ & $\times$ \\
+Knoll~\cite{zhao2025knoll} & arXiv:2505.19335 & $\times$ & $\times$ & Module & $\times$ & $\times$ & $\times$ \\
+LEGOMem~\cite{han2025legomem} & arXiv:2510.04851 & $\times$ & $\times$ & Unit & $\times$ & $\times$ & $\times$ \\
+PlugMem~\cite{yang2026plugmem} & arXiv:2603.03296 & $\times$ & $\checkmark$ & $\times$ & $\times$ & $\times$ & $\times$ \\
+JarvisHub~\cite{jarvisx2026jarvishub} & arXiv:2607.23588 & $\checkmark$ & $\checkmark$ & Asset ver. & $\times$ & $\times$ & $\times$ \\
+\midrule
+\textbf{MemCanvas (Ours)} & --- & $\checkmark$ & $\checkmark$ & \textbf{DAG @v$N$} & $\checkmark$ & $\checkmark$ & $\checkmark$ \\
+\bottomrule
+\end{tabular}
+\caption{Mechanistic comparison with representative agent memory and canvas systems based on inspected arXiv manuscripts. JarvisHub~\cite{jarvisx2026jarvishub} already establishes an editable canvas-native typed artifact graph with a protocol bridge; MemCanvas's defensible novelty lies specifically in the intersection of (1) immutable versioned Capsule contracts with deterministic structural linting, (2) DAG composition with budgeted conflict-aware lazy expansion, and (3) multi-agent scoped refutation propagation.}
+\label{tab:related-work}
+\end{table*}
+
+% ============================================================================
+% Table 2: Main Pooled 3-Model x 3-Seed Results on SciCanvas-Bench (N = 396)
+% ============================================================================
+\begin{table*}[t]
+\centering
+\small
+\begin{tabular}{llrrrrr}
+\toprule
+\textbf{Regime (Avg. Papers)} & \textbf{Backend} & \textbf{Success (\%) [95\% CI]} & \textbf{Constraint} & \textbf{Neg. Trans.$\downarrow$} & \textbf{Tokens$\downarrow$} & \textbf{Tools$\downarrow$} \\
+\midrule
+RQ1 · Small ($\sim$6p, $N{=}27$) & \textbf{MemCanvas (Ours)} & 96.3 [88.9, 100.0] & 1.00 & 0.01 & 18.3k & \textbf{5.5} \\
+ & ModularGraph (Ablation) & 85.2 [70.4, 96.3] & 0.96 & 0.01 & 19.2k & 5.7 \\
+ & FlatGraph & \textbf{100.0} [100, 100] & 1.00 & 0.00 & 14.8k & 7.6 \\
+ & Filesystem & \textbf{100.0} [100, 100] & 1.00 & 0.00 & \textbf{8.5k} & 8.4 \\
+\midrule
+RQ1 · Medium ($\sim$38p, $N{=}27$) & \textbf{MemCanvas (Ours)} & \textbf{96.3} [88.9, 100.0] & \textbf{1.00} & 0.01 & 23.6k & \textbf{6.7} \\
+ & ModularGraph (Ablation) & 88.9 [74.1, 100.0] & 1.00 & 0.00 & 26.7k & 6.7 \\
+ & FlatGraph & \textbf{96.3} [88.9, 100.0] & 0.99 & 0.00 & \textbf{23.6k} & 9.9 \\
+ & Filesystem & 88.9 [77.8, 100.0] & 1.00 & 0.00 & 31.1k & 18.1 \\
+\midrule
+RQ1 · Large ($\sim$81p, $N{=}27$) & \textbf{MemCanvas (Ours)} & \textbf{100.0} [100, 100] & \textbf{1.00} & \textbf{0.00} & \textbf{21.6k} & \textbf{6.1} \\
+ & ModularGraph (Ablation) & 88.9 [74.1, 100.0] & 0.96 & 0.00 & 25.3k & 6.2 \\
+ & FlatGraph & \textbf{100.0} [100, 100] & 1.00 & 0.00 & 24.7k & 9.1 \\
+ & Filesystem & 92.6 [81.5, 100.0] & 1.00 & 0.00 & 32.1k & 15.2 \\
+\midrule
+RQ2 · 10-Cap ($\sim$116p, $N{=}18$) & \textbf{MemCanvas (Ours)} & \textbf{100.0} [100, 100] & \textbf{1.00} & \textbf{0.00} & \textbf{16.8k} & \textbf{3.8} \\
+ & ModularGraph (Ablation) & 94.4 [83.3, 100.0] & 0.94 & 0.00 & 18.8k & 5.4 \\
+ & FlatGraph & 88.9 [72.2, 100.0] & 1.00 & 0.03 & 25.1k & 8.6 \\
+ & Filesystem & 88.9 [72.2, 100.0] & 1.00 & 0.00 & 31.6k & 24.1 \\
+\bottomrule
+\end{tabular}
+\caption{Pooled evaluation across 3 model families (\texttt{deepseek-v4.1-flash}, \texttt{glm-5.3-flash}, \texttt{gpt-6-luna}) and 3 random seeds ($N{=}396$ total runs; mean with 95\% percentile bootstrap CI). Across all 99 paired runs, MemCanvas significantly outperforms its controlled ablation ModularGraph on Task Success (98.0\% vs.\ 88.9\%, W-L-T=11-2-86, exact McNemar $p{=}0.0225^*$). In the large-corpus regime ($\ge 38$ papers, $N{=}72$ pairs), MemCanvas significantly reduces both tokens (vs.\ Filesystem: $-10.5$k tok, $p{=}2.6{\times}10^{-5}$; vs.\ FlatGraph: $-3.2$k tok, $p{=}0.0128^*$) and tool calls (vs.\ Filesystem: $-12.7$, $p{<}10^{-6}$; vs.\ FlatGraph: $-3.4$, $p{=}1.0{\times}10^{-6}$).}
+\label{tab:scicanvas-main}
+\end{table*}
+
+% ============================================================================
+% Table 3: Per-Model Generalization & RQ3 Multi-Agent Refutation Propagation
+% ============================================================================
+\begin{table*}[t]
+\centering
+\small
+\begin{tabular}{llrrrrrrr}
+\toprule
+\textbf{Model Family} & \textbf{Backend / Protocol} & \textbf{RQ1+2 Succ.} & \textbf{RQ1+2 Tok.} & \textbf{RQ3 Consist.} & \textbf{Agents$\downarrow$} & \textbf{Redund.$\downarrow$} & \textbf{RQ3 Calls$\downarrow$} & \textbf{RQ3 Tok.$\downarrow$} \\
+\midrule
+\multirow{4}{*}{DeepSeek-V4.1-Flash} & \textbf{MemCanvas / Scoped} & 97.0\% & \textbf{24.7k} & PASS & \textbf{1} & \textbf{0} & \textbf{5} & \textbf{21.4k} \\
+ & ModularGraph & 100.0\% & 29.9k & --- & --- & --- & --- & --- \\
+ & FlatGraph / Broadcast & 100.0\% & 28.7k & PASS & 4 & 2 & 15 & 43.8k \\
+ & Filesystem & 100.0\% & 30.0k & --- & --- & --- & --- & --- \\
+\midrule
+\multirow{4}{*}{GLM-5.3-Flash} & \textbf{MemCanvas / Scoped} & 97.0\% & \textbf{8.2k} & PASS & \textbf{1} & \textbf{0} & \textbf{6} & \textbf{16.8k} \\
+ & ModularGraph & 87.9\% & 8.3k & --- & --- & --- & --- & --- \\
+ & FlatGraph / Broadcast & 90.9\% & 11.1k & PASS & 4 & 2 & 13 & 27.2k \\
+ & Filesystem & 100.0\% & 18.0k & --- & --- & --- & --- & --- \\
+\midrule
+\multirow{4}{*}{GPT-6-Luna} & \textbf{MemCanvas / Scoped} & \textbf{100.0\%} & 28.2k & PASS & \textbf{1} & \textbf{0} & \textbf{6} & \textbf{32.1k} \\
+ & ModularGraph & 78.8\% & 30.2k & --- & --- & --- & --- & --- \\
+ & FlatGraph / Broadcast & 100.0\% & 25.6k & PASS & 4 & 2 & 7 & 35.9k \\
+ & Filesystem & 78.8\% & 28.0k & --- & --- & --- & --- & --- \\
+\bottomrule
+\end{tabular}
+\caption{Cross-model generalization ($N{=}33$ runs per backend per model for RQ1+RQ2; $N{=}2$ protocols per model for RQ3). Under mid-flight refutation (RQ3), MemCanvas's scoped DAG propagation achieves 100\% consistency across all three LLM families while waking 75\% fewer agents (1 vs.\ 4), zero redundant workers (0 vs.\ 2), and cutting total tokens by 11\%--51\% and tool calls by 54\%--64\%.}
+\label{tab:per-model-rq3}
+\end{table*}

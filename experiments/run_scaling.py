@@ -48,6 +48,7 @@ def _run_single(
     reasoning_effort: str | None,
     gateway: ProviderGateway | None,
     cache_dir: Path | None,
+    max_total_tokens: int = 30000,
 ) -> tuple[int, TaskScore, AgentRunResult]:
     with tempfile.TemporaryDirectory(prefix=f"mc_{backend_name}_bg{bg_scale}_") as tmp:
         backend, closables = _create_backend(backend_name, Path(tmp))
@@ -94,6 +95,7 @@ def _run_single(
                 task_prompt=task.task_prompt,
                 working_budget=working_budget,
                 max_steps=max_steps,
+                max_total_tokens=max_total_tokens,
             )
             score = verify_answer(task, run_result)
             return bg_scale, score, run_result

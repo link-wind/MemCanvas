@@ -67,6 +67,7 @@ def run_paper_suite(
     rq2_budget: int = 750,
     rq3_budget: int = 500,
     max_steps: int = 8,
+    max_total_tokens: int = 65000,
     concurrency: int = 4,
     provider_name: str = "magpie",
     reasoning_effort: str | None = "auto",
@@ -76,13 +77,19 @@ def run_paper_suite(
     out_dir.mkdir(parents=True, exist_ok=True)
     gateway = _load_gateway(None, None, provider_name) if mode == "live" else None
     if gateway is not None:
-        gateway.discover_models(provider_name)
+        discovered = gateway.discover_models(provider_name)
+        if provider_name == "magpie" and not discovered:
+            raise RuntimeError(
+                "Local Magpie gateway unreachable (0 models discovered). "
+                "Ensure Magpie is running and network access is allowed."
+            )
 
     effective_models = models if mode == "live" else ["diagnostic-offline-policy"]
 
-    # Build deterministic job queue across (model, seed, suite, scale, backend, task).
-    jobs: list[dict[str, Any]] = []
+    # Build per-model job buckets and interleave round-robin to spread load across upstreams.
+    jobs_by_model: list[list[dict[str, Any]]] = []
     for model in effective_models:
+        model_jobs: list[dict[str, Any]] = []
         model_cache = out_dir / "llm_cache" / _model_slug(model)
         for seed in seeds:
             for bg in bg_scales:
@@ -93,7 +100,7 @@ def run_paper_suite(
                 scale_label = f"bg={bg} (~{avg_papers:.0f}p)"
                 for bname in backends:
                     for tk in tasks:
-                        jobs.append(
+                        model_jobs.append(
                             {
                                 "suite": "RQ1-Scaling",
                                 "scale_label": scale_label,
@@ -116,7 +123,7 @@ def run_paper_suite(
                 scale_label2 = f"{rq2_capsules}cap (~{avg_p2:.0f}p)"
                 for bname in backends:
                     for tk in rq2_tasks:
-                        jobs.append(
+                        model_jobs.append(
                             {
                                 "suite": "RQ2-MultiCap",
                                 "scale_label": scale_label2,
@@ -130,50 +137,85 @@ def run_paper_suite(
                                 "cache_dir": model_cache,
                             }
                         )
+        jobs_by_model.append(model_jobs)
+
+    jobs: list[dict[str, Any]] = []
+    max_bucket = max((len(b) for b in jobs_by_model), default=0)
+    for idx in range(max_bucket):
+        for bucket in jobs_by_model:
+            if idx < len(bucket):
+                jobs.append(bucket[idx])
 
     print(
         f"[paper_suite] mode={mode} models={effective_models} seeds={seeds} "
-        f"total_jobs={len(jobs)} concurrency={concurrency}"
+        f"total_jobs={len(jobs)} concurrency={concurrency} max_total_tokens={max_total_tokens}",
+        flush=True,
     )
 
     records: list[dict[str, Any]] = []
 
     def _exec(job: dict[str, Any]) -> dict[str, Any]:
         tk: SciCompositionTask = job["task"]
-        _, score, run_res = _run_single(
-            bg_scale=job["bg_scale"],
-            backend_name=job["backend"],
-            task=tk,
-            mode=mode,
-            working_budget=job["budget"],
-            max_steps=max_steps,
-            provider_name=provider_name,
-            model=job["model"],
-            reasoning_effort=_effective_reasoning_effort(job["model"], reasoning_effort),
-            gateway=gateway,
-            cache_dir=job["cache_dir"] if mode == "live" else None,
-        )
-        return {
-            "suite": job["suite"],
-            "scale_label": job["scale_label"],
-            "avg_papers": job["avg_papers"],
-            "model": job["model"],
-            "seed": job["seed"],
-            "backend": score.backend_name,
-            "task_id": score.task_id,
-            "task_success": score.task_success,
-            "constraint_satisfaction": score.constraint_satisfaction,
-            "conflict_detection_rate": score.conflict_detection_rate,
-            "citation_f1": score.citation_f1,
-            "negative_transfer_rate": score.negative_transfer_rate,
-            "missed_expansion_rate": score.missed_expansion_rate,
-            "total_llm_tokens": score.total_llm_tokens,
-            "total_tool_calls": score.total_tool_calls,
-            "expand_calls": run_res.cost.expand_calls,
-            "estimated_cost_usd": score.estimated_cost_usd,
-            "terminated_reason": run_res.terminated_reason,
-            "steps_taken": run_res.steps_taken,
-        }
+        try:
+            _, score, run_res = _run_single(
+                bg_scale=job["bg_scale"],
+                backend_name=job["backend"],
+                task=tk,
+                mode=mode,
+                working_budget=job["budget"],
+                max_steps=max_steps,
+                max_total_tokens=max_total_tokens,
+                provider_name=provider_name,
+                model=job["model"],
+                reasoning_effort=_effective_reasoning_effort(job["model"], reasoning_effort),
+                gateway=gateway,
+                cache_dir=job["cache_dir"] if mode == "live" else None,
+            )
+            return {
+                "suite": job["suite"],
+                "scale_label": job["scale_label"],
+                "avg_papers": job["avg_papers"],
+                "model": job["model"],
+                "seed": job["seed"],
+                "backend": score.backend_name,
+                "task_id": score.task_id,
+                "task_success": score.task_success,
+                "constraint_satisfaction": score.constraint_satisfaction,
+                "conflict_detection_rate": score.conflict_detection_rate,
+                "citation_f1": score.citation_f1,
+                "negative_transfer_rate": score.negative_transfer_rate,
+                "missed_expansion_rate": score.missed_expansion_rate,
+                "total_llm_tokens": score.total_llm_tokens,
+                "total_tool_calls": score.total_tool_calls,
+                "expand_calls": run_res.cost.expand_calls,
+                "estimated_cost_usd": score.estimated_cost_usd,
+                "terminated_reason": run_res.terminated_reason,
+                "steps_taken": run_res.steps_taken,
+                "error": None,
+            }
+        except Exception as exc:
+            return {
+                "suite": job["suite"],
+                "scale_label": job["scale_label"],
+                "avg_papers": job["avg_papers"],
+                "model": job["model"],
+                "seed": job["seed"],
+                "backend": job["backend"],
+                "task_id": tk.task_id,
+                "task_success": False,
+                "constraint_satisfaction": 0.0,
+                "conflict_detection_rate": 0.0,
+                "citation_f1": 0.0,
+                "negative_transfer_rate": 0.0,
+                "missed_expansion_rate": 1.0,
+                "total_llm_tokens": 0,
+                "total_tool_calls": 0,
+                "expand_calls": 0,
+                "estimated_cost_usd": 0.0,
+                "terminated_reason": "error",
+                "steps_taken": 0,
+                "error": str(exc)[:240],
+            }
 
     records_path = out_dir / "records.jsonl"
     done_count = 0
@@ -189,11 +231,12 @@ def run_paper_suite(
             rec_f.flush()
             done_count += 1
             if done_count % max(1, min(6, len(jobs))) == 0 or done_count == len(jobs):
-                mark = "PASS" if rec["task_success"] else "FAIL"
+                mark = "ERR" if rec.get("error") else ("PASS" if rec["task_success"] else "FAIL")
                 print(
                     f"  [{done_count}/{len(jobs)}] {rec['model']} s={rec['seed']} "
                     f"{rec['scale_label']} {rec['backend']} {rec['task_id']} -> {mark} "
-                    f"({rec['total_llm_tokens']} tok, ${rec['estimated_cost_usd']:.5f})"
+                    f"({rec['total_llm_tokens']} tok, ${rec['estimated_cost_usd']:.5f})",
+                    flush=True,
                 )
 
     rq3_rows: list[dict[str, Any]] = []
@@ -273,6 +316,7 @@ def main() -> None:
     parser.add_argument("--rq2-budget", type=int, default=750)
     parser.add_argument("--rq3-budget", type=int, default=500)
     parser.add_argument("--max-steps", type=int, default=8)
+    parser.add_argument("--max-total-tokens", type=int, default=65000)
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument("--reasoning-effort", default="auto")
     parser.add_argument("--out", default=None)
@@ -293,6 +337,7 @@ def main() -> None:
         rq2_budget=args.rq2_budget,
         rq3_budget=args.rq3_budget,
         max_steps=args.max_steps,
+        max_total_tokens=args.max_total_tokens,
         concurrency=args.concurrency,
         provider_name=args.provider,
         reasoning_effort=args.reasoning_effort,
