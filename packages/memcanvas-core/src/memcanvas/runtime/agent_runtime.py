@@ -103,7 +103,10 @@ class AgentRuntime:
                 ChatMessage(role="system", content=self.system_prompt),
                 ChatMessage(
                     role="system",
-                    content=f"## Current Working Memory (budget={working_budget})\n{compiled.text}",
+                    content=(
+                        f"## Current Working Memory (budget={compiled.token_budget})\n"
+                        f"{compiled.text}"
+                    ),
                 ),
                 *history,
             ]
@@ -191,11 +194,15 @@ class AgentRuntime:
                 }
             )
             compiled = self.backend.compile_working_context(agent_id, cur_state, working_budget)
+            tracker.record_context_compile(compiled.estimated_tokens)
             final_messages = [
                 ChatMessage(role="system", content=self.system_prompt),
                 ChatMessage(
                     role="system",
-                    content=f"## Current Working Memory (budget={working_budget})\n{compiled.text}",
+                    content=(
+                        f"## Current Working Memory (budget={compiled.token_budget})\n"
+                        f"{compiled.text}"
+                    ),
                 ),
                 *history,
                 ChatMessage(

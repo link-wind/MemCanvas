@@ -4,14 +4,22 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any
+from typing import Any, Protocol
 
 from memcanvas.runtime.agent_runtime import AgentRunResult
 from pydantic import BaseModel, Field
 
-from benchmarks.scicanvas.schema import SciCompositionTask
+from benchmarks.scicanvas.schema import TaskGroundTruth
 
 _PAPER_ID_RE = re.compile(r"\bP-[A-Z0-9]+-\d+\b")
+
+
+class ScoredTask(Protocol):
+    @property
+    def task_id(self) -> str: ...
+
+    @property
+    def ground_truth(self) -> TaskGroundTruth: ...
 
 
 class TaskScore(BaseModel):
@@ -51,7 +59,7 @@ def _strip_rationale_clause(value: Any) -> str:
     return _RATIONALE_SPLIT_RE.split(text, maxsplit=1)[0].strip()
 
 
-def verify_answer(task: SciCompositionTask, run: AgentRunResult) -> TaskScore:
+def verify_answer(task: ScoredTask, run: AgentRunResult) -> TaskScore:
     gt = task.ground_truth
     parsed = run.parsed_json or {}
 

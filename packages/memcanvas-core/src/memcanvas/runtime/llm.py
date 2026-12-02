@@ -45,6 +45,7 @@ class LLMResponse(BaseModel):
     reasoning_tokens: int = 0
     latency_ms: float = 0.0
     cached: bool = False
+    usage_estimated: bool = False
 
 
 class LLMProvider(Protocol):
@@ -101,6 +102,7 @@ class OpenAICompatibleProvider:
         timeout_seconds: float = 120.0,
         max_retries: int = 3,
         retry_backoff_seconds: float = 1.0,
+        max_output_tokens: int | None = None,
     ) -> None:
         self.model = model
         self.api_key = api_key if api_key is not None else os.environ.get("OPENAI_API_KEY", "")
@@ -112,6 +114,7 @@ class OpenAICompatibleProvider:
         self.timeout_seconds = timeout_seconds
         self.max_retries = max(0, max_retries)
         self.retry_backoff_seconds = retry_backoff_seconds
+        self.max_output_tokens = max_output_tokens
         self.cache_dir = Path(cache_dir) if cache_dir is not None else None
         if self.cache_dir is not None:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -122,6 +125,7 @@ class OpenAICompatibleProvider:
         tools: list[ToolSpec],
         *,
         temperature: float = 0.0,
+        max_output_tokens: int | None = None,
     ) -> LLMResponse:
         payload: dict[str, Any] = {
             "model": self.model,
@@ -130,6 +134,11 @@ class OpenAICompatibleProvider:
         }
         if self.reasoning_effort is not None:
             payload["reasoning_effort"] = self.reasoning_effort
+        output_limit = (
+            max_output_tokens if max_output_tokens is not None else self.max_output_tokens
+        )
+        if output_limit is not None:
+            payload["max_tokens"] = output_limit
         if tools:
             payload["tools"] = [
                 {
@@ -191,6 +200,7 @@ class OpenAICompatibleProvider:
             completion_tokens=completion_tokens,
             reasoning_tokens=reasoning_tokens,
             latency_ms=latency_ms,
+            usage_estimated=not {"prompt_tokens", "completion_tokens"} <= usage.keys(),
         )
         if cache_file is not None:
             tmp_file = cache_file.with_suffix(f".{threading.get_ident()}.tmp")

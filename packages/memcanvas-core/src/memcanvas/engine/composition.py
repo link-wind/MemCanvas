@@ -143,6 +143,7 @@ class CompositionEngine:
         system_caveat_refs: list[str] = []
         if enable_lint:
             lint_warnings, system_caveat_refs = self._lint_contract(snapshot, contract)
+            system_caveat_refs = self._propagate_nested_caveats(snapshot, system_caveat_refs)
 
         detail_index = self._build_detail_index(snapshot) if enable_detail_index else {}
         node_stats = dict(Counter(n.kind for n in snapshot.nodes if n.status != "archived"))
@@ -329,7 +330,7 @@ class CompositionEngine:
                 )
                 is_exported = node.id in exported_set
                 is_caveat = node.id in system_caveat_ids
-                is_nested_cap = node.kind == "capsule" and depth < max_depth
+                is_nested_cap = node.kind == "capsule"
 
                 if query_terms and not matched and not (is_exported or is_caveat or is_nested_cap):
                     continue
@@ -340,7 +341,7 @@ class CompositionEngine:
                 if is_exported:
                     score += 2.5
                 if is_nested_cap:
-                    score += 3.0
+                    score += 3.5 if depth < max_depth else 3.0
                 if node.kind == "evidence":
                     score += 0.5
                 scored.append((score, node))
@@ -352,7 +353,7 @@ class CompositionEngine:
             seen_local: set[str] = set()
             for _, node in scored:
                 if len(ordered_ids) >= max_nodes_per_capsule and node.id not in system_caveat_ids:
-                    if not (node.kind == "capsule" and depth < max_depth):
+                    if node.kind != "capsule":
                         continue
                 if node.id not in seen_local:
                     seen_local.add(node.id)
@@ -381,10 +382,17 @@ class CompositionEngine:
                                 selected_edge_ids.add(edge.id)
                                 selected_edges.append(edge)
                                 remaining_budget -= ecost
-                    if node.kind == "capsule" and depth < max_depth:
+                    if node.kind == "capsule":
                         nested_cap_id = node.metadata.get("capsule_id")
                         if isinstance(nested_cap_id, str):
-                            nested_to_expand.append(self._store.get_capsule(nested_cap_id))
+                            if depth < max_depth:
+                                nested_to_expand.append(self._store.get_capsule(nested_cap_id))
+                            else:
+                                warnings.append(
+                                    f"Depth limit ({max_depth}) stopped before nested capsule "
+                                    f"'{nested_cap_id}'; call inspect(capsule_id='{nested_cap_id}')"
+                                    " to expand deeper levels"
+                                )
                 elif node.id in system_caveat_ids or node.id in exported_set:
                     omitted_node_ids.append(
                         NodeRef(
@@ -521,7 +529,7 @@ class CompositionEngine:
                         )
                     )
             elif edge.relation == "qualifies":
-                if src.node_id not in cited_in_caveats and src.node_id not in exported:
+                if src.node_id not in cited_in_caveats:
                     system_caveat_refs.add(edge.src_ref)
                     warnings.append(
                         LintWarning(
@@ -529,13 +537,14 @@ class CompositionEngine:
                             severity="warning",
                             message=(
                                 f"Qualifying caveat node '{src.node_id}' (limits '{dst.node_id}') "
-                                "is not disclosed in caveats_and_assumptions or exported_node_ids"
+                                "is not disclosed in caveats_and_assumptions"
                             ),
                             node_ids=[src.node_id, dst.node_id],
                         )
                     )
             elif edge.relation == "supersedes":
-                if dst.node_id in covered_nodes and src.node_id not in covered_nodes:
+                disclosed_in_prose = cited_in_claims | cited_in_caveats
+                if dst.node_id in covered_nodes and src.node_id not in disclosed_in_prose:
                     system_caveat_refs.add(edge.src_ref)
                     warnings.append(
                         LintWarning(
@@ -543,7 +552,7 @@ class CompositionEngine:
                             severity="warning",
                             message=(
                                 f"Node '{dst.node_id}' was superseded by '{src.node_id}' "
-                                "but the replacement is missing from the contract"
+                                "without explicit replacement disclosure in claims or caveats"
                             ),
                             node_ids=[dst.node_id, src.node_id],
                         )
@@ -551,8 +560,24 @@ class CompositionEngine:
 
         return warnings, sorted(system_caveat_refs)
 
-    @staticmethod
-    def _build_detail_index(snapshot: CanvasSnapshot) -> dict[str, list[str]]:
+    def _propagate_nested_caveats(
+        self,
+        snapshot: CanvasSnapshot,
+        local_caveat_refs: list[str],
+    ) -> list[str]:
+        """Propagate undisclosed system caveats transitively from imported child capsules."""
+        combined = set(local_caveat_refs)
+        for node in snapshot.nodes:
+            if node.status == "archived" or node.kind != "capsule":
+                continue
+            nested_id = node.metadata.get("capsule_id")
+            if not isinstance(nested_id, str):
+                continue
+            nested_cap = self._store.get_capsule(nested_id)
+            combined.update(nested_cap.system_caveat_refs)
+        return sorted(combined)
+
+    def _build_detail_index(self, snapshot: CanvasSnapshot) -> dict[str, list[str]]:
         active = [n for n in snapshot.nodes if n.status != "archived"]
         inverted: dict[str, list[str]] = defaultdict(list)
         for node in active:
@@ -560,6 +585,13 @@ class CompositionEngine:
             for term in terms:
                 if node.id not in inverted[term]:
                     inverted[term].append(node.id)
+            if node.kind == "capsule":
+                nested_id = node.metadata.get("capsule_id")
+                if isinstance(nested_id, str):
+                    nested_cap = self._store.get_capsule(nested_id)
+                    for term in nested_cap.detail_index:
+                        if node.id not in inverted[term]:
+                            inverted[term].append(node.id)
         # Filter high-document-frequency boilerplate terms on larger snapshots to keep hints sharp.
         n_docs = len(active)
         if n_docs >= 8:

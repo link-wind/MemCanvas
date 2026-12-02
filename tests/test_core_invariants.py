@@ -465,3 +465,106 @@ def test_multi_agent_scope_isolation_and_transitive_capsule_read() -> None:
         )
         assert edge.dst_ref == "w_db@v1:db1"
         assert r_prop == 2
+
+
+def test_four_hop_recursive_caveat_propagation_frontier_and_supersedes_lint() -> None:
+    with MemCanvasWorkspace(":memory:") as ws:
+        # Hop 1: Shore-v2 supersedes Shore-v1; contract exports BOTH IDs without citing Shore-v2
+        # in key_claims or caveats_and_assumptions -> linter must still catch it!
+        c1 = ws.canvas.create_canvas("builder", "Hop 1", canvas_id="h1")
+        _, r1 = ws.canvas.upsert_nodes_batch(
+            "builder",
+            c1.id,
+            expected_rev=0,
+            nodes=[
+                {
+                    "node_id": "v1",
+                    "kind": "claim",
+                    "title": "Shore-v1",
+                    "content": "Legacy replay protocol.",
+                },
+                {
+                    "node_id": "v2",
+                    "kind": "evidence",
+                    "title": "Shore-v2",
+                    "content": "Mandatory replacement avoiding burst leakage.",
+                },
+            ],
+        )
+        _, r1 = ws.canvas.link_nodes(
+            "builder",
+            c1.id,
+            expected_rev=r1,
+            src_ref="h1@HEAD:v2",
+            dst_ref="h1@HEAD:v1",
+            relation="supersedes",
+            rationale="Shore-v2 replaces Shore-v1",
+        )
+        cap1, _ = ws.composition.pack_canvas(
+            "builder",
+            c1.id,
+            CapsuleContract(
+                purpose="Replay summary",
+                key_claims=[ContractClaim(statement="Shore-v1 overview", evidence_node_ids=["v1"])],
+                exported_node_ids=["v1", "v2"],
+            ),
+            expected_rev=r1,
+            capsule_id="cap_h1",
+        )
+        assert any(w.code == "SUPERSEDED_NODE_EXPORTED" for w in cap1.lint_warnings)
+        assert "h1@v1:v2" in cap1.system_caveat_refs
+
+        # Build Hop 2 -> Hop 3 -> Hop 4 chain
+        prev_cap = cap1
+        for hop in (2, 3, 4):
+            cid = f"h{hop}"
+            cvs = ws.canvas.create_canvas("builder", f"Hop {hop}", canvas_id=cid)
+            _, r = ws.composition.import_capsule(
+                "builder", cvs.id, prev_cap.id, expected_rev=0, node_id=f"imp_h{hop - 1}"
+            )
+            _, r = ws.canvas.upsert_node(
+                "builder",
+                cvs.id,
+                expected_rev=r,
+                node_id=f"n{hop}",
+                kind="claim",
+                title=f"Stage {hop}",
+                content=f"Derived stage {hop} finding.",
+            )
+            prev_cap, _ = ws.composition.pack_canvas(
+                "builder",
+                cvs.id,
+                CapsuleContract(purpose=f"Stage {hop} contract", exported_node_ids=[f"n{hop}"]),
+                expected_rev=r,
+                capsule_id=f"cap_h{hop}",
+            )
+
+        # Proposition 1 recursive propagation: cap_h4 carries h1's system_caveat_refs & deep terms!
+        assert "h1@v1:v2" in prev_cap.system_caveat_refs
+        assert "leakage" in prev_cap.detail_index
+
+        root = ws.canvas.create_canvas("builder", "Root Composition", canvas_id="root_comp")
+        ws.composition.import_capsule("builder", root.id, prev_cap.id, expected_rev=0)
+        ws.scope.grant("composer", root.id, "read")
+
+        # Expanding cap_h4 at max_depth=2 must surface cap_h2 at the frontier with a warning.
+        exp_d2 = ws.composition.expand_capsule(
+            "composer", "cap_h4", query="leakage", token_budget=2000, max_depth=2
+        )
+        assert exp_d2.depth_reached == 2
+        assert any("cap_h2" in w for w in exp_d2.warnings)
+
+        # Composer can drill directly into cap_h2 even passing intermediate via_canvas_id="h3"
+        # or omitting via_canvas_id, while outsider remains blocked!
+        exp_deep = ws.composition.expand_capsule(
+            "composer",
+            "cap_h2",
+            query="leakage",
+            token_budget=2000,
+            max_depth=2,
+            via_canvas_id="h3",
+        )
+        assert any(n.id == "v2" for n in exp_deep.nodes)
+
+        with pytest.raises(PermissionDeniedError):
+            ws.composition.expand_capsule("outsider", "cap_h2", query="leakage")

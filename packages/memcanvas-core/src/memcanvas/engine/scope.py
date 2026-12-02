@@ -60,13 +60,21 @@ class ScopeManager:
         if self.has_role(agent_id, capsule.source_canvas_id, "read"):
             return
 
-        if (
-            self.allow_transitive_capsule_read
-            and via_canvas_id is not None
-            and self.has_role(agent_id, via_canvas_id, "read")
-            and self._is_capsule_reachable_from_canvas(via_canvas_id, capsule_id)
-        ):
-            return
+        if self.allow_transitive_capsule_read:
+            if (
+                via_canvas_id is not None
+                and self.has_role(agent_id, via_canvas_id, "read")
+                and self._is_capsule_reachable_from_canvas(via_canvas_id, capsule_id)
+            ):
+                return
+            # Also check transitive reachability from any directly authorized canvas
+            # (handles multi-hop drill-down when via_canvas_id is omitted or names an
+            # intermediate snapshot canvas rather than the root composition canvas).
+            for granted_canvas_id in self.accessible_canvas_ids(agent_id):
+                if granted_canvas_id == via_canvas_id:
+                    continue
+                if self._is_capsule_reachable_from_canvas(granted_canvas_id, capsule_id):
+                    return
 
         raise PermissionDeniedError(agent_id, capsule.source_canvas_id, "read")
 

@@ -9,6 +9,9 @@ dependencies = [
     "memcanvas-server",
 ]
 
+[tool.uv]
+default-groups = ["dev", "research"]
+
 [tool.uv.workspace]
 members = [
     "packages/memcanvas-core",
@@ -24,6 +27,12 @@ dev = [
     "httpx>=0.28.0",
     "pytest>=8.3.0",
     "ruff>=0.8.0",
+]
+research = [
+    "fastembed>=0.7,<1",
+    "numpy>=1.26,<3",
+    "scikit-learn>=1.6,<2",
+    "umap-learn>=0.5.7,<0.6",
 ]
 
 [tool.pytest.ini_options]

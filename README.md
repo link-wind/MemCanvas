@@ -39,3 +39,21 @@ Tauri automatically launches the Python `memcanvas-server` sidecar on an ephemer
 npm --prefix apps/desktop run tauri -- dev
 ```
 *(Optional: set `MEMCANVAS_DEV_SERVER_URL=http://127.0.0.1:8765` to attach Tauri to an already running `--dev` server.)*
+
+## Checkpoint 1 research probe
+
+The pilot runs one synthetic four-topic synthesis case on DeepSeek-V4.1-Flash and GLM-5.3-Flash via the local Magpie gateway. The offline tests use scripted models and local test vectors. Live indexing uses FastEmbed BGE Small English v1.5. [Research blueprint](docs/research_blueprint.md) · [FastEmbed quickstart](https://qdrant.tech/documentation/fastembed/fastembed-quickstart/)
+
+```bash
+uv run ruff check .
+uv run pytest -v
+
+uv run python -m experiments.run_autonomous \
+  --output-dir experiments/runs/checkpoint1_four_hop_probe --budget-usd 0.49
+```
+
+Reusing the output directory resumes from the saved author and composition records. The run writes the model-authored graphs and contracts, per-relation audits, scored composition traces, and a spend ledger. Add `--local-embeddings` to require pre-cached embedding weights.
+
+The composition arms share the same runtime, system prompt, task rubric, and model. Long-Context uses its full available context. Dense RAG, RAPTOR, and A-Mem share the same chunk inputs and BGE embeddings. RAPTOR retrieves from recursively built summary layers, and A-Mem updates previous notes using each new note's nearest neighbors. Their index-building calls count toward the cost totals. [RAPTOR paper](https://arxiv.org/abs/2401.18059) · [A-Mem reference implementation](https://github.com/WujiangXu/A-mem)
+
+`AblationPolicy` provides individual switches for structural linting, expansion hints, conflict-aware closure, session-aware hint suppression, and typed edges. Switch any one flag when materializing the experimental arm. The pilot runs the paired linter comparison and the six external baselines by default.

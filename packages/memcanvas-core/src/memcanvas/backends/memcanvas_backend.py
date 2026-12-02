@@ -16,7 +16,7 @@ from memcanvas.workspace import MemCanvasWorkspace
 
 
 @dataclass(frozen=True)
-class MemCanvasPolicy:
+class AblationPolicy:
     """Feature flags enabling strict controlled ablations on the same underlying engine."""
 
     enable_edges: bool = True
@@ -25,6 +25,10 @@ class MemCanvasPolicy:
     enable_expansion_hints: bool = True
     conflict_aware_expand: bool = True
     enable_lazy_expand: bool = True
+    enable_session_aware_hint_suppression: bool = True
+
+
+MemCanvasPolicy = AblationPolicy
 
 
 class MemCanvasBackend:
@@ -35,11 +39,11 @@ class MemCanvasBackend:
         workspace: MemCanvasWorkspace,
         *,
         name: str = "memcanvas",
-        policy: MemCanvasPolicy | None = None,
+        policy: AblationPolicy | None = None,
     ) -> None:
         self.workspace = workspace
         self.name = name
-        self.policy = policy or MemCanvasPolicy()
+        self.policy = policy or AblationPolicy()
         self._compiler_cfg = CompilerConfig(
             enable_edges=self.policy.enable_edges,
             enable_expansion_hints=self.policy.enable_expansion_hints,
@@ -58,7 +62,11 @@ class MemCanvasBackend:
             token_budget=budget,
             config=self._compiler_cfg,
             run_id=task_state.task_id,
-            exclude_capsule_ids=set(task_state.expanded_capsule_ids),
+            exclude_capsule_ids=(
+                set(task_state.expanded_capsule_ids)
+                if self.policy.enable_session_aware_hint_suppression
+                else None
+            ),
         )
 
     def get_tool_specs(self, agent_id: str) -> list[ToolSpec]:
@@ -151,7 +159,8 @@ class MemCanvasBackend:
                 description=(
                     "Inspect a NodeRef, resolve a document provenance source_ref "
                     "(e.g. 'arxiv_2603_03296#p1_c1'), OR expand an imported Capsule "
-                    "recursively under a token budget."
+                    "recursively under a token budget. Use depth for the maximum levels "
+                    "of nested capsules to read (default two)."
                 ),
                 parameters_schema={
                     "type": "object",
@@ -301,7 +310,7 @@ class MemCanvasBackend:
                     token_budget=int(args.get("budget", 1200)),
                     max_depth=int(args.get("depth", 2)),
                     via_canvas_id=args.get("via_canvas_id"),
-                    conflict_aware=self.policy.conflict_aware_expand,
+                    conflict_aware=self.policy.enable_edges and self.policy.conflict_aware_expand,
                 )
                 return {
                     "expanded_capsule_id": exp.capsule_id,
@@ -317,6 +326,12 @@ class MemCanvasBackend:
                             "title": n.title,
                             "content": n.content,
                             "source_ref": n.source_ref,
+                            **(
+                                {"capsule_id": n.metadata["capsule_id"]}
+                                if n.kind == "capsule"
+                                and isinstance(n.metadata.get("capsule_id"), str)
+                                else {}
+                            ),
                         }
                         for n in exp.nodes
                     ],
@@ -368,10 +383,11 @@ class MemCanvasBackend:
                 }
             }
             if node.kind == "capsule" and isinstance(node.metadata.get("capsule_id"), str):
+                hint_via = args.get("via_canvas_id") or node.canvas_id
                 payload["capsule_id"] = node.metadata["capsule_id"]
                 payload["hint"] = (
                     f"Call inspect(capsule_id='{node.metadata['capsule_id']}', "
-                    f"via_canvas_id='{node.canvas_id}', query=...) to expand internal nodes."
+                    f"via_canvas_id='{hint_via}', query=...) to expand internal nodes."
                 )
             depth = int(args.get("depth", 0))
             if depth > 0 and self.policy.enable_edges and "@HEAD:" in node_ref:
