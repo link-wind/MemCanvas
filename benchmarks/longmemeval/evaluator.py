@@ -38,6 +38,7 @@ from memcanvas.runtime import (
 from memcanvas.runtime.agent_runtime import _extract_json_object
 from memcanvas.workspace import MemCanvasWorkspace
 from pydantic import BaseModel
+from sklearn.feature_extraction.text import TfidfVectorizer
 
 from benchmarks.longmemeval.loader import LongMemEvalSession, LongMemEvalTask
 from benchmarks.scicanvas.autonomous import AuthoringTopic, Relation
@@ -270,6 +271,34 @@ def _epoch_topics(
     return tuple(topics)
 
 
+def _epoch_keywords(
+    topics: tuple[AuthoringTopic, ...], sessions: tuple[LongMemEvalSession, ...]
+) -> dict[str, str]:
+    """Weight term frequency within each epoch by inverse frequency across epochs."""
+    session_text = {
+        session.opaque_id: "\n".join(turn["content"] for turn in session.turns)
+        for session in sessions
+    }
+    texts = [
+        "\n".join(session_text[sid] for sid in dict.fromkeys(c.doc_id for c in topic.chunks))
+        for topic in topics
+    ]
+    vectorizer = TfidfVectorizer(
+        stop_words="english", token_pattern=r"(?u)\b[^\W\d_]{3,}\b", sublinear_tf=True
+    )
+    if not any(vectorizer.build_analyzer()(body) for body in texts):
+        return {}
+    scores = vectorizer.fit_transform(texts)
+    terms = vectorizer.get_feature_names_out()
+    keywords = {}
+    for topic, row in zip(topics, scores, strict=True):
+        ranked = sorted(
+            zip(row.indices, row.data, strict=True), key=lambda item: (-item[1], terms[item[0]])
+        )
+        keywords[topic.topic_id] = ", ".join(str(terms[index]) for index, _ in ranked[:8])
+    return keywords
+
+
 def _temporal_links(
     sessions: tuple[LongMemEvalSession, ...], chunks: tuple[DocChunk, ...]
 ) -> tuple[Relation, ...]:
@@ -352,6 +381,7 @@ def _build_capsules(
     links: tuple[Relation, ...],
     policy: AblationPolicy,
     author: tuple[LLMProvider, ModelPricing] | None,
+    epoch_keywords: dict[str, str],
 ) -> tuple[dict[str, Capsule], list[CostSummary]]:
     builder = "builder"
     refs: dict[str, str] = {}
@@ -362,7 +392,11 @@ def _build_capsules(
         nodes = _evidence_entries(topic.chunks)
         graph_nodes: list[dict[str, Any]] = []
         edges: list[dict[str, Any]] = []
-        contract = CapsuleContract(purpose=f"Dated conversation records. {topic.title}")
+        keywords = epoch_keywords.get(topic.topic_id)
+        purpose = f"Dated conversation records. {topic.title}."
+        if keywords:
+            purpose += f" Keywords: {keywords}."
+        contract = CapsuleContract(purpose=purpose)
         if author is not None:
             record = author_topic(topic, *author)
             if record.capsule is None:
@@ -467,7 +501,8 @@ def memory_for_longmemeval(
             topics = _epoch_topics(sessions, chunks)
             policy = AblationPolicy(enable_lint=True, enable_detail_index=True)
             author = (provider, pricing) if memcanvas_index_mode == "autonomous" else None
-            capsules, costs = _build_capsules(workspace, topics, links, policy, author)
+            keywords = _epoch_keywords(topics, sessions) if author is None else {}
+            capsules, costs = _build_capsules(workspace, topics, links, policy, author, keywords)
             info["capsules"] = {key: cap.id for key, cap in capsules.items()}
             info["index_mode"] = memcanvas_index_mode
             yield MemCanvasBackend(workspace, policy=policy), info, costs

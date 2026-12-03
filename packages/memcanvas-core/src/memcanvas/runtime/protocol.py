@@ -29,6 +29,7 @@ class TaskState(BaseModel):
     query: str
     step: int = 0
     expanded_capsule_ids: list[str] = Field(default_factory=list)
+    unexpanded_nested_capsule_ids: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 

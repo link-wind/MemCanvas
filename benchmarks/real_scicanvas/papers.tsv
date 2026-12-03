@@ -1,0 +1,47 @@
+arxiv_id	category	title	authors
+2310.08560	agent_memory	MemGPT: Towards LLMs as Operating Systems	Charles Packer; Sarah Wooders; Kevin Lin; Vivian Fang; Shishir G. Patil; Ion Stoica; Joseph E. Gonzalez
+2502.12110	agent_memory	A-Mem: Agentic Memory for LLM Agents	Wujiang Xu; Zujie Liang; Kai Mei; Hang Gao; Juntao Tan; Yongfeng Zhang
+2603.03296	agent_memory	PlugMem: A Task-Agnostic Plugin Memory Module for LLM Agents	Ke Yang; Zixi Chen; Xuan He; Jize Jiang; Michel Galley; Chenglong Wang; Jianfeng Gao; Jiawei Han; ChengXiang Zhai
+2303.11366	agent_memory	Reflexion: Language Agents with Verbal Reinforcement Learning	Noah Shinn; Federico Cassano; Edward Berman; Ashwin Gopinath; Karthik Narasimhan; Shunyu Yao
+2504.19413	agent_memory	Mem0: Building Production-Ready AI Agents with Scalable Long-Term Memory	Prateek Chhikara; Dev Khant; Saket Aryan; Taranjeet Singh; Deshraj Yadav
+2309.02427	agent_memory	Cognitive Architectures for Language Agents	Theodore R. Sumers; Shunyu Yao; Karthik Narasimhan; Thomas L. Griffiths
+2404.13501	agent_memory	A Survey on the Memory Mechanism of Large Language Model based Agents	Zeyu Zhang; Xiaohe Bo; Chen Ma; Rui Li; Xu Chen; Quanyu Dai; Jieming Zhu; Zhenhua Dong; Ji-Rong Wen
+2501.13956	agent_memory	Zep: A Temporal Knowledge Graph Architecture for Agent Memory	Preston Rasmussen; Pavlo Paliychuk; Travis Beauvais; Jack Ryan; Daniel Chalef
+2401.18059	rag	RAPTOR: Recursive Abstractive Processing for Tree-Organized Retrieval	Parth Sarthi; Salman Abdullah; Aditi Tuli; Shubh Khanna; Anna Goldie; Christopher D. Manning
+2005.11401	rag	Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks	Patrick Lewis; Ethan Perez; Aleksandra Piktus; Fabio Petroni; Vladimir Karpukhin; Naman Goyal; Heinrich Küttler; Mike Lewis; Wen-tau Yih; Tim Rocktäschel; Sebastian Riedel; Douwe Kiela
+2004.04906	rag	Dense Passage Retrieval for Open-Domain Question Answering	Vladimir Karpukhin; Barlas Oguz; Sewon Min; Patrick Lewis; Ledell Wu; Sergey Edunov; Danqi Chen; Wen-tau Yih
+2310.11511	rag	Self-RAG: Learning to Retrieve, Generate, and Critique through Self-Reflection	Akari Asai; Zeqiu Wu; Yizhong Wang; Avirup Sil; Hannaneh Hajishirzi
+2401.15884	rag	Corrective Retrieval Augmented Generation	Shi-Qi Yan; Jia-Chen Gu; Yun Zhu; Zhen-Hua Ling
+2404.16130	rag	From Local to Global: A GraphRAG Approach to Query-Focused Summarization	Darren Edge; Ha Trinh; Newman Cheng; Joshua Bradley; Alex Chao; Apurva Mody; Steven Truitt; Dasha Metropolitansky; Robert Osazuwa Ness; Jonathan Larson
+2312.10997	rag	Retrieval-Augmented Generation for Large Language Models: A Survey	Yunfan Gao; Yun Xiong; Xinyu Gao; Kangxiang Jia; Jinliu Pan; Yuxi Bi; Yi Dai; Jiawei Sun; Meng Wang; Haofen Wang
+2505.19335	rag	Knoll: Creating a Knowledge Ecosystem for Large Language Models	Dora Zhao; Diyi Yang; Michael S. Bernstein
+2212.10496	rag	Precise Zero-Shot Dense Retrieval without Relevance Labels	Luyu Gao; Xueguang Ma; Jimmy Lin; Jamie Callan
+2208.03299	rag	Atlas: Few-shot Learning with Retrieval Augmented Language Models	Gautier Izacard; Patrick Lewis; Maria Lomeli; Lucas Hosseini; Fabio Petroni; Timo Schick; Jane Dwivedi-Yu; Armand Joulin; Sebastian Riedel; Edouard Grave
+2305.06983	rag	Active Retrieval Augmented Generation	Zhengbao Jiang; Frank F. Xu; Luyu Gao; Zhiqing Sun; Qian Liu; Jane Dwivedi-Yu; Yiming Yang; Jamie Callan; Graham Neubig
+2209.10063	rag	Generate rather than Retrieve: Large Language Models are Strong Context Generators	Wenhao Yu; Dan Iter; Shuohang Wang; Yichong Xu; Mingxuan Ju; Soumya Sanyal; Chenguang Zhu; Michael Zeng; Meng Jiang
+2307.03172	long_context	Lost in the Middle: How Language Models Use Long Contexts	Nelson F. Liu; Kevin Lin; John Hewitt; Ashwin Paranjape; Michele Bevilacqua; Fabio Petroni; Percy Liang
+2404.06654	long_context	RULER: What's the Real Context Size of Your Long-Context Language Models?	Cheng-Ping Hsieh; Simeng Sun; Samuel Kriman; Shantanu Acharya; Dima Rekesh; Fei Jia; Yang Zhang; Boris Ginsburg
+2402.13718	long_context	∞Bench: Extending Long Context Evaluation Beyond 100K Tokens	Xinrong Zhang; Yingfa Chen; Shengding Hu; Zihang Xu; Junhao Chen; Moo Khai Hao; Xu Han; Zhen Leng Thai; Shuo Wang; Zhiyuan Liu; Maosong Sun
+2305.13245	long_context	GQA: Training Generalized Multi-Query Transformer Models from Multi-Head Checkpoints	Joshua Ainslie; James Lee-Thorp; Michiel de Jong; Yury Zemlyanskiy; Federico Lebrón; Sumit Sanghai
+2404.07143	long_context	Leave No Context Behind: Efficient Infinite Context Transformers with Infini-attention	Tsendsuren Munkhdalai; Manaal Faruqui; Siddharth Gopal
+2306.15595	long_context	Extending Context Window of Large Language Models via Position Interpolation	Shouyuan Chen; Sherman Wong; Liangjian Chen; Yuandong Tian
+2309.00071	long_context	YaRN: Efficient Context Window Extension of Large Language Models	Bowen Peng; Jeffrey Quesnelle; Honglu Fan; Enrico Shippole
+2310.03025	long_context	Retrieval Meets Long Context Large Language Models	Peng Xu; Wei Ping; Xianchao Wu; Lawrence McAfee; Chen Zhu; Zihan Liu; Sandeep Subramanian; Evelina Bakhturina; Mohammad Shoeybi; Bryan Catanzaro
+2510.04851	multi_agent	LEGOMem: Modular Procedural Memory for Multi-agent LLM Systems for Workflow Automation	Dongge Han; Camille Couturier; Daniel Madrigal Diaz; Xuchao Zhang; Victor Rühle; Saravan Rajmohan
+2308.08155	multi_agent	AutoGen: Enabling Next-Gen LLM Applications via Multi-Agent Conversation	Qingyun Wu; Gagan Bansal; Jieyu Zhang; Yiran Wu; Beibin Li; Erkang Zhu; Li Jiang; Xiaoyun Zhang; Shaokun Zhang; Jiale Liu; Ahmed Awadallah; Ryen W. White; Doug Burger; Chi Wang
+2307.07924	multi_agent	ChatDev: Communicative Agents for Software Development	Chen Qian; Wei Liu; Hongzhang Liu; Nuo Chen; Yufan Dang; Jiahao Li; Cheng Yang; Weize Chen; Yusheng Su; Xin Cong; Juyuan Xu; Dahai Li; Zhiyuan Liu; Maosong Sun
+2305.14325	multi_agent	Improving Factuality and Reasoning in Language Models through Multiagent Debate	Yilun Du; Shuang Li; Antonio Torralba; Joshua B. Tenenbaum; Igor Mordatch
+2308.10848	multi_agent	AgentVerse: Facilitating Multi-Agent Collaboration and Exploring Emergent Behaviors	Weize Chen; Yusheng Su; Jingwei Zuo; Cheng Yang; Chenfei Yuan; Chi-Min Chan; Heyang Yu; Yaxi Lu; Yi-Hsin Hung; Chen Qian; Yujia Qin; Xin Cong; Ruobing Xie; Zhiyuan Liu; Maosong Sun; Jie Zhou
+2406.07155	multi_agent	Scaling Large Language Model-Based Multi-Agent Collaboration	Chen Qian; Zihao Xie; YiFei Wang; Wei Liu; Kunlun Zhu; Hanchen Xia; Yufan Dang; Zhuoyun Du; Weize Chen; Cheng Yang; Zhiyuan Liu; Maosong Sun
+2402.01680	multi_agent	Large Language Model based Multi-Agents: A Survey of Progress and Challenges	Taicheng Guo; Xiuying Chen; Yaqi Wang; Ruidi Chang; Shichao Pei; Nitesh V. Chawla; Olaf Wiest; Xiangliang Zhang
+2503.13657	multi_agent	Why Do Multi-Agent LLM Systems Fail?	Mert Cemri; Melissa Z. Pan; Shuyi Yang; Lakshya A Agrawal; Bhavya Chopra; Rishabh Tiwari; Kurt Keutzer; Aditya Parameswaran; Dan Klein; Kannan Ramchandran; Matei Zaharia; Joseph E. Gonzalez; Ion Stoica
+2607.23588	multi_agent	JarvisHub: An Open Harness for Canvas-Native Multimodal Creative Agents	JarvisX Team
+2410.10813	evaluation	LongMemEval: Benchmarking Chat Assistants on Long-Term Interactive Memory	Di Wu; Hongwei Wang; Wenhao Yu; Yuwei Zhang; Kai-Wei Chang; Dong Yu
+2402.05930	evaluation	WebLINX: Real-World Website Navigation with Multi-Turn Dialogue	Xing Han Lu; Zdenek Kasner; Siva Reddy
+2311.12983	evaluation	GAIA: A Benchmark for General AI Assistants	Grégoire Mialon; Clémentine Fourrier; Craig Swift; Thomas Wolf; Yann LeCun; Thomas Scialom
+1809.09600	evaluation	HotpotQA: A Dataset for Diverse, Explainable Multi-hop Question Answering	Zhilin Yang; Peng Qi; Saizheng Zhang; Yoshua Bengio; William W. Cohen; Ruslan Salakhutdinov; Christopher D. Manning
+2310.06770	evaluation	SWE-bench: Can Language Models Resolve Real-World GitHub Issues?	Carlos E. Jimenez; John Yang; Alexander Wettig; Shunyu Yao; Kexin Pei; Ofir Press; Karthik Narasimhan
+2309.15217	evaluation	Ragas: Automated Evaluation of Retrieval Augmented Generation	Shahul Es; Jithin James; Luis Espinosa-Anke; Steven Schockaert
+2310.13548	evaluation	Towards Understanding Sycophancy in Language Models	Mrinank Sharma; Meg Tong; Tomasz Korbak; David Duvenaud; Amanda Askell; Samuel R. Bowman; Newton Cheng; Esin Durmus; Zac Hatfield-Dodds; Scott R. Johnston; Shauna Kravec; Timothy Maxwell; Sam McCandlish; Kamal Ndousse; Oliver Rausch; Nicholas Schiefer; Da Yan; Miranda Zhang; Ethan Perez
+2210.03629	evaluation	ReAct: Synergizing Reasoning and Acting in Language Models	Shunyu Yao; Jeffrey Zhao; Dian Yu; Nan Du; Izhak Shafran; Karthik Narasimhan; Yuan Cao
+2312.10003	evaluation	ReST meets ReAct: Self-Improvement for Multi-Step Reasoning LLM Agent	Renat Aksitov; Sobhan Miryoosefi; Zonglin Li; Daliang Li; Sheila Babayan; Kavya Kopparapu; Zachary Fisher; Ruiqi Guo; Sushant Prakash; Pranesh Srinivasan; Manzil Zaheer; Felix Yu; Sanjiv Kumar

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Iterable
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from memcanvas.backends.retrieval import (
     FastEmbedder,
@@ -20,6 +21,8 @@ from memcanvas.runtime.agent_runtime import _extract_json_object
 from memcanvas.runtime.cost import CostTracker
 from memcanvas.runtime.llm import LLMProvider
 from memcanvas.runtime.protocol import ToolSpec
+
+logger = logging.getLogger(__name__)
 
 _NOTE_PROMPT = (
     "Create an atomic research memory note from the supplied passage. Identify its context "
@@ -43,12 +46,26 @@ class NoteAttributes(BaseModel):
 
 
 class _NoteUpdate(NoteAttributes):
-    ref: str
+    ref: str = Field(min_length=1)
 
 
 class _MemoryChanges(BaseModel):
     links: list[str]
     updates: list[_NoteUpdate]
+
+    @field_validator("updates", mode="before")
+    @classmethod
+    def _valid_updates(cls, value: object) -> object:
+        if not isinstance(value, list):
+            return value
+        updates = []
+        for index, entry in enumerate(value):
+            try:
+                updates.append(_NoteUpdate.model_validate(entry))
+            except ValidationError as exc:
+                fields = ", ".join(".".join(map(str, error["loc"])) for error in exc.errors())
+                logger.warning("Skipping invalid A-Mem updates[%d] (%s)", index, fields)
+        return updates
 
 
 class AMemBackend(SemanticMemoryBackend):

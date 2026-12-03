@@ -183,3 +183,27 @@ def test_amem_recovers_a_truncated_evolution_with_a_structured_tool_call():
     assert memory.attributes[first.source_ref].context == "updated"
     assert memory.passages[second.source_ref].links == (first.source_ref,)
     assert model.requests[-1][1][0].name == "submit_memory_record"
+
+
+@pytest.mark.parametrize("tool_fallback", [False, True])
+def test_amem_skips_bad_updates_and_keeps_valid_changes(caplog, tool_fallback):
+    first, second = (
+        chunk_paper("P-1", "Previously observed", "Original particle reading.")[0],
+        chunk_paper("P-2", "New observation", "Later particle reading.")[0],
+    )
+    attrs = {"context": "original", "keywords": ["particle"], "tags": ["sensor"]}
+    valid = {**attrs, "ref": first.source_ref, "context": "updated"}
+    evolution = {"links": [first.source_ref], "updates": [attrs, None, valid]}
+    if tool_fallback:
+        evolve = ["{}", LLMResponse(tool_calls=[ToolCall(
+            id="changes", name="submit_memory_record", arguments=evolution
+        )])]
+    else:
+        evolve = [json.dumps(evolution)]
+    provider = _ScriptedModel([json.dumps(attrs), json.dumps(attrs), *evolve])
+    backend = AMemBackend((first, second), provider=provider, embedder=_Embeddings())
+    assert backend.attributes[first.source_ref].context == "updated"
+    assert backend.evolution_count == 1
+    assert backend.passages[second.source_ref].links == (first.source_ref,)
+    assert "Skipping invalid A-Mem updates[0] (ref)" in caplog.text
+    assert "Skipping invalid A-Mem updates[1]" in caplog.text

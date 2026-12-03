@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import http.client
 import io
 import re
+import time
 import urllib.error
 import urllib.request
 import uuid
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from pathlib import Path
 
 from memcanvas.domain.models import DocChunk, Document
@@ -130,6 +133,7 @@ def ingest_pdf_bytes(
     authors: list[str] | None = None,
     source_type: str = "pdf",
     source_uri: str = "",
+    metadata: dict | None = None,
 ) -> tuple[Document, list[DocChunk]]:
     """Persist PDF bytes into corpus/, extract page text via pypdf, and index chunks."""
     corpus_dir.mkdir(parents=True, exist_ok=True)
@@ -137,8 +141,6 @@ def ingest_pdf_bytes(
     did = doc_id or _slug_doc_id("pdf", stem)
     safe_name = f"{did}.pdf"
     out_file = corpus_dir / safe_name
-    out_file.write_bytes(raw_bytes)
-
     reader = PdfReader(io.BytesIO(raw_bytes))
     pdf_meta = reader.metadata
     resolved_title = title or (str(pdf_meta.title).strip() if pdf_meta and pdf_meta.title else stem)
@@ -180,7 +182,9 @@ def ingest_pdf_bytes(
         source_uri=source_uri,
         file_path=str(out_file.relative_to(corpus_dir.parent)),
         page_count=len(reader.pages),
+        metadata=metadata or {},
     )
+    out_file.write_bytes(raw_bytes)
     store.save_document(doc, all_chunks)
     return doc, all_chunks
 
@@ -192,17 +196,58 @@ def normalize_arxiv_id(raw: str) -> str:
     return match.group(1)
 
 
+def _fetch_url_bytes(
+    req: urllib.request.Request,
+    *,
+    timeout_seconds: float,
+    attempts: int = 3,
+) -> bytes:
+    last_exc: Exception | None = None
+    for attempt in range(attempts):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_seconds) as res:
+                return res.read()
+        except (
+            http.client.IncompleteRead,
+            http.client.HTTPException,
+            urllib.error.URLError,
+            TimeoutError,
+            OSError,
+        ) as exc:
+            last_exc = exc
+            if attempt + 1 < attempts:
+                time.sleep(1.0 + attempt)
+    assert last_exc is not None
+    raise last_exc
+
+
 def ingest_arxiv(
     store: SQLiteStore,
     corpus_dir: Path,
     arxiv_input: str,
     *,
     timeout_seconds: float = 30.0,
+    verify_pdf: Callable[[bytes], tuple[str, list[str], dict]] | None = None,
+    pdf_bytes: bytes | None = None,
 ) -> tuple[Document, list[DocChunk]]:
     """Fetch arXiv metadata + PDF (fallback to abstract if PDF fetch fails) and index locally."""
     arxiv_id = normalize_arxiv_id(arxiv_input)
     did = f"arxiv_{arxiv_id.replace('.', '_')}"
     abs_url = f"https://arxiv.org/abs/{arxiv_id}"
+
+    pdf_url = f"https://arxiv.org/pdf/{arxiv_id}.pdf"
+    req_pdf = urllib.request.Request(pdf_url, headers={"User-Agent": "MemCanvas/0.1"})
+    if verify_pdf is not None:
+        if pdf_bytes is None:
+            pdf_bytes = _fetch_url_bytes(req_pdf, timeout_seconds=timeout_seconds)
+        verified_title, verified_authors, metadata = verify_pdf(pdf_bytes)
+        return ingest_pdf_bytes(
+            store, corpus_dir, filename=f"{did}.pdf", raw_bytes=pdf_bytes,
+            doc_id=did, title=verified_title, authors=verified_authors,
+            source_type="arxiv", source_uri=abs_url, metadata=metadata,
+        )
+    if pdf_bytes is not None:
+        raise ValueError("Pre-fetched arXiv PDF bytes require a PDF verifier.")
 
     # 1. Fetch Atom metadata (title, authors, summary)
     title = f"arXiv:{arxiv_id}"
@@ -229,8 +274,6 @@ def ingest_arxiv(
         pass
 
     # 2. Download PDF and extract full text chunks
-    pdf_url = f"https://arxiv.org/pdf/{arxiv_id}.pdf"
-    req_pdf = urllib.request.Request(pdf_url, headers={"User-Agent": "MemCanvas/0.1"})
     try:
         with urllib.request.urlopen(req_pdf, timeout=timeout_seconds) as res:
             pdf_bytes = res.read()

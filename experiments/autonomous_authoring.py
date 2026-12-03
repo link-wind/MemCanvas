@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,6 +18,7 @@ from memcanvas.domain.models import (
     Node,
     NodeRef,
 )
+from memcanvas.engine.composition import estimate_tokens
 from memcanvas.runtime import (
     AgentRunResult,
     AgentRuntime,
@@ -192,6 +194,7 @@ def author_topic(
     with MemCanvasWorkspace() as workspace:
         workspace.canvas.create_canvas(_AUTHOR, topic.title, canvas_id=topic.topic_id)
         backend = _AuthoringBackend(workspace, topic)
+        doc_tokens = estimate_tokens(documents)
         run = runtime(backend, provider, pricing).run_task(
             agent_id=_AUTHOR,
             task_state=TaskState(
@@ -199,8 +202,10 @@ def author_topic(
             ),
             task_prompt=prompt,
             working_budget=850,
-            max_steps=7 if topic.contract_word_limit is not None else 6,
-            max_total_tokens=65_000 if topic.contract_word_limit is not None else 30_000,
+            max_steps=8 if topic.contract_word_limit is not None else 6,
+            max_total_tokens=max(120_000, doc_tokens * 8)
+            if topic.contract_word_limit is not None
+            else max(65_000, doc_tokens * 6),
         )
         capsule = backend.capsule
         if capsule is not None:
@@ -452,8 +457,10 @@ def judge_contract_semantics(
         label, quote = item.get("label"), item.get("quote")
         if label not in ("retained", "omitted", "unsupported") or not isinstance(quote, str):
             continue
-        if label == "retained" and (not quote.strip() or quote.strip() not in prose):
-            continue
+        if label == "retained":
+            fragments = [part.strip() for part in re.split(r"\.{3,}|…+", quote) if part.strip()]
+            if not fragments or any(part not in prose for part in fragments):
+                continue
         judgments.append({**edge, "id": index, "label": label, "quote": quote})
     return {
         "topic_id": topic.topic_id,

@@ -67,6 +67,11 @@ class MemCanvasBackend:
                 if self.policy.enable_session_aware_hint_suppression
                 else None
             ),
+            frontier_capsule_ids=(
+                task_state.unexpanded_nested_capsule_ids
+                if self.policy.enable_session_aware_hint_suppression
+                else ()
+            ),
         )
 
     def get_tool_specs(self, agent_id: str) -> list[ToolSpec]:
@@ -318,6 +323,8 @@ class MemCanvasBackend:
                     "source_version": exp.source_version,
                     "depth_reached": exp.depth_reached,
                     "estimated_tokens": exp.estimated_tokens,
+                    "visited_capsules": exp.visited_capsules,
+                    "unexpanded_nested_capsule_ids": exp.unexpanded_nested_capsule_ids,
                     "nodes": [
                         {
                             "id": n.id,

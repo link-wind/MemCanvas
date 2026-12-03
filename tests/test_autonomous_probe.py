@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import asdict
 from pathlib import Path
 
 import pytest
 from memcanvas.backends import MemCanvasBackend
 from memcanvas.domain.models import CapsuleContract
-from memcanvas.runtime import LLMResponse, ModelPricing, TaskState, ToolCall
+from memcanvas.runtime import CostTracker, LLMResponse, ModelPricing, TaskState, ToolCall
 from memcanvas.workspace import MemCanvasWorkspace
 
 from benchmarks.scicanvas.autonomous import (
@@ -344,3 +345,50 @@ def test_high_compression_probe_reasoning_effort_qmix_and_word_limit(authored_fi
     assert judged["unjudged"] == 0
     labels = [item["label"] for item in judged["judgments"]]
     assert labels == ["omitted", "retained"]
+
+
+@pytest.mark.parametrize(("quote", "accepted"), [
+    ("Portable ... measurements", True),
+    ("Portable…measurements", True),
+    ("… …", False),
+    ("Portable ... Strong gain.", False),
+    ("Portable ... fabricated", False),
+    ("Portable measurements", True),
+])
+def test_contract_judge_requires_each_ellipsis_fragment_in_contract(
+    authored_fixture, quote, accepted,
+):
+    _, topic, record, _ = authored_fixture
+    audit = audit_topic(topic, record, None)
+    judge = _Provider([LLMResponse(content=json.dumps({"judgments": [
+        {"id": 1, "label": "retained", "quote": quote},
+    ]}))])
+    result = judge_contract_semantics(topic, record, audit, judge, CostTracker())
+    assert bool(result["judgments"]) is accepted
+    assert result["unjudged"] == len(audit["audited_edges"]) - int(accepted)
+
+
+@pytest.mark.parametrize("name", ("memcanvas", "without_linter", "flat_graph", "filesystem"))
+def test_autonomous_composition_allocates_eight_tool_turns_to_all_arms(
+    authored_fixture, tmp_path, name,
+):
+    task, topic, record, _ = authored_fixture
+
+    class SearchUntilSynthesis:
+        model = "offline"
+        turns = 0
+
+        def generate(self, messages, tools, *, temperature=0):
+            if not tools:
+                return LLMResponse(content='{"method":"validated"}')
+            self.turns += 1
+            search = next(t.name for t in tools if t.name in {"search_memory", "search_files"})
+            return _call(search, query="chronorisk")
+
+    composer = SearchUntilSynthesis()
+    result = run_composition_arm(
+        name, tmp_path, task, {topic.topic_id: record}, composer, ModelPricing(), None, 420,
+    )
+    assert composer.turns == 8
+    assert result.run.terminated_reason == "max_steps"
+    assert result.run.parsed_json == {"method": "validated"}

@@ -90,13 +90,22 @@ class AgentRuntime:
         traces: list[StepTrace] = []
         final_answer = ""
         terminated_reason = "max_steps"
-        expanded_capsule_ids: list[str] = list(task_state.expanded_capsule_ids)
+        expanded_capsule_ids = set(task_state.expanded_capsule_ids)
+        frontier = set(task_state.unexpanded_nested_capsule_ids)
+        pending_by_root: dict[str, set[str]] = {}
+
+        def state_at_step(step: int) -> TaskState:
+            pending = frontier.union(*pending_by_root.values()) - expanded_capsule_ids
+            return task_state.model_copy(update={
+                "step": step,
+                "expanded_capsule_ids": sorted(expanded_capsule_ids),
+                "unexpanded_nested_capsule_ids": sorted(pending),
+            })
 
         for step in range(1, max_steps + 1):
-            cur_state = task_state.model_copy(
-                update={"step": step, "expanded_capsule_ids": list(expanded_capsule_ids)}
+            compiled = self.backend.compile_working_context(
+                agent_id, state_at_step(step), working_budget
             )
-            compiled = self.backend.compile_working_context(agent_id, cur_state, working_budget)
             tracker.record_context_compile(compiled.estimated_tokens)
 
             messages = [
@@ -153,8 +162,26 @@ class AgentRuntime:
                 )
                 if res.ok:
                     exp_cid = res.data.get("expanded_capsule_id")
-                    if isinstance(exp_cid, str) and exp_cid not in expanded_capsule_ids:
-                        expanded_capsule_ids.append(exp_cid)
+                    pending = res.data.get("unexpanded_nested_capsule_ids")
+                    if isinstance(exp_cid, str) and isinstance(pending, list):
+                        visited = set(res.data.get("visited_capsules", [exp_cid]))
+                        frontier.difference_update(visited)
+                        next_frontier = set(pending) - expanded_capsule_ids
+                        # A deeper drill-down advances any earlier expansion whose frontier
+                        # was visited. Once its whole frontier is covered, retire its hint.
+                        for root_id, previous in list(pending_by_root.items()):
+                            if previous & visited:
+                                remaining = (previous - visited) | next_frontier
+                                if remaining:
+                                    pending_by_root[root_id] = remaining
+                                else:
+                                    del pending_by_root[root_id]
+                                    expanded_capsule_ids.add(root_id)
+                        if next_frontier:
+                            pending_by_root[exp_cid] = next_frontier
+                        else:
+                            pending_by_root.pop(exp_cid, None)
+                            expanded_capsule_ids.update(visited)
                 tracker.record_tool_call(
                     call.name,
                     output_tokens=out_tokens,
@@ -187,13 +214,9 @@ class AgentRuntime:
 
         # If tool turns exhausted before a final text answer, grant one tool-free synthesis turn.
         if terminated_reason != "completed" and _extract_json_object(final_answer) is None:
-            cur_state = task_state.model_copy(
-                update={
-                    "step": len(traces) + 1,
-                    "expanded_capsule_ids": list(expanded_capsule_ids),
-                }
+            compiled = self.backend.compile_working_context(
+                agent_id, state_at_step(len(traces) + 1), working_budget
             )
-            compiled = self.backend.compile_working_context(agent_id, cur_state, working_budget)
             tracker.record_context_compile(compiled.estimated_tokens)
             final_messages = [
                 ChatMessage(role="system", content=self.system_prompt),

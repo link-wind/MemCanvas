@@ -56,6 +56,7 @@ from experiments.probe_budget import MeteredProbeProvider, ProbeBudget, ProbeLim
 from experiments.run_eval import _load_gateway
 
 PILOT_MODELS = ("workbuddy/deepseek-v4.1-flash", "workbuddy/glm-5.3-flash")
+COMPOSITION_MAX_STEPS = 8
 STANDARD_BACKENDS = ("memcanvas", "long_context", "dense_rag", "raptor", "amem", "flat_graph",
                      "filesystem")
 POLICIES = {
@@ -255,7 +256,7 @@ def run_composition_arm(
             ),
             task_prompt=task.task_prompt,
             working_budget=working_budget,
-            max_steps=5,
+            max_steps=COMPOSITION_MAX_STEPS,
         )
     authors = (
         [entry.run.cost for entry in authored.values()]
@@ -481,6 +482,7 @@ def main() -> None:
         models=[profile.model_dump(mode="json") for profile in profiles.values()],
         embedding=BGE_MODEL,
         working_budget=args.working_budget,
+        max_steps=COMPOSITION_MAX_STEPS,
         budget_usd=args.budget_usd,
         backends=args.backends or list(PILOT_BACKENDS),
     )

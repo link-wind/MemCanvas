@@ -108,6 +108,22 @@ def _edge_text_tokens(edge: Edge) -> int:
     return estimate_tokens(f"{edge.src_ref} {edge.relation} {edge.dst_ref} {edge.rationale}") + 14
 
 
+def _node_preview(node: Node, pointer: str, budget: int) -> Node | None:
+    suffix = f"[…] Truncated preview. {pointer}"
+    preview = node.model_copy(update={"content": suffix})
+    if _node_text_tokens(preview) >= budget:
+        return None
+    lo, hi = 0, len(node.content)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        candidate = node.model_copy(update={"content": f"{node.content[:mid]}\n{suffix}"})
+        if _node_text_tokens(candidate) <= budget:
+            lo = mid
+        else:
+            hi = mid - 1
+    return node.model_copy(update={"content": f"{node.content[:lo].rstrip()}\n{suffix}"})
+
+
 class CompositionEngine:
     """Implements Pack / Lint / Import / Recursive Expand with strict DAG and budget invariants."""
 
@@ -269,22 +285,28 @@ class CompositionEngine:
 
         query_terms = set(extract_terms(query))
         visited_capsules: list[str] = []
+        frontier: dict[str, str] = {}
         selected_nodes: list[Node] = []
-        selected_node_keys: set[tuple[str, str]] = set()
+        selected_node_keys: set[str] = set()
         selected_edges: list[Edge] = []
         selected_edge_ids: set[str] = set()
         omitted_node_ids: list[str] = []
         warnings: list[str] = []
-        remaining_budget = max(1, token_budget)
+        remaining_budget = max(0, token_budget)
         depth_reached = 0
+        preview_node: tuple[Node, int] | None = None
+
+        def _node_ref(cap: Capsule, node: Node) -> str:
+            return NodeRef(
+                canvas_id=cap.source_canvas_id, version=cap.source_version, node_id=node.id
+            ).to_uri()
 
         def _expand_recursive(cap: Capsule, depth: int) -> None:
-            nonlocal remaining_budget, depth_reached
+            nonlocal remaining_budget, depth_reached, preview_node
             if cap.id in visited_capsules:
                 warnings.append(f"Skipped already-visited capsule '{cap.id}'")
                 return
             visited_capsules.append(cap.id)
-            depth_reached = max(depth_reached, depth)
 
             snap = self._store.get_snapshot(cap.source_canvas_id, cap.source_version)
             active_nodes = [n for n in snap.nodes if n.status != "archived"]
@@ -347,6 +369,14 @@ class CompositionEngine:
                 scored.append((score, node))
 
             scored.sort(key=lambda item: (-item[0], item[1].id))
+            if depth == 1:
+                top_match = next(
+                    (node for _, node in scored
+                     if not query_terms or query_terms & node_term_sets[node.id]),
+                    None,
+                )
+                if top_match and _node_text_tokens(top_match) > remaining_budget:
+                    preview_node = (top_match, cap.source_version)
 
             # Build ordered queue with conflict-aware pull-in and per-capsule selectivity cap.
             ordered_ids: list[str] = []
@@ -365,13 +395,21 @@ class CompositionEngine:
                             ordered_ids.append(neighbor_id)
 
             nested_to_expand: list[Capsule] = []
+            nested_ids: list[str] = []
+            returned_node = False
             for nid in ordered_ids:
                 node = node_map[nid]
-                key = (cap.source_canvas_id, node.id)
-                if key in selected_node_keys:
-                    continue
+                key = _node_ref(cap, node)
+                nested_id = node.metadata.get("capsule_id") if node.kind == "capsule" else None
+                if isinstance(nested_id, str):
+                    nested_ids.append(nested_id)
                 cost = _node_text_tokens(node)
-                if cost <= remaining_budget:
+                if key in selected_node_keys or cost <= remaining_budget:
+                    returned_node = True
+                    if isinstance(nested_id, str) and depth < max_depth:
+                        nested_to_expand.append(self._store.get_capsule(nested_id))
+                    if key in selected_node_keys:
+                        continue
                     selected_nodes.append(node)
                     selected_node_keys.add(key)
                     remaining_budget -= cost
@@ -382,35 +420,45 @@ class CompositionEngine:
                                 selected_edge_ids.add(edge.id)
                                 selected_edges.append(edge)
                                 remaining_budget -= ecost
-                    if node.kind == "capsule":
-                        nested_cap_id = node.metadata.get("capsule_id")
-                        if isinstance(nested_cap_id, str):
-                            if depth < max_depth:
-                                nested_to_expand.append(self._store.get_capsule(nested_cap_id))
-                            else:
-                                warnings.append(
-                                    f"Depth limit ({max_depth}) stopped before nested capsule "
-                                    f"'{nested_cap_id}'; call inspect(capsule_id='{nested_cap_id}')"
-                                    " to expand deeper levels"
-                                )
                 elif node.id in system_caveat_ids or node.id in exported_set:
-                    omitted_node_ids.append(
-                        NodeRef(
-                            canvas_id=cap.source_canvas_id,
-                            version=cap.source_version,
-                            node_id=node.id,
-                        ).to_uri()
-                    )
+                    omitted_node_ids.append(_node_ref(cap, node))
+
+            if depth > 1 and ordered_ids and not returned_node:
+                visited_capsules.remove(cap.id)
+                frontier[cap.id] = "Token budget"
+                return
+            depth_reached = max(depth_reached, depth)
+
+            scheduled = {item.id for item in nested_to_expand}
+            for nested_id in nested_ids:
+                if nested_id not in scheduled:
+                    reason = "Depth limit" if depth >= max_depth else "Token budget"
+                    frontier.setdefault(nested_id, reason)
 
             for nested_cap in nested_to_expand:
                 if remaining_budget > 0:
                     _expand_recursive(nested_cap, depth + 1)
                 else:
-                    warnings.append(
-                        f"Budget exhausted before expanding nested capsule '{nested_cap.id}'"
-                    )
+                    frontier.setdefault(nested_cap.id, "Token budget")
 
         _expand_recursive(root_capsule, depth=1)
+        unexpanded = [cid for cid in frontier if cid not in visited_capsules]
+        for cid in unexpanded:
+            warnings.append(
+                f"{frontier[cid]} stopped before nested capsule '{cid}'; "
+                f"call inspect(capsule_id='{cid}') to continue"
+            )
+
+        if not selected_nodes and preview_node:
+            node, version = preview_node
+            ref = NodeRef(canvas_id=node.canvas_id, version=version, node_id=node.id).to_uri()
+            pointer = f"Call inspect(node_ref='{ref}') for the full node."
+            preview = _node_preview(node, pointer, remaining_budget)
+            if preview is not None:
+                selected_nodes.append(preview)
+                remaining_budget -= _node_text_tokens(preview)
+            else:
+                warnings.append(f"Token budget too small for a node preview. {pointer}")
 
         if omitted_node_ids:
             warnings.append(
@@ -430,6 +478,7 @@ class CompositionEngine:
             edges=selected_edges,
             omitted_node_ids=omitted_node_ids,
             visited_capsules=visited_capsules,
+            unexpanded_nested_capsule_ids=unexpanded,
             warnings=warnings,
         )
         self._store.append_event(
@@ -445,6 +494,7 @@ class CompositionEngine:
                     "returned_nodes": len(selected_nodes),
                     "omitted_nodes": len(omitted_node_ids),
                     "visited_capsules": visited_capsules,
+                    "unexpanded_nested_capsule_ids": unexpanded,
                 },
                 token_out=estimated_used,
             )

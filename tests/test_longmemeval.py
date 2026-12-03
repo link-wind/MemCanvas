@@ -439,3 +439,35 @@ def test_mocked_live_budget_stop_resume_and_independent_judge(cache, monkeypatch
     spend = json.loads((output / "spend.json").read_bytes())
     assert spend["budget_db"] == str(ledger)
     assert sum(item["usd"] for item in spend["requests"]) == pytest.approx(0.000204)
+
+
+def test_structured_epoch_keywords_are_extractive_deterministic_and_free(tmp_path):
+    texts = ["quartz geodes geodes geodes"] * 4 + ["saffron cumin cumin cumin"] * 4
+    sessions = tuple(
+        loader.LongMemEvalSession(
+            f"S-{i:03}", f"2023/06/{i:02}", ({"role": "user", "content": text},)
+        )
+        for i, text in enumerate(texts, 1)
+    )
+
+    class NoLLM:
+        def generate(self, *args, **kwargs):
+            pytest.fail("Structured indexing attempted to call a model")
+
+    purposes = []
+    for granularity in ("turn_window", "session"):
+        chunks = tuple(
+            chunk for session in sessions
+            for chunk in loader.session_to_chunks(session, granularity=granularity)
+        )
+        with memory_for_longmemeval(
+            "memcanvas", tmp_path, sessions, chunks, NoLLM(), ModelPricing(),
+            run_longmemeval.DryRunEmbedder(), CostTracker(),
+        ) as (backend, _, costs):
+            assert costs == []
+            purposes.append({
+                cap.id: cap.contract.purpose for cap in backend.workspace.store.list_capsules()
+            })
+    assert purposes[0] == purposes[1]
+    assert purposes[0]["cap_epoch_1"].endswith("Keywords: geodes, quartz.")
+    assert purposes[0]["cap_epoch_2"].endswith("Keywords: cumin, saffron.")

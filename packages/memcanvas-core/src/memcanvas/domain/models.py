@@ -269,4 +269,5 @@ class ExpandResult(BaseModel):
     edges: list[Edge] = Field(default_factory=list)
     omitted_node_ids: list[str] = Field(default_factory=list)
     visited_capsules: list[str] = Field(default_factory=list)
+    unexpanded_nested_capsule_ids: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)

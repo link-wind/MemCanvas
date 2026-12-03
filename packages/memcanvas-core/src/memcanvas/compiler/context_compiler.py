@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from memcanvas.domain.models import (
@@ -60,6 +61,7 @@ class ContextCompiler:
         config: CompilerConfig | None = None,
         run_id: str | None = None,
         exclude_capsule_ids: set[str] | None = None,
+        frontier_capsule_ids: Sequence[str] = (),
     ) -> CompiledContext:
         self._scope.require(actor_id, canvas_id, "read")
         cfg = config or self.config
@@ -90,7 +92,8 @@ class ContextCompiler:
         hints: list[ExpansionHint] = []
         if cfg.enable_expansion_hints:
             hints = self._compute_expansion_hints(
-                canvas_id, query_terms, exclude_capsule_ids=exclude_capsule_ids
+                canvas_id, query_terms, exclude_capsule_ids=exclude_capsule_ids,
+                frontier_capsule_ids=frontier_capsule_ids,
             )
 
         # Score nodes with normalized interpretable formula.
@@ -241,12 +244,20 @@ class ContextCompiler:
         query_terms: set[str],
         *,
         exclude_capsule_ids: set[str] | None = None,
+        frontier_capsule_ids: Sequence[str] = (),
     ) -> list[ExpansionHint]:
         hints: list[ExpansionHint] = []
         excluded = exclude_capsule_ids or set()
+        frontier = set(frontier_capsule_ids) - excluded
+        for capsule_id in sorted(frontier):
+            hints.append(ExpansionHint(
+                capsule_id=capsule_id,
+                capsule_node_id="",
+                reason="unexpanded nested capsule",
+            ))
         imports = self._store.list_canvas_imports(canvas_id)
         for imp in imports:
-            if imp.capsule_id in excluded:
+            if imp.capsule_id in excluded or imp.capsule_id in frontier:
                 continue
             cap = self._store.get_capsule(imp.capsule_id)
             matched_terms: list[str] = []
@@ -304,6 +315,7 @@ class ContextCompiler:
         ordered = sorted(
             hints,
             key=lambda h: (
+                bool(h.capsule_node_id),
                 0 if "caveat/contradiction" in h.reason else 1,
                 -len(h.matched_terms),
                 h.capsule_id,
@@ -311,6 +323,9 @@ class ContextCompiler:
         )
         lines: list[str] = []
         for h in ordered:
+            if not h.capsule_node_id:
+                lines.append(f"- Capsule {h.capsule_id}: {h.reason}")
+                continue
             parts: list[str] = []
             if "caveat/contradiction" in h.reason:
                 caveat_seg = h.reason.split("has ", 1)[-1].replace(
