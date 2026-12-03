@@ -635,3 +635,46 @@ class CompositionEngine:
             nested_cap = self._store.get_capsule(nested_id)
             graph.add_edge(capsule.source_canvas_id, nested_cap.source_canvas_id)
             self._add_snapshot_containment_edges(graph, nested_cap, visited)
+
+    def trace_impact(
+        self,
+        source_canvas_id: str,
+        *,
+        include_source: bool = False,
+        only_stale_against_version: int | None = None,
+    ) -> list[str]:
+        """Return exact downstream canvas IDs affected by a change in source_canvas_id.
+
+        Uses the active `capsule_imports` DAG (plus any nested snapshot containment) to
+        compute the minimal downstream revision scope in deterministic topological order
+        (direct importers before their downstream consumers; diamond nodes appear once).
+        """
+        dep_graph = nx.DiGraph()
+        versions_by_pair: dict[tuple[str, str], set[int]] = defaultdict(set)
+        for container, contained, version in self._store.list_import_edges():
+            dep_graph.add_edge(contained, container)
+            versions_by_pair[(container, contained)].add(version)
+
+        direct_dependents: set[str] = set()
+        for (container, contained), versions in versions_by_pair.items():
+            if contained != source_canvas_id:
+                continue
+            if only_stale_against_version is not None:
+                if only_stale_against_version in versions:
+                    continue
+            direct_dependents.add(container)
+
+        affected: set[str] = set(direct_dependents)
+        for dep in direct_dependents:
+            if dep_graph.has_node(dep):
+                affected.update(nx.descendants(dep_graph, dep))
+        affected.discard(source_canvas_id)
+
+        ordered = (
+            list(nx.lexicographical_topological_sort(dep_graph.subgraph(affected)))
+            if affected
+            else []
+        )
+        if include_source:
+            return [source_canvas_id, *ordered]
+        return ordered

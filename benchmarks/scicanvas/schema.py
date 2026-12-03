@@ -47,6 +47,9 @@ class TaskGroundTruth(BaseModel):
     required_citations: list[str] = Field(default_factory=list)
     forbidden_citations: list[str] = Field(default_factory=list)
     critical_hidden_sources: list[str] = Field(default_factory=list)
+    strict_selections: bool = False
+    minimum_citation_recall: float = Field(default=0.0, ge=0.0, le=1.0)
+    valid_citations: list[str] = Field(default_factory=list)
 
 
 class SciCompositionTask(BaseModel):

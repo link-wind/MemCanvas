@@ -629,15 +629,20 @@ class SQLiteStore:
 
     def list_containment_pairs(self) -> list[tuple[str, str]]:
         """Return (container_canvas_id, contained_source_canvas_id) pairs across all imports."""
+        return [(c, s) for c, s, _ in self.list_import_edges()]
+
+    def list_import_edges(self) -> list[tuple[str, str, int]]:
+        """Return (container_canvas_id, source_canvas_id, source_version) across active imports."""
         rows = self._conn.execute(
             """
             SELECT ci.target_canvas_id AS container_id,
-                   c.source_canvas_id AS contained_id
+                   c.source_canvas_id AS contained_id,
+                   c.source_version AS source_version
               FROM capsule_imports ci
               JOIN capsules c ON c.id = ci.capsule_id
             """
         ).fetchall()
-        return [(r["container_id"], r["contained_id"]) for r in rows]
+        return [(r["container_id"], r["contained_id"], int(r["source_version"])) for r in rows]
 
     # ------------------------------------------------------------------
     # Scope Grants

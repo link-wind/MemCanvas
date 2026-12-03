@@ -65,11 +65,13 @@ class AMemBackend(SemanticMemoryBackend):
         tracker: CostTracker | None = None,
         top_k: int = 20,
         neighbor_k: int = 5,
+        compact_neighbors: bool = False,
     ) -> None:
         super().__init__(embedder if embedder is not None else FastEmbedder(), top_k=top_k)
         if neighbor_k < 1:
             raise ValueError("neighbor_k must be positive")
         self._neighbor_k = neighbor_k
+        self._compact_neighbors = compact_neighbors
         self._indexer = IndexingModel(provider, tracker)
         self._original_text: dict[str, str] = {}
         self.attributes: dict[str, NoteAttributes] = {}
@@ -119,11 +121,17 @@ class AMemBackend(SemanticMemoryBackend):
         neighbors = self.rank(vector, self._neighbor_k) if self.passages else []
         changes = _MemoryChanges(links=[], updates=[])
         if neighbors:
-            bundle = json.dumps(
+            new_note = attrs.model_dump() if self._compact_neighbors else text
+            candidates = [
                 {
-                    "new_note": {"ref": ref, "note": text},
-                    "neighbors": [{"ref": p.ref, "note": p.text} for p in neighbors],
-                },
+                    "ref": passage.ref,
+                    "note": (self.attributes[passage.ref].model_dump()
+                             if self._compact_neighbors else passage.text),
+                }
+                for passage in neighbors
+            ]
+            bundle = json.dumps(
+                {"new_note": {"ref": ref, "note": new_note}, "neighbors": candidates},
                 ensure_ascii=False,
             )
             changes = self._structured(_EVOLVE_PROMPT, bundle, _MemoryChanges)

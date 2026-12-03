@@ -18,15 +18,17 @@ from benchmarks.scicanvas.autonomous import (
     chunk_paper,
 )
 from benchmarks.scicanvas.schema import TaskGroundTruth
+from benchmarks.scicanvas.verifier import verify_answer
 from experiments.autonomous_authoring import (
     COMPOSER,
     COMPOSITION_CANVAS,
     audit_topic,
     author_topic,
+    judge_contract_semantics,
     materialize_authored_capsules,
 )
 from experiments.probe_budget import MeteredProbeProvider, ProbeBudget, ProbeLimitReached
-from experiments.run_autonomous import POLICIES, run_composition_arm
+from experiments.run_autonomous import POLICIES, reasoning_effort, run_composition_arm
 
 
 class _Provider:
@@ -272,3 +274,73 @@ def test_probe_retries_a_reasoning_only_truncation_once_inside_the_budget(tmp_pa
     assert metered.generate([], []).content == "done"
     totals = {row["status"]: row for row in budget.totals()}
     assert totals["reserved"]["calls"] == totals["metered"]["calls"] == 1
+
+
+def test_high_compression_probe_reasoning_effort_qmix_and_word_limit(authored_fixture):
+    # DeepSeek gets reasoning_effort='none'; GLM gets 'low'
+    assert reasoning_effort("workbuddy/deepseek-v4.1-flash") == "none"
+    assert reasoning_effort("workbuddy/glm-5.3-flash") == "low"
+
+    hc = build_four_hop_probe(high_compression=True)
+    assert hc.task_id == "high_compression_replay_probe"
+    assert '"encoder"' in hc.task_prompt and '"profile"' in hc.task_prompt
+    assert "separate field" in hc.task_prompt
+    assert "QMix" in hc.ground_truth.forbidden_negative_transfers
+    for topic in hc.topics:
+        assert 10 <= len(topic.chunks) <= 15
+        assert topic.contract_word_limit == 145
+        source_words = sum(len(c.text.split()) for c in topic.chunks)
+        assert source_words / 120 >= 10.0
+
+    # QMix selection triggers negative transfer in verify_answer
+    from memcanvas.runtime import AgentRunResult, CostSummary
+
+    bad_run = AgentRunResult(
+        task_id=hc.task_id,
+        backend_name="flat_graph",
+        agent_id="composer",
+        steps_taken=1,
+        terminated_reason="completed",
+        final_answer=(
+            '{"split":"Shore-v2","encoder":"Ridge8","profile":"QMix",'
+            '"report_protocol":"ReleaseCard2","detected_conflicts":[],'
+            '"supporting_citations":[],"rejected_or_refuted_citations":[]}'
+        ),
+        parsed_json={
+            "split": "Shore-v2",
+            "encoder": "Ridge8",
+            "profile": "QMix",
+            "report_protocol": "ReleaseCard2",
+            "detected_conflicts": [],
+            "supporting_citations": [],
+            "rejected_or_refuted_citations": [],
+        },
+        cost=CostSummary(),
+    )
+    score = verify_answer(hc, bad_run)
+    assert score.negative_transfer_rate > 0.0
+    assert "QMix" in score.details["negative_transfer_hits"]
+
+    # Word limit rejection in author_topic + semantic judge parsing
+    _, topic, record, _ = authored_fixture
+    from memcanvas.runtime import CostTracker
+
+    audit = audit_topic(topic, record, None)
+    judge_provider = _Provider(
+        [
+            LLMResponse(
+                content=(
+                    '{"judgments":['
+                    '{"id":1,"label":"omitted","quote":""},'
+                    '{"id":2,"label":"retained","quote":"Portable measurements"}'
+                    "]}"
+                ),
+                prompt_tokens=40,
+                completion_tokens=20,
+            )
+        ]
+    )
+    judged = judge_contract_semantics(topic, record, audit, judge_provider, CostTracker())
+    assert judged["unjudged"] == 0
+    labels = [item["label"] for item in judged["judgments"]]
+    assert labels == ["omitted", "retained"]

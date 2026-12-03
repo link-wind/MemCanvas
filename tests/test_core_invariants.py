@@ -568,3 +568,70 @@ def test_four_hop_recursive_caveat_propagation_frontier_and_supersedes_lint() ->
 
         with pytest.raises(PermissionDeniedError):
             ws.composition.expand_capsule("outsider", "cap_h2", query="leakage")
+
+
+def test_trace_impact_exact_dag_scope_and_version_staleness() -> None:
+    """Proposition 2: trace_impact returns exact minimal downstream DAG wake set."""
+    with MemCanvasWorkspace(":memory:") as ws:
+        def _mk_and_pack(
+            cid: str, imports: list[str], *, node_id: str = "n1", ver_tag: str = "v1"
+        ) -> str:
+            existing = {c.id for c in ws.store.list_canvases()}
+            if cid not in existing:
+                ws.canvas.create_canvas("b", cid, canvas_id=cid)
+            rev = ws.canvas.get_canvas("b", cid).working_rev
+            for idx, cap_id in enumerate(imports):
+                _, rev = ws.composition.import_capsule(
+                    "b", cid, cap_id, expected_rev=rev, node_id=f"imp_{idx}_{ver_tag}"
+                )
+            _, rev = ws.canvas.upsert_node(
+                "b", cid, expected_rev=rev, node_id=node_id, kind="claim", title=f"{cid} {ver_tag}"
+            )
+            cap, _ = ws.composition.pack_canvas(
+                "b",
+                cid,
+                CapsuleContract(purpose=f"{cid} {ver_tag}", exported_node_ids=[node_id]),
+                expected_rev=rev,
+            )
+            return cap.id
+
+        # Diamond: a -> b, a -> c, b -> d, c -> d; plus isolated leaf u and separate chain x -> y
+        cap_a_v1 = _mk_and_pack("a", [])
+        cap_b = _mk_and_pack("b", [cap_a_v1])
+        cap_c = _mk_and_pack("c", [cap_a_v1])
+        _mk_and_pack("d", [cap_b, cap_c])
+        _mk_and_pack("u", [])
+        cap_x = _mk_and_pack("x", [])
+        _mk_and_pack("y", [cap_x])
+
+        # Updating a wakes b, c, d ONCE each in topological order (b, c before d); u, x, y sleep!
+        impact_a = ws.composition.trace_impact("a")
+        assert set(impact_a) == {"b", "c", "d"}
+        assert len(impact_a) == 3
+        assert impact_a.index("b") < impact_a.index("d")
+        assert impact_a.index("c") < impact_a.index("d")
+
+        # Mid-DAG update at b wakes ONLY d (not upstream a, not sibling c, not u/x/y)
+        assert ws.composition.trace_impact("b") == ["d"]
+
+        # Isolated update at u or sink d wakes ZERO downstream canvases
+        assert ws.composition.trace_impact("u") == []
+        assert ws.composition.trace_impact("d") == []
+
+        # Multi-version upgrade: a publishes v2, c upgrades to v2 while b remains at v1
+        cap_a_v2 = _mk_and_pack("a", [], ver_tag="v2")
+        c_rev = ws.canvas.get_canvas("b", "c").working_rev
+        ws.composition.import_capsule("b", "c", cap_a_v2, expected_rev=c_rev, node_id="imp_a_v2")
+        assert ws.composition.trace_impact("a", only_stale_against_version=2) == ["b", "d"]
+
+        # Once b also upgrades to v2, nobody is stale against v2
+        b_rev = ws.canvas.get_canvas("b", "b").working_rev
+        ws.composition.import_capsule("b", "b", cap_a_v2, expected_rev=b_rev, node_id="imp_a_v2")
+        assert ws.composition.trace_impact("a", only_stale_against_version=2) == []
+
+        # Publishing a@v3 makes both b and c stale again -> wakes b, c, d
+        _mk_and_pack("a", [], ver_tag="v3")
+        impact_v3 = ws.composition.trace_impact("a", only_stale_against_version=3)
+        assert set(impact_v3) == {"b", "c", "d"}
+        assert impact_v3.index("b") < impact_v3.index("d")
+        assert impact_v3.index("c") < impact_v3.index("d")

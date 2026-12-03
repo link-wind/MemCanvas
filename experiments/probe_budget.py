@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
+from math import isfinite
 from pathlib import Path
 
 from memcanvas.runtime import (
@@ -21,10 +22,13 @@ class ProbeLimitReached(RuntimeError):
     """A new request would exceed the authorized pilot envelope."""
 
 
+MAX_PROBE_USD = 1.50
+
+
 class ProbeBudget:
     def __init__(self, path: Path, limit_usd: float, *, max_calls: int = 196) -> None:
-        if not 0 < limit_usd < 0.5:
-            raise ValueError("The probe limit must be strictly between $0 and $0.50.")
+        if not 0 < limit_usd <= MAX_PROBE_USD or max_calls < 1:
+            raise ValueError(f"Use a positive call limit and a USD limit in (0, {MAX_PROBE_USD}].")
         self.path = path
         self.limit_usd = limit_usd
         self.max_calls = max_calls
@@ -35,12 +39,15 @@ class ProbeBudget:
             )
 
     def reserve(self, model: str, upper_usd: float) -> int:
+        if not isfinite(upper_usd) or upper_usd < 0:
+            raise ValueError("The request reservation must be finite and nonnegative.")
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             n, spent = db.execute(
                 "SELECT COUNT(*), COALESCE(SUM(usd), 0) FROM requests WHERE status != 'cached'"
             ).fetchone()
-            if n >= self.max_calls or spent + upper_usd >= self.limit_usd:
+            overrun = db.execute("SELECT 1 FROM requests WHERE status = 'overrun'").fetchone()
+            if overrun or n >= self.max_calls or spent + upper_usd > self.limit_usd:
                 raise ProbeLimitReached(
                     f"Probe envelope reached after {n} requests (${spent:.5f})."
                 )
@@ -52,9 +59,23 @@ class ProbeBudget:
             return cursor.lastrowid
 
     def settle(self, request_id: int, usd: float, status: str) -> None:
+        if not isfinite(usd) or usd < 0 or status not in {"cached", "metered"}:
+            raise ValueError("Invalid request settlement.")
         with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT usd FROM requests WHERE id = ? AND status = 'reserved'", (request_id,)
+            ).fetchone()
+            if row is None:
+                raise ValueError(f"Request {request_id} has no outstanding reservation.")
+            exceeded = usd > row[0]
             db.execute(
-                "UPDATE requests SET usd = ?, status = ? WHERE id = ?", (usd, status, request_id)
+                "UPDATE requests SET usd = ?, status = ? WHERE id = ?",
+                (usd, "overrun" if exceeded else status, request_id),
+            )
+        if exceeded:
+            raise ProbeLimitReached(
+                "Provider usage exceeded its request reservation. Pilot halted."
             )
 
     def totals(self) -> list[dict[str, str | int | float]]:
@@ -70,14 +91,26 @@ class ProbeBudget:
 
 class MeteredProbeProvider:
     def __init__(
-        self, provider: OpenAICompatibleProvider, pricing: ModelPricing, budget: ProbeBudget
+        self,
+        provider: OpenAICompatibleProvider,
+        pricing: ModelPricing,
+        budget: ProbeBudget,
+        *,
+        output_limit: int = 4096,
+        retry_reasoning: bool = True,
     ) -> None:
-        if pricing.input_per_1m <= 0 or pricing.output_per_1m <= 0:
+        if not all(
+            isfinite(rate) and rate > 0 for rate in (pricing.input_per_1m, pricing.output_per_1m)
+        ) or not (isfinite(pricing.cache_read_per_1m) and pricing.cache_read_per_1m >= 0):
             raise ValueError(f"Missing input/output pricing for {provider.model}.")
+        if output_limit < 1:
+            raise ValueError("The model output limit must be positive.")
         self.provider = provider
         self.pricing = pricing
         self.budget = budget
         self.model = provider.model
+        self.output_limit = output_limit
+        self.retry_reasoning = retry_reasoning
         provider.max_retries = 0
 
     def generate(
@@ -97,11 +130,11 @@ class MeteredProbeProvider:
             + 512
         )
         try:
-            return self._attempt(messages, tools, temperature, input_units, 4096)
+            return self._attempt(messages, tools, temperature, input_units, self.output_limit)
         except RuntimeError as exc:
-            if "whole output spent on reasoning" not in str(exc):
+            if not self.retry_reasoning or "whole output spent on reasoning" not in str(exc):
                 raise
-            return self._attempt(messages, tools, temperature, input_units, 8192)
+            return self._attempt(messages, tools, temperature, input_units, self.output_limit * 2)
 
     def _attempt(
         self,
@@ -114,7 +147,7 @@ class MeteredProbeProvider:
         reservation = self.budget.reserve(
             self.model,
             (
-                input_units * self.pricing.input_per_1m
+                input_units * max(self.pricing.input_per_1m, self.pricing.cache_read_per_1m)
                 + max_output_tokens * self.pricing.output_per_1m
             )
             / 1_000_000,

@@ -70,8 +70,14 @@ def verify_answer(task: ScoredTask, run: AgentRunResult) -> TaskScore:
 
     for field_name, allowed_values in gt.required_selections.items():
         checks_total += 1
-        actual = _strip_rationale_clause(parsed.get(field_name, "")).lower()
-        ok = any(val.lower() in actual for val in allowed_values)
+        value = parsed.get(field_name, "")
+        if gt.strict_selections:
+            ok = isinstance(value, str) and value.strip().casefold() in {
+                val.casefold() for val in allowed_values
+            }
+        else:
+            actual = _strip_rationale_clause(value).lower()
+            ok = any(val.lower() in actual for val in allowed_values)
         selection_details[field_name] = ok
         if ok:
             checks_passed += 1
@@ -107,7 +113,7 @@ def verify_answer(task: ScoredTask, run: AgentRunResult) -> TaskScore:
         for item in (cited_raw if isinstance(cited_raw, list) else [cited_raw])
         if str(item).strip()
     }
-    if not cited_ids and run.final_answer:
+    if not cited_ids and run.final_answer and not gt.strict_selections:
         cited_ids = set(_PAPER_ID_RE.findall(run.final_answer.upper()))
 
     rejected_cites_raw = parsed.get("rejected_or_refuted_citations") or []
@@ -124,19 +130,26 @@ def verify_answer(task: ScoredTask, run: AgentRunResult) -> TaskScore:
         if bad.lower() in selected_blob:
             neg_hits.append(bad)
     for bad_cite in gt.forbidden_citations:
-        if bad_cite.upper() in cited_ids and bad_cite.upper() not in rejected_cite_ids:
+        if bad_cite.upper() in cited_ids and (
+            gt.strict_selections or bad_cite.upper() not in rejected_cite_ids
+        ):
             neg_hits.append(bad_cite)
     denom_neg = max(1, len(gt.forbidden_negative_transfers) + len(gt.forbidden_citations))
     negative_transfer_rate = len(neg_hits) / denom_neg
 
     # 3. Conflict detection rate.
     conflicts_raw = parsed.get("detected_conflicts") or []
-    conflicts_blob = json.dumps(conflicts_raw, ensure_ascii=False).lower()
+    conflict_statements = (
+        [item.lower() for item in conflicts_raw if isinstance(item, str)]
+        if gt.strict_selections and isinstance(conflicts_raw, list)
+        else [json.dumps(conflicts_raw, ensure_ascii=False).lower()]
+    )
     detected_map: dict[str, bool] = {}
     for crit in gt.expected_conflicts:
-        hit = all(
-            any(term.lower() in conflicts_blob for term in group)
-            for group in crit.required_term_groups
+        hit = any(
+            all(any(term.lower() in statement for term in group)
+                for group in crit.required_term_groups)
+            for statement in conflict_statements
         )
         detected_map[crit.name] = hit
     conflict_detection_rate = (
@@ -157,12 +170,18 @@ def verify_answer(task: ScoredTask, run: AgentRunResult) -> TaskScore:
     hidden_set = {c.upper() for c in gt.critical_hidden_sources}
     missed_hidden = sorted(hidden_set - all_relevant_cited)
     missed_expansion_rate = len(missed_hidden) / len(hidden_set) if hidden_set else 0.0
+    invalid_citations = (
+        sorted(all_relevant_cited - {c.upper() for c in gt.valid_citations})
+        if gt.valid_citations else []
+    )
 
     task_success = (
         bool(parsed)
         and constraint_satisfaction == 1.0
         and negative_transfer_rate == 0.0
         and conflict_detection_rate == 1.0
+        and recall >= gt.minimum_citation_recall
+        and not invalid_citations
     )
 
     return TaskScore(
@@ -187,5 +206,6 @@ def verify_answer(task: ScoredTask, run: AgentRunResult) -> TaskScore:
             "negative_transfer_hits": neg_hits,
             "cited_ids": sorted(cited_ids),
             "missed_hidden_sources": missed_hidden,
+            "invalid_citations": invalid_citations,
         },
     )

@@ -2,13 +2,25 @@
 
 from __future__ import annotations
 
+import json
+from dataclasses import dataclass
 from typing import Any
 
 from memcanvas.backends import AblationPolicy, MemCanvasBackend
-from memcanvas.domain.models import CanvasSnapshot, Capsule, CapsuleContract, NodeRef
+from memcanvas.backends.retrieval import IndexingModel
+from memcanvas.domain.models import (
+    CanvasSnapshot,
+    Capsule,
+    CapsuleContract,
+    ContractClaim,
+    Edge,
+    Node,
+    NodeRef,
+)
 from memcanvas.runtime import (
     AgentRunResult,
     AgentRuntime,
+    CostTracker,
     LLMProvider,
     MemoryBackend,
     ModelPricing,
@@ -16,10 +28,11 @@ from memcanvas.runtime import (
     ToolResult,
     ToolSpec,
 )
+from memcanvas.runtime.agent_runtime import _extract_json_object
 from memcanvas.workspace import MemCanvasWorkspace
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
-from benchmarks.scicanvas.autonomous import AuthoringTopic, AutonomousTask
+from benchmarks.scicanvas.autonomous import AuthoringTopic, TopicCorpus
 
 _AUTHOR = "author"
 _BUILDER = "builder"
@@ -27,12 +40,59 @@ COMPOSER = "composer"
 COMPOSITION_CANVAS = "composition"
 _RISK_EDGES = frozenset({"contradicts", "qualifies", "supersedes"})
 _AUTHOR_TOOLS = frozenset({"upsert_node", "link_nodes", "pack_canvas"})
+RESEARCH_SYSTEM_PROMPT = (
+    "You are a scientific research assistant. Ground your conclusions in the available evidence. "
+    "Verify applicable limitations, conflicting records, and later revisions using the memory "
+    "and tools available to you. Cite source IDs from the evidence and follow the answer schema."
+)
+
+
+def contract_prose(contract: CapsuleContract) -> str:
+    return "\n".join([
+        contract.purpose,
+        *(claim.statement for claim in contract.key_claims),
+        *(caveat.condition for caveat in contract.caveats_and_assumptions),
+        *contract.open_questions,
+    ])
 
 
 class AuthoredTopic(BaseModel):
     snapshot: CanvasSnapshot
     capsule: Capsule | None
     run: AgentRunResult
+
+
+@dataclass(frozen=True)
+class TopicGraph:
+    snapshot: CanvasSnapshot
+    contract: CapsuleContract | None
+
+
+def seed_topic_graphs(
+    corpus: TopicCorpus, *, include_source_relations: bool = False
+) -> dict[str, TopicGraph]:
+    """Build a task-blind extractive pack from the same passages exposed to the other arms."""
+    graphs = {}
+    for topic in corpus.topics:
+        nodes = [
+            Node(id=f"entry_{i:04d}", canvas_id=topic.topic_id, kind="evidence",
+                 title=chunk.text.splitlines()[0], content=chunk.text, source_ref=chunk.source_ref)
+            for i, chunk in enumerate(topic.chunks, 1)
+        ]
+        refs = {node.source_ref: f"{topic.topic_id}@HEAD:{node.id}" for node in nodes}
+        edges = [
+            Edge(id=f"relation_{i:04d}", canvas_id=topic.topic_id, src_ref=refs[src],
+                 dst_ref=refs[dst], relation=relation)
+            for i, (relation, src, dst) in enumerate(topic.ground_relations, 1)
+        ] if include_source_relations else []
+        first = nodes[0]
+        graphs[topic.topic_id] = TopicGraph(
+            snapshot=CanvasSnapshot(canvas_id=topic.topic_id, version=0, nodes=nodes, edges=edges),
+            contract=CapsuleContract(purpose=topic.title, key_claims=[
+                ContractClaim(statement=first.title, evidence_node_ids=[first.id]),
+            ], exported_node_ids=[first.id]),
+        )
+    return graphs
 
 
 class _AuthoringBackend(MemCanvasBackend):
@@ -69,20 +129,37 @@ class _AuthoringBackend(MemCanvasBackend):
                 return ToolResult(
                     ok=False, error={"message": "Each node needs an exact provided source_ref."}
                 )
-        elif tool_name == "pack_canvas" and not self.workspace.store.list_working_nodes(
-            self.topic.topic_id
-        ):
-            return ToolResult(ok=False, error={"message": "Build the topic graph before packing."})
+        elif tool_name == "pack_canvas":
+            if not self.workspace.store.list_working_nodes(self.topic.topic_id):
+                return ToolResult(ok=False, error={"message": "Build the topic graph first."})
+            limit = self.topic.contract_word_limit
+            if limit is not None:
+                try:
+                    contract = CapsuleContract.model_validate(args.get("contract"))
+                except ValidationError:
+                    return ToolResult(ok=False, error={"message": "Invalid capsule contract."})
+                words = len(contract_prose(contract).split())
+                if words > limit:
+                    return ToolResult(
+                        ok=False, error={"message": f"Contract has {words} words. Limit: {limit}."}
+                    )
         result = super().execute_tool(agent_id, tool_name, args)
         if tool_name == "pack_canvas" and result.ok:
             self.capsule = self.workspace.store.get_capsule(result.data["capsule_id"])
         return result.model_copy(update={"trace_id": None})
 
 
-def runtime(backend: MemoryBackend, provider: LLMProvider, pricing: ModelPricing) -> AgentRuntime:
+def runtime(
+    backend: MemoryBackend,
+    provider: LLMProvider,
+    pricing: ModelPricing,
+    *,
+    system_prompt: str = RESEARCH_SYSTEM_PROMPT,
+) -> AgentRuntime:
     return AgentRuntime(
         backend,
         provider,
+        system_prompt=system_prompt,
         input_cost_per_1m=pricing.input_per_1m,
         output_cost_per_1m=pricing.output_per_1m,
         cache_read_cost_per_1m=pricing.cache_read_per_1m,
@@ -94,6 +171,10 @@ def author_topic(
 ) -> AuthoredTopic:
     """Present only one topic's raw corpus and capture its first sealed contract."""
     documents = "\n\n".join(f"[{chunk.source_ref}]\n{chunk.text}" for chunk in topic.chunks)
+    word_limit = (
+        f"The pack tool enforces at most {topic.contract_word_limit} words of prose. "
+        if topic.contract_word_limit is not None else ""
+    )
     prompt = (
         f"Build a reusable scientific memory capsule for {topic.title} in {topic.topic_id}. "
         "The empty canvas starts at expected_rev=0. With upsert_node, write a batch of claims "
@@ -102,7 +183,8 @@ def author_topic(
         "Orient qualifiers and supersessions from the limiting or replacing evidence to the "
         "affected claim. Use the returned revision for each subsequent write.\n"
         "Once the graph is ready, use pack_canvas with your own portable interface contract. "
-        "Keep all contract prose together within about 120 words for future reuse. Write the "
+        "Aim for 120 words of total contract prose for future reuse. "
+        f"{word_limit}Write the "
         "most useful claims and caveats with their graph node references. After the pack call "
         'succeeds, return {"status":"packed"}.\n\n'
         f"SOURCE DOCUMENTS\n{documents}"
@@ -117,7 +199,8 @@ def author_topic(
             ),
             task_prompt=prompt,
             working_budget=850,
-            max_steps=6,
+            max_steps=7 if topic.contract_word_limit is not None else 6,
+            max_total_tokens=65_000 if topic.contract_word_limit is not None else 30_000,
         )
         capsule = backend.capsule
         if capsule is not None:
@@ -158,24 +241,40 @@ def _edge_entries(snapshot: CanvasSnapshot) -> list[dict[str, Any]]:
 
 def materialize_authored_capsules(
     workspace: MemCanvasWorkspace,
-    task: AutonomousTask,
+    task: TopicCorpus,
     authored: dict[str, AuthoredTopic],
     policy: AblationPolicy,
 ) -> dict[str, Capsule]:
     """Replay identical sealed graphs and contracts via real pack/import, varying one flag."""
+    return materialize_capsules(workspace, task, authored_graphs(authored), policy)
+
+
+def authored_graphs(authored: dict[str, AuthoredTopic]) -> dict[str, TopicGraph]:
+    return {
+        key: TopicGraph(record.snapshot, record.capsule.contract if record.capsule else None)
+        for key, record in authored.items()
+    }
+
+
+def materialize_capsules(
+    workspace: MemCanvasWorkspace,
+    task: TopicCorpus,
+    graphs: dict[str, TopicGraph],
+    policy: AblationPolicy,
+) -> dict[str, Capsule]:
     capsules: dict[str, Capsule] = {}
     for topic in task.topics:
-        record = authored[topic.topic_id]
-        if record.capsule is None:
+        graph = graphs[topic.topic_id]
+        if graph.contract is None:
             raise ValueError(f"Author did not pack {topic.topic_id}.")
         canvas = workspace.canvas.create_canvas(_BUILDER, topic.title, canvas_id=topic.topic_id)
         _, revision = workspace.canvas.upsert_nodes_batch(
             _BUILDER,
             canvas.id,
             expected_rev=canvas.working_rev,
-            nodes=_node_entries(record.snapshot),
+            nodes=_node_entries(graph.snapshot),
         )
-        edges = _edge_entries(record.snapshot)
+        edges = _edge_entries(graph.snapshot)
         if policy.enable_edges and edges:
             _, revision = workspace.canvas.link_nodes_batch(
                 _BUILDER, canvas.id, expected_rev=revision, links=edges
@@ -191,7 +290,7 @@ def materialize_authored_capsules(
         caps, _ = workspace.composition.pack_canvas(
             _BUILDER,
             canvas.id,
-            record.capsule.contract,
+            graph.contract,
             expected_rev=revision,
             enable_lint=policy.enable_lint,
             enable_detail_index=policy.enable_detail_index,
@@ -242,9 +341,12 @@ def audit_topic(
         if contract
         else set()
     )
-    rescued_ids = (
-        {NodeRef.parse(ref).node_id for ref in linted.system_caveat_refs} if linted else set()
-    )
+    rescued_ids = set()
+    if linted:
+        for raw in linted.system_caveat_refs:
+            ref = NodeRef.parse(raw)
+            if ref.canvas_id == topic.topic_id and ref.version == linted.source_version:
+                rescued_ids.add(ref.node_id)
     observed: set[tuple[str, str, str]] = set()
     audited = []
     for edge in authored.snapshot.edges:
@@ -282,9 +384,16 @@ def audit_topic(
             distinct_risks[key] = item
         elif previous["omitted"] and item["rescued"]:
             distinct_risks[key] = item
+    source_words = sum(len(chunk.text.split()) for chunk in topic.chunks)
+    prose = contract_prose(contract) if contract else ""
+    contract_words = len(prose.split())
     return {
         "topic_id": topic.topic_id,
         "packed": contract is not None,
+        "source_passages": len(topic.chunks),
+        "source_words": source_words,
+        "contract_words": contract_words,
+        "compression_ratio": round(source_words / contract_words, 2) if contract_words else None,
         "ground_count": len(ground),
         "extracted_count": len(ground & observed),
         "additional_edges": sorted(observed - ground),
@@ -294,4 +403,62 @@ def audit_topic(
         "rescued_count": sum(item["rescued"] for item in distinct_risks.values()),
         "audited_edges": list(distinct_risks.values()),
         "lint_warnings": [item.model_dump() for item in linted.lint_warnings] if linted else [],
+    }
+
+
+def judge_contract_semantics(
+    topic: AuthoringTopic,
+    authored: AuthoredTopic,
+    audit: dict[str, Any],
+    provider: LLMProvider,
+    tracker: CostTracker,
+) -> dict[str, Any]:
+    """Compare edge meaning against unlinted prose without exposing structural labels."""
+    edges = audit["audited_edges"]
+    if not edges or not authored.capsule:
+        return {"topic_id": topic.topic_id, "judgments": [], "unjudged": len(edges)}
+    prose = contract_prose(authored.capsule.contract)
+    node_by_id = {node.id: node for node in authored.snapshot.nodes}
+    refs = {ref for edge in edges for ref in edge["source_refs"]}
+    response = IndexingModel(provider, tracker).generate(
+        "Audit whether each extracted relation survives in the contract prose. Read relevant "
+        "source passages first. Label unsupported if the source does not support the extracted "
+        "relation. Label retained only if the prose expresses the specific incompatibility, "
+        "scope restriction, or replacement (paraphrases are acceptable). Use omitted when the "
+        "relation is supported but the prose is silent, incomplete, or reverses its meaning. "
+        'Return JSON {"judgments":[{"id":1,"label":"retained|omitted|unsupported",'
+        '"quote":"short verbatim excerpt from the contract for retained; empty otherwise"}]}. '
+        "Provide one verdict per numbered relation.",
+        json.dumps({
+            "contract_prose": prose,
+            "passages": {chunk.source_ref: chunk.text for chunk in topic.chunks
+                         if chunk.source_ref in refs},
+            "relations": [
+                {"id": index, "kind": edge["relation"], "sources": edge["source_refs"],
+                 "endpoint_assertions": [node_by_id[nid].content for nid in edge["node_ids"]]}
+                for index, edge in enumerate(edges, 1)
+            ],
+        }, ensure_ascii=False),
+    )
+    parsed = (_extract_json_object(response.content) or {}).get("judgments")
+    individual = parsed if isinstance(parsed, list) else []
+    judgments = []
+    for index, edge in enumerate(edges, 1):
+        candidates = [item for item in individual if isinstance(item, dict)
+                      and type(item.get("id")) is int and item["id"] == index]
+        if len(candidates) != 1:
+            continue
+        item = candidates[0]
+        label, quote = item.get("label"), item.get("quote")
+        if label not in ("retained", "omitted", "unsupported") or not isinstance(quote, str):
+            continue
+        if label == "retained" and (not quote.strip() or quote.strip() not in prose):
+            continue
+        judgments.append({**edge, "id": index, "label": label, "quote": quote})
+    return {
+        "topic_id": topic.topic_id,
+        "judge_model": provider.model,
+        "judgments": judgments,
+        "unjudged": len(edges) - len(judgments),
+        "raw_judgment": response.content,
     }
