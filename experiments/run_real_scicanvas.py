@@ -8,6 +8,7 @@ import json
 import sys
 from dataclasses import asdict
 from pathlib import Path
+from statistics import mean
 from tempfile import TemporaryDirectory
 from typing import Any
 
@@ -34,11 +35,17 @@ from experiments.autonomous_authoring import (
     author_topic,
     runtime,
 )
-from experiments.probe_budget import MeteredProbeProvider, ProbeBudget, ProbeLimitReached
+from experiments.probe_budget import (
+    MAX_SWEEP_USD,
+    MeteredProbeProvider,
+    ProbeBudget,
+    ProbeLimitReached,
+)
 from experiments.run_autonomous import (
     PILOT_MODELS,
     POLICIES,
     ReadOnlyMemory,
+    model_output_name,
     reasoning_effort,
     write_json,
 )
@@ -106,7 +113,7 @@ def _capture_arm(
     results: list[dict[str, Any]],
 ) -> None:
     topics = make_topics(corpus)
-    output = args.output_dir / model.rsplit("/", 1)[-1]
+    output = args.output_dir / model_output_name(model, args.models)
     pricing = provider.pricing
     needs_graphs = set(args.backends) & {*POLICIES, "flat_graph"}
     graphs = None
@@ -197,6 +204,55 @@ def _capture_arm(
             print(f"{model}/{name}: {exc}", file=sys.stderr)
 
 
+def _format_summary(
+    args: argparse.Namespace, results: list[dict[str, Any]], errors: dict[str, str]
+) -> str:
+    def rate(numerator: int, denominator: int) -> str:
+        return f"{numerator}/{denominator} ({numerator / denominator:.1%})" if denominator else "—"
+
+    lines = ["# RealSciCanvas", ""]
+    for model in args.models:
+        lines.extend([f"## {model}", ""])
+        metrics: dict[str, list[str]] = {
+            name: [] for name in (
+                "Task Pass", "Criteria Supported", "Paper Coverage", "Hallucination Rate",
+                "Avg Steps", "Query Tokens", "Query USD", "context_limit",
+            )
+        }
+        for backend in args.backends:
+            rows = [row for row in results if row["model"] == model and row["backend"] == backend]
+            runs = [row["run"] for row in rows if row["status"] == "complete"]
+            scores = [row["score"] for row in rows if row["status"] == "complete"]
+            hallucinations = [
+                score["hallucination_rate"] for score in scores
+                if score["hallucination_rate"] is not None
+            ]
+            cells = (
+                rate(sum(score["passed"] for score in scores), len(scores)),
+                rate(sum(score["supported_criteria"] for score in scores),
+                     sum(score["expected_criteria"] for score in scores)),
+                f"{mean(score['paper_coverage'] for score in scores):.1%}" if scores else "—",
+                f"{mean(hallucinations):.1%}" if hallucinations else "—",
+                f"{mean(run['steps_taken'] for run in runs):.1f}" if runs else "—",
+                str(sum(run["cost"]["prompt_tokens"] + run["cost"]["completion_tokens"]
+                        for run in runs)) if runs else "—",
+                f"${sum(run['cost']['estimated_cost_usd'] for run in runs):.5f}" if runs else "—",
+                str(sum(row["status"] == "context_limit" for row in rows)),
+            )
+            for values, cell in zip(metrics.values(), cells, strict=True):
+                values.append(cell)
+        lines.append("| Metric | " + " | ".join(args.backends) + " |")
+        lines.append("|---|" + "---:|" * len(args.backends))
+        lines.extend(
+            "| " + " | ".join((name, *values)) + " |" for name, values in metrics.items()
+        )
+        lines.append("")
+    if errors:
+        lines.extend(["## Incomplete arms", ""])
+        lines.extend(f"- `{key}` {msg}" for key, msg in errors.items())
+    return "\n".join(lines) + "\n"
+
+
 def _run(args: argparse.Namespace) -> int:
     with MemCanvasWorkspace(args.workspace / "memcanvas.db") as workspace:
         corpus = load_corpus(workspace.store, args.workspace, load_manifest())
@@ -207,7 +263,10 @@ def _run(args: argparse.Namespace) -> int:
     budget_path = (args.budget_db or args.output_dir / "api_budget.db").resolve()
     args.output_dir.mkdir(parents=True, exist_ok=True)
     budget_path.parent.mkdir(parents=True, exist_ok=True)
-    budget = ProbeBudget(budget_path, args.budget_usd, max_calls=100_000)
+    budget = ProbeBudget(
+        budget_path, args.budget_usd, max_calls=100_000,
+        max_limit_usd=MAX_SWEEP_USD if args.allow_sweep_budget else MAX_CHECKPOINT3_USD,
+    )
     manifest = {
         "protocol": "real-scicanvas-v1",
         "models": args.models,
@@ -226,8 +285,12 @@ def _run(args: argparse.Namespace) -> int:
         "budget_usd": args.budget_usd,
     }
     manifest_path = args.output_dir / "manifest.json"
-    if manifest_path.exists() and json.loads(manifest_path.read_bytes()) != manifest:
-        raise ValueError("This output directory contains a RealSciCanvas run with other settings.")
+    if manifest_path.exists():
+        previous = json.loads(manifest_path.read_bytes())
+        if args.allow_sweep_budget:
+            previous["budget_usd"] = args.budget_usd
+        if previous != manifest:
+            raise ValueError("This directory contains a RealSciCanvas run with other settings.")
     write_json(manifest_path, manifest)
     gateway = magpie_gateway()
     results, errors = [], {}
@@ -246,7 +309,7 @@ def _run(args: argparse.Namespace) -> int:
             if profile.model_id != model or not profile.supports_tools:
                 raise ValueError(f"Expected native tool calling on {model}.")
             provider = MeteredProbeProvider(
-                client, profile.pricing, budget, retry_reasoning="deepseek" not in model
+                client, profile.pricing, budget, retry_reasoning="deepseek" not in model.casefold(),
             )
             _capture_arm(args, corpus, tasks, model, provider, embedder, errors, results)
     except (ProbeLimitReached, ValueError, RuntimeError) as exc:
@@ -259,6 +322,9 @@ def _run(args: argparse.Namespace) -> int:
             "scope": "shared ledger" if args.budget_db else "local ledger",
             "requests": budget.totals(),
         })
+        (args.output_dir / "summary.md").write_text(
+            _format_summary(args, results, errors), encoding="utf-8"
+        )
     return int(bool(errors))
 
 
@@ -278,8 +344,9 @@ def main() -> int:
         if command == "run":
             cli.add_argument("--output-dir", type=Path, required=True)
             cli.add_argument("--budget-db", type=Path)
+            cli.add_argument("--allow-sweep-budget", action="store_true")
             cli.add_argument("--budget-usd", type=float, default=MAX_CHECKPOINT3_USD)
-            cli.add_argument("--models", nargs="+", choices=PILOT_MODELS, default=[PILOT_MODELS[0]])
+            cli.add_argument("--models", nargs="+", default=[PILOT_MODELS[0]])
             cli.add_argument("--backends", nargs="+", choices=BACKENDS, default=list(BACKENDS))
             cli.add_argument("--index-mode", choices=("structured", "autonomous"),
                              default="autonomous")
@@ -290,8 +357,9 @@ def main() -> int:
             cli.add_argument("--local-embeddings", action="store_true")
     args = parser.parse_args()
     if args.command == "run":
-        if not 0 < args.budget_usd <= MAX_CHECKPOINT3_USD:
-            parser.error(f"Use a budget in (0, ${MAX_CHECKPOINT3_USD:.2f}].")
+        cap = MAX_SWEEP_USD if args.allow_sweep_budget else MAX_CHECKPOINT3_USD
+        if not 0 < args.budget_usd <= cap:
+            parser.error(f"Use a budget in (0, ${cap:.2f}].")
         if min(args.limit, args.working_budget, args.max_context_tokens) < 1:
             parser.error("Task limit, working budget and context cap must be positive.")
         args.backends = list(dict.fromkeys(args.backends))

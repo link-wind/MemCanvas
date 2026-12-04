@@ -52,7 +52,13 @@ from experiments.autonomous_authoring import (
     materialize_capsules,
     runtime,
 )
-from experiments.probe_budget import MeteredProbeProvider, ProbeBudget, ProbeLimitReached
+from experiments.probe_budget import (
+    MAX_PROBE_USD,
+    MAX_SWEEP_USD,
+    MeteredProbeProvider,
+    ProbeBudget,
+    ProbeLimitReached,
+)
 from experiments.run_eval import _load_gateway
 
 PILOT_MODELS = ("workbuddy/deepseek-v4.1-flash", "workbuddy/glm-5.3-flash")
@@ -73,6 +79,16 @@ _READ_TOOLS = frozenset({"inspect", "search_memory", "list_dir", "read_file", "s
 
 def reasoning_effort(model: str) -> str:
     return "none" if "deepseek" in model.casefold() else "low"
+
+
+def model_output_name(model: str, models: list[str] | tuple[str, ...]) -> str:
+    """Keep existing checkpoint paths unless model IDs share a directory name."""
+    leaf = model.rsplit("/", 1)[-1]
+    if leaf in {"", ".", ".."} or sum(
+        name.rsplit("/", 1)[-1].casefold() == leaf.casefold() for name in models
+    ) > 1:
+        return f"model-{hashlib.sha256(model.encode()).hexdigest()[:16]}"
+    return leaf
 
 
 class CompositionResult(BaseModel):
@@ -342,7 +358,7 @@ def run_model(
         judge, judge_pricing = semantic_judge
         for topic, audit in zip(task.topics, audits, strict=True):
             checkpoint = output / "semantic" / f"{topic.topic_id}.json"
-            if checkpoint.exists():
+            if checkpoint.exists() and "error" not in json.loads(checkpoint.read_bytes()):
                 continue
             tracker = CostTracker(
                 input_cost_per_1m=judge_pricing.input_per_1m,
@@ -443,7 +459,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--providers-toml")
+    parser.add_argument("--models", nargs="+", default=list(PILOT_MODELS))
     parser.add_argument("--budget-db", type=Path)
+    parser.add_argument("--allow-sweep-budget", action="store_true")
     parser.add_argument("--budget-usd", type=float, default=0.49)
     parser.add_argument("--max-calls", type=int, default=2000)
     parser.add_argument("--working-budget", type=int, default=640)
@@ -461,7 +479,7 @@ def main() -> None:
     gateway = _load_gateway(args.providers_toml, None, "magpie")
     profiles = {}
     clients = {}
-    for name in PILOT_MODELS:
+    for name in dict.fromkeys(args.models):
         client, profile = gateway.resolve(
             name, provider_name="magpie", reasoning_effort=reasoning_effort(name),
             cache_dir=output / "llm_cache",
@@ -487,12 +505,19 @@ def main() -> None:
         backends=args.backends or list(PILOT_BACKENDS),
     )
     manifest_path = output / "manifest.json"
-    if manifest_path.exists() and json.loads(manifest_path.read_text(encoding="utf-8")) != manifest:
-        raise ValueError("This directory already contains a probe with different settings.")
+    if manifest_path.exists():
+        previous = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if args.allow_sweep_budget:
+            previous["budget_usd"] = args.budget_usd
+        if previous != manifest:
+            raise ValueError("This directory already contains a probe with different settings.")
     write_json(manifest_path, manifest)
     budget_path = args.budget_db or (output / "api_budget.db")
     budget_path.parent.mkdir(parents=True, exist_ok=True)
-    budget = ProbeBudget(budget_path, args.budget_usd, max_calls=args.max_calls)
+    budget = ProbeBudget(
+        budget_path, args.budget_usd, max_calls=args.max_calls,
+        max_limit_usd=MAX_SWEEP_USD if args.allow_sweep_budget else MAX_PROBE_USD,
+    )
     embedder = FastEmbedder(cache_dir=args.embedding_cache, local_files_only=args.local_embeddings)
     backends = tuple(args.backends or PILOT_BACKENDS)
     models = {}
@@ -501,16 +526,26 @@ def main() -> None:
                  for model, client in clients.items()}
     try:
         for model, provider in providers.items():
-            other = next(name for name in providers if name != model)
+            family = "deepseek" if "deepseek" in model.casefold() else model.rsplit("/", 1)[-1]
+            other = next(
+                (
+                    name
+                    for name in providers
+                    if name != model
+                    and ("deepseek" if "deepseek" in name.casefold() else name.rsplit("/", 1)[-1])
+                    != family
+                ),
+                None,
+            ) or next((name for name in providers if name != model), None)
             models[model] = run_model(
-                output / model.rsplit("/", 1)[-1],
+                output / model_output_name(model, tuple(providers)),
                 task,
                 provider,
                 profiles[model].pricing,
                 embedder,
                 args.working_budget,
                 backends,
-                semantic_judge=(providers[other], profiles[other].pricing),
+                semantic_judge=(providers[other], profiles[other].pricing) if other else None,
             )
     finally:
         spend = budget.totals()

@@ -29,7 +29,12 @@ from memcanvas.runtime import (
 )
 
 from experiments.autonomous_authoring import runtime
-from experiments.probe_budget import MeteredProbeProvider, ProbeBudget
+from experiments.probe_budget import (
+    MAX_PROBE_USD,
+    MAX_SWEEP_USD,
+    MeteredProbeProvider,
+    ProbeBudget,
+)
 from experiments.run_autonomous import PILOT_MODELS, ReadOnlyMemory, reasoning_effort, write_json
 from experiments.run_eval import _load_gateway
 
@@ -613,6 +618,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--models", nargs="+", default=PILOT_MODELS)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--budget-db", type=Path)
+    parser.add_argument("--allow-sweep-budget", action="store_true")
     parser.add_argument("--budget-usd", type=float, default=0.49)
     parser.add_argument("--budget-max-calls", type=int, default=10_000)
     parser.add_argument("--providers-toml")
@@ -630,7 +636,10 @@ def main(argv: list[str] | None = None) -> None:
         if args.mode == "live":
             path = args.budget_db or output / "api_budget.db"
             path.parent.mkdir(parents=True, exist_ok=True)
-            budget = ProbeBudget(path, args.budget_usd, max_calls=args.budget_max_calls)
+            budget = ProbeBudget(
+                path, args.budget_usd, max_calls=args.budget_max_calls,
+                max_limit_usd=MAX_SWEEP_USD if args.allow_sweep_budget else MAX_PROBE_USD,
+            )
             gateway = _load_gateway(args.providers_toml, None, "magpie")
         for model in dict.fromkeys(args.models):
             key = hashlib.sha256(model.encode()).hexdigest()[:16]

@@ -39,7 +39,13 @@ from experiments.autonomous_authoring import (
     runtime,
     seed_topic_graphs,
 )
-from experiments.probe_budget import MeteredProbeProvider, ProbeBudget, ProbeLimitReached
+from experiments.probe_budget import (
+    MAX_PROBE_USD,
+    MAX_SWEEP_USD,
+    MeteredProbeProvider,
+    ProbeBudget,
+    ProbeLimitReached,
+)
 from experiments.run_autonomous import (
     PILOT_BACKENDS,
     PILOT_MODELS,
@@ -384,6 +390,7 @@ def main(argv: list[str] | None = None) -> None:
         help="Fail the A-Mem arm if the complete corpus would exceed this many notes.",
     )
     parser.add_argument("--budget-db", type=Path)
+    parser.add_argument("--allow-sweep-budget", action="store_true")
     parser.add_argument("--budget-usd", type=float, default=0.49)
     parser.add_argument("--budget-max-calls", type=int, default=10_000)
     parser.add_argument("--output-dir", type=Path, required=True)
@@ -418,7 +425,10 @@ def main(argv: list[str] | None = None) -> None:
         if args.mode == "live":
             path = args.budget_db or output / "api_budget.db"
             path.parent.mkdir(parents=True, exist_ok=True)
-            budget = ProbeBudget(path, args.budget_usd, max_calls=args.budget_max_calls)
+            budget = ProbeBudget(
+                path, args.budget_usd, max_calls=args.budget_max_calls,
+                max_limit_usd=MAX_SWEEP_USD if args.allow_sweep_budget else MAX_PROBE_USD,
+            )
             gateway = _load_gateway(args.providers_toml, None, "magpie")
         for model in dict.fromkeys(args.models):
             model_key = hashlib.sha256(model.encode()).hexdigest()[:16]

@@ -42,6 +42,7 @@ from benchmarks.longmemeval.loader import (
 )
 from experiments.probe_budget import (
     MAX_PROBE_USD,
+    MAX_SWEEP_USD,
     MeteredProbeProvider,
     ProbeBudget,
     ProbeLimitReached,
@@ -148,10 +149,15 @@ def _live_providers(
     gateway = _load_gateway(args.providers_toml, None, "magpie")
     providers: dict[str, tuple[LLMProvider, ModelPricing]] = {}
     profiles = {}
+    provider_options = {"provider_name": "magpie"} if args.allow_sweep_budget else {}
     for model in dict.fromkeys((*args.models, *judges.values())):
         client, profile = gateway.resolve(
-            model, reasoning_effort=reasoning_effort(model), cache_dir=args.output_dir / "llm_cache"
+            model, reasoning_effort=reasoning_effort(model),
+            cache_dir=args.output_dir / "llm_cache",
+            **provider_options,
         )
+        if args.allow_sweep_budget and profile.model_id != model:
+            raise ValueError(f"Expected Magpie model {model}, got {profile.model_id}.")
         if model in args.models and not profile.supports_tools:
             raise ValueError(f"Expected native tool calling for model {profile.model_id}.")
         providers[model] = (
@@ -270,7 +276,10 @@ def _run(args: argparse.Namespace) -> int:
     judges = {}
     if args.mode == "live":
         budget_path.parent.mkdir(parents=True, exist_ok=True)
-        budget = ProbeBudget(budget_path, args.budget_usd, max_calls=100_000)
+        budget = ProbeBudget(
+            budget_path, args.budget_usd, max_calls=100_000,
+            max_limit_usd=MAX_SWEEP_USD if args.allow_sweep_budget else MAX_PROBE_USD,
+        )
         judges = _judges(args.models, args.judge_model)
         providers, profiles = _live_providers(args, budget, judges)
     else:
@@ -393,11 +402,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--models", nargs="+", default=PILOT_MODELS)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--budget-db", type=Path)
+    parser.add_argument("--allow-sweep-budget", action="store_true")
     parser.add_argument(
         "--budget-usd",
         type=float,
         default=MAX_PROBE_USD,
-        help=f"Shared probe envelope in USD (maximum {MAX_PROBE_USD}).",
+        help=f"Shared USD envelope (default cap {MAX_PROBE_USD}).",
     )
     parser.add_argument("--providers-toml")
     parser.add_argument("--judge-model", help="Independent judge model. Defaults to a pilot peer.")
