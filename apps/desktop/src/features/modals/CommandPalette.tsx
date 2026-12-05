@@ -1,0 +1,175 @@
+import { Search } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+
+import { Badge, Dialog } from "../../components/ui";
+import { TRANSLATIONS } from "../../i18n/translations";
+import { useCanvasStore } from "../../stores/useCanvasStore";
+import { useInspectorStore } from "../../stores/useInspectorStore";
+import { useModalStore } from "../../stores/useModalStore";
+import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
+
+interface PaletteItem {
+  id: string;
+  label: string;
+  group: string;
+  run: () => void;
+}
+
+export function CommandPalette() {
+  const open = useModalStore((s) => s.commandPaletteOpen);
+  const close = useModalStore((s) => s.closeCommandPalette);
+  const openPackModal = useModalStore((s) => s.openPackModal);
+  const openCreateCanvasModal = useModalStore((s) => s.openCreateCanvasModal);
+  const openQuickAddNodeModal = useModalStore((s) => s.openQuickAddNodeModal);
+
+  const locale = useWorkspaceStore((s) => s.locale);
+  const canvases = useWorkspaceStore((s) => s.canvases);
+  const setRightSidebarOpen = useWorkspaceStore((s) => s.setRightSidebarOpen);
+
+  const detail = useCanvasStore((s) => s.detail);
+  const selectCanvas = useCanvasStore((s) => s.selectCanvas);
+  const setSelectedNodeId = useCanvasStore((s) => s.setSelectedNodeId);
+  const runTraceImpact = useCanvasStore((s) => s.runTraceImpact);
+
+  const setActiveTab = useInspectorStore((s) => s.setActiveTab);
+
+  const t = TRANSLATIONS[locale];
+  const [query, setQuery] = useState("");
+
+  useEffect(() => {
+    if (open) setQuery("");
+  }, [open]);
+
+  const items = useMemo<PaletteItem[]>(() => {
+    const actions: PaletteItem[] = [
+      {
+        id: "act-new-node",
+        label: t.newNode,
+        group: "Action",
+        run: () => openQuickAddNodeModal(),
+      },
+      {
+        id: "act-pack",
+        label: t.packModalTitle,
+        group: "Linter",
+        run: () => openPackModal(),
+      },
+      {
+        id: "act-impact",
+        label: t.traceImpact,
+        group: "Analysis",
+        run: () => void runTraceImpact(),
+      },
+      {
+        id: "act-new-canvas",
+        label: t.newCanvas,
+        group: "Canvas",
+        run: () => openCreateCanvasModal(),
+      },
+      {
+        id: "act-tab-compiler",
+        label: t.compilerLens,
+        group: "Panel",
+        run: () => {
+          setActiveTab("compiler");
+          setRightSidebarOpen(true);
+        },
+      },
+      {
+        id: "act-tab-agent",
+        label: t.tabAgent,
+        group: "Panel",
+        run: () => {
+          setActiveTab("agent");
+          setRightSidebarOpen(true);
+        },
+      },
+    ];
+
+    const canvasItems: PaletteItem[] = canvases.map((c) => ({
+      id: `cvs-${c.id}`,
+      label: `${c.title} (${c.id})`,
+      group: t.canvases,
+      run: () => void selectCanvas(c.id),
+    }));
+
+    const nodeItems: PaletteItem[] = (detail?.nodes ?? []).map((n) => ({
+      id: `node-${n.id}`,
+      label: `${n.title} (${n.id})`,
+      group: t.nodeKinds[n.kind],
+      run: () => {
+        setSelectedNodeId(n.id);
+        setActiveTab("inspector");
+        setRightSidebarOpen(true);
+      },
+    }));
+
+    return [...actions, ...canvasItems, ...nodeItems];
+  }, [
+    t,
+    canvases,
+    detail,
+    openQuickAddNodeModal,
+    openPackModal,
+    runTraceImpact,
+    openCreateCanvasModal,
+    setActiveTab,
+    setRightSidebarOpen,
+    selectCanvas,
+    setSelectedNodeId,
+  ]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return items.slice(0, 12);
+    return items.filter(
+      (it) => it.label.toLowerCase().includes(q) || it.group.toLowerCase().includes(q)
+    );
+  }, [items, query]);
+
+  return (
+    <Dialog open={open} onClose={close} title={t.commandPaletteHint} size="sm">
+      <div className="flex items-center gap-2 border-b border-border-subtle px-4 py-2.5">
+        <Search size={14} className="shrink-0 text-ink-muted" aria-hidden="true" />
+        <label htmlFor="cmdk-search" className="sr-only">
+          {t.commandPalettePlaceholder}
+        </label>
+        <input
+          id="cmdk-search"
+          autoFocus
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={t.commandPalettePlaceholder}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && filtered[0]) {
+              close();
+              filtered[0].run();
+            }
+          }}
+          className="w-full border-none bg-transparent text-xs text-ink-primary placeholder:text-ink-faint focus:outline-none"
+        />
+      </div>
+
+      <div className="max-h-72 overflow-y-auto p-1.5">
+        {filtered.length === 0 ? (
+          <div className="py-6 text-center text-xs text-ink-faint">—</div>
+        ) : (
+          filtered.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                close();
+                item.run();
+              }}
+              className="flex w-full items-center justify-between gap-2 rounded-sm px-2.5 py-2 text-left text-xs transition-colors hover:bg-surface-muted cursor-pointer"
+            >
+              <span className="truncate font-medium text-ink-primary">{item.label}</span>
+              <Badge tone="neutral">{item.group}</Badge>
+            </button>
+          ))
+        )}
+      </div>
+    </Dialog>
+  );
+}

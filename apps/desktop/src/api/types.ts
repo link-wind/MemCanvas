@@ -197,3 +197,72 @@ export interface ResolvedSourceRef {
   target_chunk: DocChunkModel;
   context_chunks: DocChunkModel[];
 }
+
+export interface TraceImpactResult {
+  source_canvas_id: string;
+  source_node_id: string | null;
+  affected_node_ids: string[];
+  affected_edge_ids: string[];
+  affected_canvas_ids: string[];
+  total_nodes: number;
+  dormant_ratio: number;
+}
+
+export interface AgentRunRecord {
+  id: string;
+  createdAt: string;
+  prompt: string;
+  model: string;
+  status?: string;
+  result: AgentRunResult;
+}
+
+export interface AgentStreamEvent {
+  run_id: string;
+  event_type:
+    | "run.started"
+    | "step.started"
+    | "llm.delta"
+    | "llm.completed"
+    | "tool.approval_required"
+    | "tool.called"
+    | "tool.completed"
+    | "run.completed"
+    | "run.cancelled"
+    | "run.failed";
+  step: number;
+  timestamp: string;
+  payload: Record<string, unknown>;
+}
+
+export interface PendingApprovalItem {
+  run_id: string;
+  approval_id: string;
+  call_id: string;
+  name: string;
+  args: Record<string, unknown>;
+}
+
+export interface PersistedAgentRun {
+  id: string;
+  canvas_id: string;
+  actor_id: string;
+  model: string;
+  prompt: string;
+  status: string;
+  final_answer: string;
+  steps_taken: number;
+  terminated_reason: string;
+  cost: AgentRunResult["cost"];
+  traces: AgentRunResult["traces"];
+  created_at: string;
+  finished_at: string | null;
+}
+
+export type ToastTone = "info" | "success" | "error";
+
+export interface ToastItem {
+  id: string;
+  message: string;
+  tone: ToastTone;
+}

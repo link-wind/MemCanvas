@@ -32,8 +32,16 @@ export async function getServerConnection(): Promise<ServerConnection> {
     };
   }
   const envUrl = import.meta.env.VITE_SERVER_URL as string | undefined;
+  let defaultUrl = "http://127.0.0.1:8765";
+  if (typeof window !== "undefined") {
+    const port = window.location.port;
+    // When served directly by FastAPI / Docker (not Vite dev server), use same origin.
+    if (port !== "1420" && port !== "5173" && window.location.origin.startsWith("http")) {
+      defaultUrl = window.location.origin;
+    }
+  }
   return {
-    baseUrl: (envUrl || "http://127.0.0.1:8765").replace(/\/$/, ""),
+    baseUrl: (envUrl || defaultUrl).replace(/\/$/, ""),
     token: (import.meta.env.VITE_AUTH_TOKEN as string | undefined) || null,
     mode: "web",
   };
@@ -49,8 +57,7 @@ export async function pickWorkspaceFolder(): Promise<string | null> {
     });
     return typeof selected === "string" ? selected : null;
   }
-  const manual = window.prompt("请输入本地工作空间文件夹路径：");
-  return manual ? manual.trim() : null;
+  return null;
 }
 
 export async function getSecret(key: string): Promise<string | null> {

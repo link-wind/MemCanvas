@@ -1,6 +1,7 @@
 import type { ServerConnection } from "../platform/bridge";
 import type {
   AgentRunResult,
+  AgentStreamEvent,
   CanvasDetailResponse,
   CanvasModel,
   CapsuleContract,
@@ -9,11 +10,15 @@ import type {
   CorpusSearchHit,
   DiscoveredModel,
   DocumentModel,
+  EdgeModel,
   EdgeRelation,
   ExpandResult,
   NodeKind,
+  NodeModel,
+  PersistedAgentRun,
   ResolvedSourceRef,
   ServerEvent,
+  TraceImpactResult,
   WorkspaceInfo,
 } from "./types";
 
@@ -39,8 +44,10 @@ export class MemCanvasApiClient {
     if (!res.ok) {
       let detail = `HTTP ${res.status}`;
       try {
-        const body = (await res.json()) as { message?: string; code?: string };
-        detail = body.message ? `[${body.code || res.status}] ${body.message}` : detail;
+        const body = (await res.json()) as { message?: string; code?: string; detail?: string };
+        detail = body.message
+          ? `[${body.code || res.status}] ${body.message}`
+          : body.detail || detail;
       } catch {
         // ignore parse error
       }
@@ -79,6 +86,14 @@ export class MemCanvasApiClient {
     return this.request(`/api/canvases/${encodeURIComponent(canvasId)}`);
   }
 
+  listCanvasEvents(canvasId: string, sinceSeq = 0): Promise<ServerEvent[]> {
+    return this.request(
+      `/api/canvases/${encodeURIComponent(canvasId)}/events?since_seq=${encodeURIComponent(
+        String(sinceSeq)
+      )}`
+    );
+  }
+
   upsertNode(
     canvasId: string,
     payload: {
@@ -89,7 +104,7 @@ export class MemCanvasApiClient {
       content: string;
       source_ref?: string | null;
     }
-  ): Promise<{ working_rev: number }> {
+  ): Promise<{ node: NodeModel; working_rev: number }> {
     return this.request(`/api/canvases/${encodeURIComponent(canvasId)}/nodes`, {
       method: "POST",
       body: JSON.stringify(payload),
@@ -100,7 +115,7 @@ export class MemCanvasApiClient {
     canvasId: string,
     expectedRev: number,
     edge: { src_ref: string; dst_ref: string; relation: EdgeRelation; rationale?: string }
-  ): Promise<{ working_rev: number }> {
+  ): Promise<{ edges: EdgeModel[]; working_rev: number }> {
     return this.request(`/api/canvases/${encodeURIComponent(canvasId)}/edges`, {
       method: "POST",
       body: JSON.stringify({ expected_rev: expectedRev, edges: [edge] }),
@@ -136,7 +151,7 @@ export class MemCanvasApiClient {
     canvasId: string,
     expectedRev: number,
     capsuleId: string
-  ): Promise<{ working_rev: number }> {
+  ): Promise<{ node: NodeModel; working_rev: number }> {
     return this.request(`/api/canvases/${encodeURIComponent(canvasId)}/import`, {
       method: "POST",
       body: JSON.stringify({ expected_rev: expectedRev, capsule_id: capsuleId }),
@@ -151,6 +166,13 @@ export class MemCanvasApiClient {
     return this.request(`/api/canvases/${encodeURIComponent(canvasId)}/compile`, {
       method: "POST",
       body: JSON.stringify({ query, token_budget: tokenBudget }),
+    });
+  }
+
+  traceImpact(canvasId: string, nodeId?: string): Promise<TraceImpactResult> {
+    return this.request(`/api/canvases/${encodeURIComponent(canvasId)}/trace-impact`, {
+      method: "POST",
+      body: JSON.stringify({ node_id: nodeId ?? null }),
     });
   }
 
@@ -185,7 +207,7 @@ export class MemCanvasApiClient {
       body: form,
     });
     if (!res.ok) {
-      throw new Error(`上传失败 (HTTP ${res.status})`);
+      throw new Error(`Upload failed (HTTP ${res.status})`);
     }
     return (await res.json()) as { document: DocumentModel; chunk_count: number };
   }
@@ -225,20 +247,172 @@ export class MemCanvasApiClient {
     });
   }
 
-  connectEvents(onEvent: (ev: ServerEvent) => void, onStatus: (connected: boolean) => void): () => void {
+  async streamAgent(
+    canvasId: string,
+    payload: {
+      prompt: string;
+      model: string;
+      provider?: string;
+      reasoning_effort?: string | null;
+      working_budget?: number;
+      max_steps?: number;
+      permission_mode?: "read-only" | "ask" | "auto";
+      require_approval_for?: string[];
+    },
+    onEvent: (ev: AgentStreamEvent) => void,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (this.conn.token) {
+      headers.Authorization = `Bearer ${this.conn.token}`;
+    }
+    const res = await fetch(
+      `${this.conn.baseUrl}/api/canvases/${encodeURIComponent(canvasId)}/agent/stream`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+        signal,
+      }
+    );
+    if (!res.ok || !res.body) {
+      throw new Error(`Agent stream failed (HTTP ${res.status})`);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line.startsWith("data:")) continue;
+        const jsonStr = line.slice(5).trim();
+        if (!jsonStr) continue;
+        try {
+          onEvent(JSON.parse(jsonStr) as AgentStreamEvent);
+        } catch {
+          // ignore malformed SSE frame
+        }
+      }
+    }
+  }
+
+  listAgentRuns(canvasId: string, limit = 15): Promise<PersistedAgentRun[]> {
+    return this.request(
+      `/api/canvases/${encodeURIComponent(canvasId)}/agent/runs?limit=${encodeURIComponent(
+        String(limit)
+      )}`
+    );
+  }
+
+  cancelAgentRun(runId: string): Promise<{ run_id: string; cancelled: boolean }> {
+    return this.request(`/api/agent/runs/${encodeURIComponent(runId)}/cancel`, {
+      method: "POST",
+    });
+  }
+
+  approveAgentTool(
+    runId: string,
+    payload: { approval_id: string; approved: boolean; reason?: string }
+  ): Promise<{ run_id: string; approval_id: string; approved: boolean }> {
+    return this.request(`/api/agent/runs/${encodeURIComponent(runId)}/approve`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  exportRunOtlp(runId: string): Promise<Record<string, unknown>> {
+    return this.request(`/api/agent/runs/${encodeURIComponent(runId)}/otlp`);
+  }
+
+  /**
+   * Connect to real-time WebSocket EventBus with exponential backoff reconnect
+   * (1s -> 2s -> 4s -> 8s -> max 15s) and clean teardown.
+   */
+  connectEvents(
+    onEvent: (ev: ServerEvent) => void,
+    onStatus: (connected: boolean) => void,
+    onReconnect?: () => void
+  ): () => void {
     const wsBase = this.conn.baseUrl.replace(/^http/, "ws");
     const q = this.conn.token ? `?token=${encodeURIComponent(this.conn.token)}` : "";
-    const ws = new WebSocket(`${wsBase}/ws/events${q}`);
-    ws.onopen = () => onStatus(true);
-    ws.onclose = () => onStatus(false);
-    ws.onerror = () => onStatus(false);
-    ws.onmessage = (evt) => {
-      try {
-        onEvent(JSON.parse(String(evt.data)) as ServerEvent);
-      } catch {
-        // ignore malformed frame
+    const url = `${wsBase}/ws/events${q}`;
+
+    let ws: WebSocket | null = null;
+    let disposed = false;
+    let hasConnectedOnce = false;
+    let backoffMs = 1000;
+    let reconnectTimer: number | null = null;
+    let pingTimer: number | null = null;
+
+    const clearTimers = () => {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (pingTimer !== null) {
+        window.clearInterval(pingTimer);
+        pingTimer = null;
       }
     };
-    return () => ws.close();
+
+    const connect = () => {
+      if (disposed) return;
+      ws = new WebSocket(url);
+
+      ws.onopen = () => {
+        if (disposed) return;
+        const isReconnect = hasConnectedOnce;
+        hasConnectedOnce = true;
+        backoffMs = 1000;
+        onStatus(true);
+        if (isReconnect) {
+          onReconnect?.();
+        }
+        pingTimer = window.setInterval(() => {
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send("ping");
+          }
+        }, 25000);
+      };
+
+      ws.onmessage = (evt) => {
+        try {
+          const parsed = JSON.parse(String(evt.data)) as ServerEvent;
+          if (parsed.event_type !== "pong") {
+            onEvent(parsed);
+          }
+        } catch {
+          // ignore malformed frame
+        }
+      };
+
+      ws.onerror = () => {
+        onStatus(false);
+      };
+
+      ws.onclose = () => {
+        clearTimers();
+        onStatus(false);
+        if (!disposed) {
+          const delay = backoffMs;
+          backoffMs = Math.min(15000, backoffMs * 2);
+          reconnectTimer = window.setTimeout(connect, delay);
+        }
+      };
+    };
+
+    connect();
+
+    return () => {
+      disposed = true;
+      clearTimers();
+      ws?.close();
+    };
   }
 }
