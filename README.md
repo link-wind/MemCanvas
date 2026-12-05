@@ -1,59 +1,140 @@
 # MemCanvas
 
-**MemCanvas** is an Agent-native, local-first **contractual compositional memory system** and interactive research canvas (**Python Core + FastAPI Local Sidecar + React Flow + Tauri v2**).
+**MemCanvas** is a local-first **Auditable Contractual Memory & Context Compilation Engine** for long-horizon AI Agents — shipped as a Python core engine, an async streaming FastAPI server, a standard **MCP (Model Context Protocol)** server, and a minimalist light-mode interactive workbench (**React 19 + Tailwind v4 + Zustand + React Flow + Tauri v2**).
 
-## Monorepo Architecture
+> **Core problem solved:** Long-horizon coding and research agents silently lose caveats, refutations, and boundary conditions when compressing prior context into summaries or flat vector chunks. MemCanvas turns agent memory into **typed, versioned, lint-checked semantic graphs** with budgeted context compilation, on-demand capsule expansion, and targeted DAG impact invalidation.
 
-- [`packages/memcanvas-core`](packages/memcanvas-core): Pure Python memory engine (Domain models, SQLite WAL + FTS5 storage, working tree & immutable snapshots, Pack/Lint/Import/Expand composition engine, structure-aware Context Compiler, ScopeManager, unified `MemoryBackend` protocol, and lightweight `ProviderGateway` for Magpie/DeepSeek/OpenAI/Ollama).
-- [`packages/memcanvas-server`](packages/memcanvas-server): FastAPI local sidecar daemon (REST API, Bearer token auth, real-time WebSocket EventBus, ephemeral port handshake, and stdin/PID orphan watchdog).
-- [`apps/desktop`](apps/desktop): Tauri v2 + React 19 + React Flow + `elkjs` desktop research IDE (supports both native Tauri v2 window and browser dev mode via `src/platform/bridge.ts`).
-- [`benchmarks/scicanvas`](benchmarks/scicanvas) & [`experiments`](experiments): Contamination-proof `SciCanvas-Bench` scaling benchmark, deterministic programmatic verifiers, and concurrent multi-scale evaluation runners.
+---
 
-See [docs/architecture.md](docs/architecture.md) for the full research and engineering specification.
+## System Architecture
+
+```mermaid
+flowchart TB
+  subgraph Clients["Clients & Agent Hosts"]
+    UI["Web / Tauri v2 Workbench\n(React 19 · Tailwind v4 · Zustand · React Flow)"]
+    MCPHost["Claude Code / Cursor / Codex\n(MCP stdio JSON-RPC 2.0)"]
+  end
+
+  subgraph Edge["Protocol & Service Layer"]
+    API["memcanvas-server (FastAPI)\nREST · SSE Stream · WS EventBus · Static Web"]
+    RM["RunManager\nCancel · HITL Approval Gates · Hybrid RRF Search"]
+    MCP["memcanvas-mcp\n6 Lean Memory Tools · 2 Resources"]
+  end
+
+  subgraph Core["memcanvas-core (Python Engine)"]
+    RT["AsyncAgentRuntime\nSSE Streaming · Parallel Read-Only Tools"]
+    COMP["ContextCompiler & Contract Linter\nBudgeted Working Memory · Zero-LLM Caveat Rescue"]
+    ENG["CanvasEngine & CompositionEngine\nOptimistic Concurrency · Snapshots · trace_impact DAG"]
+    STORE["SQLite WAL + FTS5 + RunRepository\nDurable Runs/Spans · OpenTelemetry OTLP/JSON"]
+  end
+
+  UI <--> API
+  API --> RM --> RT
+  MCPHost <--> MCP
+  RT --> COMP & ENG
+  MCP --> COMP & ENG
+  COMP & ENG & RM --> STORE
+```
+
+---
+
+## Key Engineering Highlights
+
+| Capability | Implementation |
+| :--- | :--- |
+| **Compile-Time Contract Linter** | Deterministic zero-LLM graph audit on `pack_canvas` detects undisclosed `contradicts`, `qualifies`, and `supersedes` edges and injects mandatory `system_caveat_refs` pointers into versioned Capsules. |
+| **Async Streaming Runtime + HITL** | `AsyncAgentRuntime` streams token deltas over SSE (`httpx.AsyncClient`), schedules parallel read-only tool batches via `asyncio.gather` with timeouts, supports cooperative cancellation, and pauses mutating tools for Human-in-the-Loop approval (`POST /api/agent/runs/{id}/approve`). |
+| **Observability & OTLP Export** | Every run persists step/tool/compile/HITL spans in SQLite (`agent_runs`, `agent_spans`) and exports standard **OpenTelemetry OTLP/JSON** traces (`GET /api/agent/runs/{id}/otlp`) for Langfuse, Phoenix, or Jaeger. |
+| **Dual-Surface Tool Architecture** | **Plugin surface** (`packages/memcanvas-mcp`) exposes 6 lean cognitive memory primitives so Claude Code / Codex reuse their own search/file tools; **Standalone desktop/web surface** adds self-contained provenance acquisition (`search_corpus`, `search_arxiv`, `ingest_arxiv`, SSRF-safe `fetch_webpage`) over the same shared SQLite WAL workspace. |
+| **Targeted DAG Invalidation** | `trace_impact` computes minimal downstream affected nodes & dependent canvases so refuting one claim only wakes impacted subgraphs while unrelated memory stays dormant. |
+| **Hybrid Retrieval & Isolation** | SQLite WAL + FTS5 full-text search fused with cached local BGE dense embeddings (RRF) on `/api/corpus/search`, optimistic concurrency (`expected_rev` → HTTP `409`), and thread-safe transactions. |
+| **Minimalist Light Workbench** | React 19 + Tailwind CSS v4 design tokens ([DESIGN_SYSTEM.md](apps/desktop/DESIGN_SYSTEM.md)), Zustand stores, resilient incremental WebSocket sync, native `<dialog>` modals, live Contract Linter preview, Trace Impact ripple view, and Capsule version diff. |
+| **Rigorous Evaluation Harness** | Multi-backend evaluation suite (`SciCanvas-Bench`, `RealSciCanvas`, `LongMemEval`) with deterministic verifiers, paired ablations, and SQLite atomic budget ledgers (`experiments/`). |
+
+---
+
+## Monorepo Layout
+
+- [`packages/memcanvas-core`](packages/memcanvas-core) — Storage (SQLite WAL/FTS5 + `RunRepository`), Canvas & Composition engines, Context Compiler, sync/async Agent Runtimes, `ProviderGateway`, and 7 `MemoryBackend` baselines.
+- [`packages/memcanvas-server`](packages/memcanvas-server) — FastAPI local daemon & Tauri v2 sidecar (REST, SSE streaming, HITL/cancel controls, WebSocket EventBus, Hybrid RRF corpus search, optional static Web UI hosting).
+- [`packages/memcanvas-mcp`](packages/memcanvas-mcp) — Standalone MCP stdio server (`memcanvas-mcp` CLI) exposing MemCanvas tools & resources.
+- [`apps/desktop`](apps/desktop) — Minimalist white Web & Tauri v2 workbench (`React 19`, `Tailwind v4`, `Zustand`, `@xyflow/react`, `elkjs`, `Vitest`).
+- [`benchmarks/scicanvas`](benchmarks/scicanvas) & [`experiments`](experiments) — Multi-model evaluation benchmarks, verifiers, and sweep runners.
+- [`docs/architecture.md`](docs/architecture.md) — Detailed system specification.
+
+---
 
 ## Quick Start
 
-### 1. Core Tests & Benchmarks
+### 1. One-Command Web Mode (Docker — Zero Local Setup)
+```bash
+docker compose up --build
+```
+Open **http://localhost:8765** — launches MemCanvas with pre-seeded demo canvases, capsules, live Contract Linter modal, Trace Impact ripple view, and the streaming Agent panel.
+
+### 2. Local Single-Port Web Mode (Python + Built Frontend)
 ```bash
 uv sync --all-packages
-uv run pytest -v
-
-# Run 3-scale live evaluation via local Magpie gateway (DeepSeek-V4.1-Flash)
-uv run python -m experiments.run_scaling \
-  --mode live --provider magpie --model workbuddy/deepseek-v4.1-flash \
-  --reasoning-effort none --bg-scales 0 12 28 --budget 350 --concurrency 4
+npm --prefix apps/desktop ci
+npm --prefix apps/desktop run build
+uv run memcanvas-server --dev --port 8765 --web-dist apps/desktop/dist
 ```
+Open **http://127.0.0.1:8765**.
 
-### 2. Run in Browser Dev Mode (Fastest UI Iteration)
+### 3. Local Dev Mode (Hot Reload)
 ```bash
-# Terminal 1: Start local FastAPI server with seeded scientific demo
+# Terminal 1: FastAPI server with seeded demo
 uv run memcanvas-server --dev --port 8765
 
-# Terminal 2: Start React Flow UI (opens at http://127.0.0.1:1420)
+# Terminal 2: Vite dev server (http://127.0.0.1:1420)
 npm --prefix apps/desktop run dev
 ```
 
-### 3. Run Native Tauri v2 Desktop Client
-Tauri automatically launches the Python `memcanvas-server` sidecar on an ephemeral localhost port with a random 256-bit Bearer token and orphan-process watchdog:
+### 4. Native Tauri v2 Desktop App
+Automatically spawns `memcanvas-server` on an ephemeral localhost port with a 256-bit Bearer token and stdin/PID orphan watchdog:
 ```bash
 npm --prefix apps/desktop run tauri -- dev
 ```
-*(Optional: set `MEMCANVAS_DEV_SERVER_URL=http://127.0.0.1:8765` to attach Tauri to an already running `--dev` server.)*
 
-## Checkpoint 1 research probe
+---
 
-The pilot runs one synthetic four-topic synthesis case on DeepSeek-V4.1-Flash and GLM-5.3-Flash via the local Magpie gateway. The offline tests use scripted models and local test vectors. Live indexing uses FastEmbed BGE Small English v1.5. [Research blueprint](docs/research_blueprint.md) · [FastEmbed quickstart](https://qdrant.tech/documentation/fastembed/fastembed-quickstart/)
+## Connect MemCanvas via MCP (Claude Code / Cursor / Codex)
 
-```bash
-uv run ruff check .
-uv run pytest -v
+Add MemCanvas to your MCP client configuration:
 
-uv run python -m experiments.run_autonomous \
-  --output-dir experiments/runs/checkpoint1_four_hop_probe --budget-usd 0.49
+```json
+{
+  "mcpServers": {
+    "memcanvas": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--directory",
+        "/absolute/path/to/MemCanvas",
+        "memcanvas-mcp",
+        "--workspace",
+        "~/.memcanvas/default_workspace"
+      ]
+    }
+  }
+}
 ```
 
-Reusing the output directory resumes from the saved author and composition records. The run writes the model-authored graphs and contracts, per-relation audits, scored composition traces, and a spend ledger. Add `--local-embeddings` to require pre-cached embedding weights.
+**Exposed MCP Tools (6 lean cognitive memory primitives — zero overlap with host search/file tools):**
+`memcanvas_overview`, `memcanvas_compile`, `memcanvas_mutate`, `memcanvas_pack`, `memcanvas_expand`, `memcanvas_trace_impact`.  
+**Exposed MCP Resources:** `memcanvas://workspace/summary`, `memcanvas://canvas/{canvas_id}/context`.  
+Ready-to-use plugin templates: [`packages/memcanvas-mcp/plugin-templates/mcp.json`](packages/memcanvas-mcp/plugin-templates/mcp.json) and [`SKILL.md`](packages/memcanvas-mcp/plugin-templates/SKILL.md).
 
-The composition arms share the same runtime, system prompt, task rubric, and model. Long-Context uses its full available context. Dense RAG, RAPTOR, and A-Mem share the same chunk inputs and BGE embeddings. RAPTOR retrieves from recursively built summary layers, and A-Mem updates previous notes using each new note's nearest neighbors. Their index-building calls count toward the cost totals. [RAPTOR paper](https://arxiv.org/abs/2401.18059) · [A-Mem reference implementation](https://github.com/WujiangXu/A-mem)
+---
 
-`AblationPolicy` provides individual switches for structural linting, expansion hints, conflict-aware closure, session-aware hint suppression, and typed edges. Switch any one flag when materializing the experimental arm. The pilot runs the paired linter comparison and the six external baselines by default.
+## Testing & Verification
+
+```bash
+# Backend unit, streaming SSE, HITL, OTLP, and MCP protocol tests
+uv run ruff check packages tests
+uv run pytest -v
+
+# Frontend typecheck, production bundle, and Vitest suite
+npm --prefix apps/desktop run build
+npm --prefix apps/desktop test
+```
