@@ -1,0 +1,18 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "memcanvas-mcp"
+version = "0.1.0"
+description = "Model Context Protocol (MCP) server exposing MemCanvas auditable memory tools and resources"
+requires-python = ">=3.12"
+dependencies = [
+    "memcanvas-core",
+]
+
+[project.scripts]
+memcanvas-mcp = "memcanvas_mcp.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/memcanvas_mcp"]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -9,9 +10,11 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
+import httpx
 from pydantic import BaseModel, Field
 
 from memcanvas.engine.composition import estimate_tokens
@@ -46,6 +49,14 @@ class LLMResponse(BaseModel):
     latency_ms: float = 0.0
     cached: bool = False
     usage_estimated: bool = False
+
+
+class StreamChunk(BaseModel):
+    """Incremental chunk emitted by async streaming LLM providers."""
+
+    delta_content: str = ""
+    delta_reasoning: str = ""
+    final_response: LLMResponse | None = None
 
 
 class LLMProvider(Protocol):
@@ -207,6 +218,147 @@ class OpenAICompatibleProvider:
             tmp_file.write_text(response.model_dump_json(indent=2), encoding="utf-8")
             tmp_file.replace(cache_file)
         return response
+
+    async def stream_generate(
+        self,
+        messages: list[ChatMessage],
+        tools: list[ToolSpec],
+        *,
+        temperature: float = 0.0,
+        max_output_tokens: int | None = None,
+        cancel_event: asyncio.Event | None = None,
+    ) -> AsyncIterator[StreamChunk]:
+        """Async SSE streaming completion using httpx.AsyncClient with incremental tool assembly."""
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "temperature": temperature,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+            "messages": [self._format_message(m) for m in messages],
+        }
+        if self.reasoning_effort is not None:
+            payload["reasoning_effort"] = self.reasoning_effort
+        output_limit = (
+            max_output_tokens if max_output_tokens is not None else self.max_output_tokens
+        )
+        if output_limit is not None:
+            payload["max_tokens"] = output_limit
+        if tools:
+            payload["tools"] = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.parameters_schema,
+                    },
+                }
+                for t in tools
+            ]
+            payload["tool_choice"] = "auto"
+
+        url = f"{self.base_url}/chat/completions"
+        headers = {"Content-Type": "application/json", **self.extra_headers}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+
+        t0 = time.perf_counter()
+        content_parts: list[str] = []
+        reasoning_parts: list[str] = []
+        tool_buffers: dict[int, dict[str, str]] = {}
+        usage: dict[str, Any] = {}
+
+        async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+            async with client.stream("POST", url, headers=headers, json=payload) as res:
+                if res.status_code >= 400:
+                    err_body = (await res.aread()).decode("utf-8", errors="replace")
+                    raise RuntimeError(f"LLM API HTTP {res.status_code}: {err_body}")
+
+                async for line in res.aiter_lines():
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise asyncio.CancelledError("Agent run cancelled during LLM stream")
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if not data_str or data_str == "[DONE]":
+                        continue
+                    try:
+                        chunk = json.loads(data_str)
+                    except json.JSONDecodeError:
+                        continue
+
+                    if isinstance(chunk.get("usage"), dict):
+                        usage = chunk["usage"]
+                    choices = chunk.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta") or {}
+
+                    delta_content = delta.get("content") or ""
+                    delta_reasoning = delta.get("reasoning_content") or ""
+                    if delta_content:
+                        content_parts.append(delta_content)
+                    if delta_reasoning:
+                        reasoning_parts.append(delta_reasoning)
+
+                    for tc_delta in delta.get("tool_calls") or []:
+                        idx = int(tc_delta.get("index", 0))
+                        buf = tool_buffers.setdefault(
+                            idx, {"id": f"call_{idx}", "name": "", "arguments": ""}
+                        )
+                        if tc_delta.get("id"):
+                            buf["id"] = str(tc_delta["id"])
+                        fn = tc_delta.get("function") or {}
+                        if fn.get("name"):
+                            buf["name"] += str(fn["name"])
+                        if fn.get("arguments"):
+                            buf["arguments"] += str(fn["arguments"])
+
+                    if delta_content or delta_reasoning:
+                        yield StreamChunk(
+                            delta_content=delta_content,
+                            delta_reasoning=delta_reasoning,
+                        )
+
+        latency_ms = (time.perf_counter() - t0) * 1000.0
+        parsed_calls: list[ToolCall] = [
+            ToolCall(
+                id=buf["id"],
+                name=buf["name"],
+                arguments=_safe_parse_tool_args(buf["arguments"]),
+            )
+            for _, buf in sorted(tool_buffers.items())
+            if buf["name"]
+        ]
+        content = "".join(content_parts)
+        reasoning_content = "".join(reasoning_parts) if reasoning_parts else None
+        prompt_tokens = int(
+            usage.get("prompt_tokens")
+            or estimate_tokens(json.dumps(payload["messages"], ensure_ascii=False))
+        )
+        completion_tokens = int(
+            usage.get("completion_tokens")
+            or estimate_tokens(content + json.dumps([c.model_dump() for c in parsed_calls]))
+        )
+        prompt_details = usage.get("prompt_tokens_details") or {}
+        completion_details = usage.get("completion_tokens_details") or {}
+        cache_hit_tokens = int(
+            usage.get("prompt_cache_hit_tokens") or prompt_details.get("cached_tokens") or 0
+        )
+        reasoning_tokens = int(completion_details.get("reasoning_tokens") or 0)
+
+        final_response = LLMResponse(
+            content=content,
+            reasoning_content=reasoning_content,
+            tool_calls=parsed_calls,
+            prompt_tokens=prompt_tokens,
+            cache_hit_tokens=cache_hit_tokens,
+            completion_tokens=completion_tokens,
+            reasoning_tokens=reasoning_tokens,
+            latency_ms=latency_ms,
+            usage_estimated=not {"prompt_tokens", "completion_tokens"} <= usage.keys(),
+        )
+        yield StreamChunk(final_response=final_response)
 
     def _post_with_retries(self, payload: dict[str, Any]) -> tuple[dict[str, Any], float]:
         url = f"{self.base_url}/chat/completions"

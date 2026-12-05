@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -18,7 +19,8 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from memcanvas.backends import MemCanvasBackend
 from memcanvas.compiler import CompilerConfig
 from memcanvas.domain.errors import (
@@ -31,13 +33,15 @@ from memcanvas.domain.errors import (
     RevisionConflictError,
     SnapshotInUseError,
 )
-from memcanvas.domain.models import NodeViewState
+from memcanvas.domain.models import NodeViewState, ScopeRole
 from memcanvas.runtime import AgentRuntime, TaskState
+from memcanvas.workspace import MemCanvasWorkspace
 
 from memcanvas_server.demo import seed_scientific_demo
 from memcanvas_server.ingestion import ingest_arxiv, ingest_markdown_text, ingest_pdf_bytes
 from memcanvas_server.schemas import (
     AgentRunRequest,
+    ApproveToolRequest,
     CompileContextRequest,
     CreateCanvasRequest,
     ExpandCapsuleRequest,
@@ -48,9 +52,39 @@ from memcanvas_server.schemas import (
     PackCanvasRequest,
     SaveViewStateRequest,
     SearchCorpusRequest,
+    TraceImpactRequest,
     UpsertNodeRequest,
 )
 from memcanvas_server.state import ServerState
+
+_HYBRID_EMBEDDER: Any | None = None
+
+
+def _ensure_canvas_role(
+    ws: MemCanvasWorkspace,
+    actor_id: str,
+    canvas_id: str,
+    role: ScopeRole,
+) -> None:
+    """Centralized local-owner RBAC helper (validates canvas exists before granting)."""
+    ws.store.get_canvas(canvas_id)
+    if actor_id == "human" and not ws.scope.has_role("human", canvas_id, role):
+        ws.scope.grant("human", canvas_id, "admin")
+
+
+def _try_get_hybrid_embedder(workspace_dir: Path) -> Any | None:
+    """Lazily initialize cached FastEmbedder for hybrid RRF search, falling back cleanly."""
+    global _HYBRID_EMBEDDER
+    if _HYBRID_EMBEDDER is not None:
+        return _HYBRID_EMBEDDER
+    try:
+        from memcanvas.backends.retrieval import FastEmbedder
+
+        cache_db = workspace_dir / "embedding_cache.sqlite3"
+        _HYBRID_EMBEDDER = FastEmbedder(cache_db=cache_db)
+        return _HYBRID_EMBEDDER
+    except Exception:
+        return None
 
 _ERROR_STATUS: dict[type[MemCanvasError], int] = {
     NotFoundError: 404,
@@ -69,6 +103,7 @@ def create_app(
     auth_token: str | None = None,
     providers_toml: str | Path | None = None,
     auto_seed_demo: bool = False,
+    web_dist_dir: str | Path | None = None,
 ) -> FastAPI:
     state = ServerState(workspace_dir, auth_token=auth_token, providers_toml=providers_toml)
     if auto_seed_demo and not state.workspace.store.list_canvases():
@@ -101,7 +136,8 @@ def create_app(
 
     @app.middleware("http")
     async def verify_session_token(request: Request, call_next: Any) -> Any:
-        if state.auth_token and request.method != "OPTIONS" and request.url.path != "/api/health":
+        is_protected = request.url.path.startswith("/api/") and request.url.path != "/api/health"
+        if state.auth_token and request.method != "OPTIONS" and is_protected:
             expected = f"Bearer {state.auth_token}"
             if request.headers.get("Authorization") != expected:
                 return JSONResponse(
@@ -156,9 +192,7 @@ def create_app(
     @app.get("/api/canvases/{canvas_id}")
     def get_canvas_detail(canvas_id: str, actor_id: str = "human") -> dict[str, Any]:
         ws = state.workspace
-        # Ensure human owner always has read access on locally opened workspaces.
-        if actor_id == "human" and not ws.scope.has_role("human", canvas_id, "read"):
-            ws.scope.grant("human", canvas_id, "admin")
+        _ensure_canvas_role(ws, actor_id, canvas_id, "read")
         canvas = ws.canvas.get_canvas(actor_id, canvas_id)
         nodes = ws.canvas.list_working_nodes(actor_id, canvas_id)
         edges = ws.canvas.list_working_edges(actor_id, canvas_id)
@@ -180,8 +214,7 @@ def create_app(
     @app.post("/api/canvases/{canvas_id}/nodes")
     def upsert_node(canvas_id: str, req: UpsertNodeRequest) -> dict[str, Any]:
         ws = state.workspace
-        if req.actor_id == "human" and not ws.scope.has_role("human", canvas_id, "write"):
-            ws.scope.grant("human", canvas_id, "admin")
+        _ensure_canvas_role(ws, req.actor_id, canvas_id, "write")
         node, new_rev = ws.canvas.upsert_node(
             req.actor_id,
             canvas_id,
@@ -199,8 +232,7 @@ def create_app(
     @app.post("/api/canvases/{canvas_id}/edges")
     def link_edges(canvas_id: str, req: LinkEdgesRequest) -> dict[str, Any]:
         ws = state.workspace
-        if req.actor_id == "human" and not ws.scope.has_role("human", canvas_id, "write"):
-            ws.scope.grant("human", canvas_id, "admin")
+        _ensure_canvas_role(ws, req.actor_id, canvas_id, "write")
         edges, new_rev = ws.canvas.link_nodes_batch(
             req.actor_id,
             canvas_id,
@@ -272,6 +304,7 @@ def create_app(
     @app.post("/api/canvases/{canvas_id}/compile")
     def compile_context(canvas_id: str, req: CompileContextRequest) -> dict[str, Any]:
         ws = state.workspace
+        ws.store.get_canvas(canvas_id)
         if req.actor_id == "human" and not ws.scope.has_role("human", canvas_id, "read"):
             ws.scope.grant("human", canvas_id, "admin")
         cfg = CompilerConfig(
@@ -286,6 +319,63 @@ def create_app(
             config=cfg,
         )
         return compiled.model_dump(mode="json")
+
+    @app.post("/api/canvases/{canvas_id}/trace-impact")
+    def trace_impact(canvas_id: str, req: TraceImpactRequest) -> dict[str, Any]:
+        """Compute intra-canvas downstream node impact plus cross-canvas capsule cascade."""
+        ws = state.workspace
+        ws.store.get_canvas(canvas_id)
+        if req.actor_id == "human" and not ws.scope.has_role("human", canvas_id, "read"):
+            ws.scope.grant("human", canvas_id, "admin")
+        nodes = ws.canvas.list_working_nodes(req.actor_id, canvas_id)
+        edges = ws.canvas.list_working_edges(req.actor_id, canvas_id)
+        valid_ids = {n.id for n in nodes if n.status != "archived"}
+
+        affected_nodes: list[str] = []
+        affected_edges: list[str] = []
+        if req.node_id and req.node_id in valid_ids:
+            visited: set[str] = {req.node_id}
+            edge_seen: set[str] = set()
+            queue: list[str] = [req.node_id]
+            while queue:
+                current = queue.pop(0)
+                for edge in edges:
+                    if edge.status != "active":
+                        continue
+                    src_parts = edge.src_ref.split(":")
+                    dst_parts = edge.dst_ref.split(":")
+                    src_canvas = src_parts[0].split("@")[0] if src_parts else ""
+                    dst_canvas = dst_parts[0].split("@")[0] if dst_parts else ""
+                    src_id = src_parts[1] if len(src_parts) > 1 else ""
+                    dst_id = dst_parts[1] if len(dst_parts) > 1 else ""
+                    if src_canvas != canvas_id or dst_canvas != canvas_id:
+                        continue
+                    if src_id == current and dst_id in valid_ids:
+                        if edge.id not in edge_seen:
+                            edge_seen.add(edge.id)
+                            affected_edges.append(edge.id)
+                        if dst_id not in visited:
+                            visited.add(dst_id)
+                            affected_nodes.append(dst_id)
+                            queue.append(dst_id)
+
+        affected_canvases = ws.composition.trace_impact(
+            canvas_id,
+            include_source=req.include_source_canvas,
+        )
+        total_nodes = len(valid_ids)
+        source_count = 1 if (req.node_id and req.node_id in valid_ids) else 0
+        dormant = max(0, total_nodes - source_count - len(affected_nodes))
+        dormant_ratio = round(dormant / total_nodes, 4) if total_nodes > 0 else 0.0
+        return {
+            "source_canvas_id": canvas_id,
+            "source_node_id": req.node_id,
+            "affected_node_ids": affected_nodes,
+            "affected_edge_ids": affected_edges,
+            "affected_canvas_ids": affected_canvases,
+            "total_nodes": total_nodes,
+            "dormant_ratio": dormant_ratio,
+        }
 
     @app.get("/api/canvases/{canvas_id}/events")
     def list_canvas_events(canvas_id: str, since_seq: int = 0) -> list[dict[str, Any]]:
@@ -389,10 +479,39 @@ def create_app(
 
     @app.post("/api/corpus/search")
     def search_corpus(req: SearchCorpusRequest) -> dict[str, Any]:
-        hits = state.workspace.store.search_doc_chunks(
-            req.query, doc_ids=req.doc_ids, limit=req.limit
+        fts_hits = state.workspace.store.search_doc_chunks(
+            req.query, doc_ids=req.doc_ids, limit=max(req.limit * 2, 20)
         )
+        effective_mode = "fts"
+        ranked = fts_hits
+
+        if req.mode == "hybrid" and len(fts_hits) > 1:
+            embedder = _try_get_hybrid_embedder(state.workspace_dir)
+            if embedder is not None:
+                try:
+                    import numpy as np
+
+                    texts = [c.text for _, c, _ in fts_hits]
+                    q_vec = embedder.embed([req.query])[0]
+                    d_vecs = embedder.embed(texts)
+                    sims = np.dot(d_vecs, q_vec)
+                    dense_order = np.argsort(-sims).tolist()
+                    dense_rank = {idx: rank + 1 for rank, idx in enumerate(dense_order)}
+
+                    rrf_k = 60.0
+                    fused: list[tuple[Any, Any, float]] = []
+                    for fts_rank, (doc, chunk, _score) in enumerate(fts_hits, start=1):
+                        d_rank = dense_rank.get(fts_rank - 1, len(fts_hits) + 1)
+                        rrf_score = (1.0 / (rrf_k + fts_rank)) + (1.0 / (rrf_k + d_rank))
+                        fused.append((doc, chunk, rrf_score))
+                    fused.sort(key=lambda item: item[2], reverse=True)
+                    ranked = fused
+                    effective_mode = "hybrid_rrf"
+                except Exception:
+                    effective_mode = "fts"
+
         return {
+            "mode": effective_mode,
             "hits": [
                 {
                     "document": d.model_dump(mode="json"),
@@ -400,8 +519,8 @@ def create_app(
                     "source_ref": c.source_ref,
                     "score": round(score, 4),
                 }
-                for d, c, score in hits
-            ]
+                for d, c, score in ranked[: req.limit]
+            ],
         }
 
     @app.get("/api/corpus/resolve")
@@ -470,6 +589,94 @@ def create_app(
 
         return await asyncio.to_thread(_exec)
 
+    @app.post("/api/canvases/{canvas_id}/agent/runs")
+    async def start_async_agent_run(canvas_id: str, req: AgentRunRequest) -> dict[str, Any]:
+        """Launch a non-blocking async agent run with HITL & cancellation support."""
+        run_id = state.run_manager.start_run(
+            canvas_id=canvas_id,
+            actor_id=req.actor_id,
+            prompt=req.prompt,
+            model=req.model,
+            provider_name=req.provider,
+            reasoning_effort=req.reasoning_effort,
+            working_budget=req.working_budget,
+            max_steps=req.max_steps,
+            query=req.query,
+            permission_mode=req.permission_mode,
+            require_approval_for=req.require_approval_for,
+            json_mode=req.json_mode,
+        )
+        return {"run_id": run_id, "status": "running"}
+
+    @app.post("/api/canvases/{canvas_id}/agent/stream")
+    async def stream_agent_run(canvas_id: str, req: AgentRunRequest) -> StreamingResponse:
+        """Start an async agent run and stream AgentEvents live over Server-Sent Events (SSE)."""
+        run_id = state.run_manager.start_run(
+            canvas_id=canvas_id,
+            actor_id=req.actor_id,
+            prompt=req.prompt,
+            model=req.model,
+            provider_name=req.provider,
+            reasoning_effort=req.reasoning_effort,
+            working_budget=req.working_budget,
+            max_steps=req.max_steps,
+            query=req.query,
+            permission_mode=req.permission_mode,
+            require_approval_for=req.require_approval_for,
+            json_mode=req.json_mode,
+        )
+
+        async def _event_generator() -> AsyncIterator[str]:
+            async for event in state.run_manager.subscribe(run_id):
+                data = json.dumps(event.model_dump(mode="json"), ensure_ascii=False)
+                yield f"event: {event.event_type}\ndata: {data}\n\n"
+
+        return StreamingResponse(
+            _event_generator(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.get("/api/canvases/{canvas_id}/agent/runs")
+    def list_canvas_agent_runs(canvas_id: str, limit: int = 20) -> list[dict[str, Any]]:
+        runs = state.workspace.runs.list_runs(canvas_id=canvas_id, limit=limit)
+        return [r.model_dump(mode="json") for r in runs]
+
+    @app.get("/api/agent/runs/{run_id}")
+    def get_agent_run_detail(run_id: str) -> dict[str, Any]:
+        run = state.workspace.runs.get_run(run_id)
+        spans = state.workspace.runs.list_spans(run_id)
+        return {
+            "run": run.model_dump(mode="json"),
+            "spans": [s.model_dump(mode="json") for s in spans],
+            "pending_approvals": state.run_manager.pending_approvals(run_id),
+        }
+
+    @app.get("/api/agent/runs/{run_id}/otlp")
+    def export_agent_run_otlp(run_id: str) -> dict[str, Any]:
+        """Export durable run & span tree as standard OpenTelemetry OTLP/JSON."""
+        return state.workspace.runs.export_otlp_json(run_id)
+
+    @app.post("/api/agent/runs/{run_id}/cancel")
+    def cancel_agent_run(run_id: str) -> dict[str, Any]:
+        cancelled = state.run_manager.cancel_run(run_id)
+        return {"run_id": run_id, "cancelled": cancelled}
+
+    @app.post("/api/agent/runs/{run_id}/approve")
+    def approve_agent_tool(run_id: str, req: ApproveToolRequest) -> dict[str, Any]:
+        resolved = state.run_manager.resolve_approval(
+            run_id,
+            req.approval_id,
+            approved=req.approved,
+            reason=req.reason,
+        )
+        if not resolved:
+            raise HTTPException(
+                status_code=404,
+                detail=f"No pending approval '{req.approval_id}' for run '{run_id}'",
+            )
+        return {"run_id": run_id, "approval_id": req.approval_id, "approved": req.approved}
+
     # ------------------------------------------------------------------
     # Real-Time WebSocket Event Stream
     # ------------------------------------------------------------------
@@ -490,5 +697,29 @@ def create_app(
             state.hub.disconnect(websocket)
         except Exception:
             state.hub.disconnect(websocket)
+
+    # ------------------------------------------------------------------
+    # Optional Static Web UI Hosting (Single-Command Web / Docker Mode)
+    # ------------------------------------------------------------------
+    if web_dist_dir is not None:
+        dist_path = Path(web_dist_dir).expanduser().resolve()
+        index_html = dist_path / "index.html"
+        if index_html.is_file():
+            assets_dir = dist_path / "assets"
+            if assets_dir.is_dir():
+                app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="web-assets")
+
+            @app.get("/", include_in_schema=False)
+            def serve_index() -> FileResponse:
+                return FileResponse(index_html)
+
+            @app.get("/{full_path:path}", include_in_schema=False)
+            def serve_spa_fallback(full_path: str) -> FileResponse:
+                if full_path.startswith(("api/", "ws/")):
+                    raise HTTPException(status_code=404, detail="Not found")
+                candidate = (dist_path / full_path).resolve()
+                if candidate.is_file() and candidate.is_relative_to(dist_path):
+                    return FileResponse(candidate)
+                return FileResponse(index_html)
 
     return app

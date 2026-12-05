@@ -60,7 +60,50 @@ def test_server_auth_demo_seed_expand_and_view_state_isolation(tmp_path: Path) -
         ).json()
         assert len(exp["nodes"]) >= 2
 
+        # Trace Impact endpoint returns both intra-canvas downstream nodes and cross-canvas cascade.
+        sub_canvas_id = next(c["id"] for c in canvases if c["id"] != "comp_retrieval_proposal")
+        sub_detail = client.get(f"/api/canvases/{sub_canvas_id}", headers=headers).json()
+        first_node_id = sub_detail["nodes"][0]["id"]
+        impact_sub = client.post(
+            f"/api/canvases/{sub_canvas_id}/trace-impact",
+            headers=headers,
+            json={"node_id": first_node_id},
+        )
+        assert impact_sub.status_code == 200
+        impact_data = impact_sub.json()
+        assert impact_data["source_canvas_id"] == sub_canvas_id
+        assert impact_data["source_node_id"] == first_node_id
+        assert "comp_retrieval_proposal" in impact_data["affected_canvas_ids"]
+        assert 0.0 <= impact_data["dormant_ratio"] <= 1.0
+
         # WebSocket rejects invalid token and accepts valid token.
         with client.websocket_connect(f"/ws/events?token={token}") as ws:
             ws.send_text("ping")
             assert "pong" in ws.receive_text()
+
+
+def test_server_static_web_ui_serving(tmp_path: Path) -> None:
+    dist_dir = tmp_path / "web_dist"
+    (dist_dir / "assets").mkdir(parents=True)
+    (dist_dir / "index.html").write_text(
+        "<html><body>MemCanvas Web</body></html>", encoding="utf-8"
+    )
+    (dist_dir / "assets" / "app.js").write_text("console.log('ok');", encoding="utf-8")
+
+    app = create_app(
+        tmp_path / "ws_web",
+        auth_token="secret-tok",
+        auto_seed_demo=False,
+        web_dist_dir=dist_dir,
+    )
+    with TestClient(app) as client:
+        # Static UI routes are accessible without Bearer token while /api/* stays protected.
+        res_root = client.get("/")
+        assert res_root.status_code == 200
+        assert "MemCanvas Web" in res_root.text
+
+        res_asset = client.get("/assets/app.js")
+        assert res_asset.status_code == 200
+        assert "console.log" in res_asset.text
+
+        assert client.get("/api/canvases").status_code == 401

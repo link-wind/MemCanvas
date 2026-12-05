@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from memcanvas.domain.models import (
     CapsuleContract,
@@ -87,6 +87,12 @@ class CompileContextRequest(BaseModel):
     actor_id: str = "human"
 
 
+class TraceImpactRequest(BaseModel):
+    node_id: str | None = None
+    include_source_canvas: bool = False
+    actor_id: str = "human"
+
+
 class ExpandCapsuleRequest(BaseModel):
     query: str = ""
     token_budget: int = 1200
@@ -100,11 +106,20 @@ class AgentRunRequest(BaseModel):
     prompt: str = Field(min_length=1)
     query: str | None = None
     provider: str = "magpie"
-    model: str = "workbuddy/deepseek-v4.1-flash"
+    model: str = "deepseek-v3.2"
     reasoning_effort: str | None = "none"
     working_budget: int = 800
     max_steps: int = 6
+    permission_mode: Literal["read-only", "ask", "auto"] = "auto"
+    require_approval_for: list[str] = Field(default_factory=list)
+    json_mode: bool = False
     actor_id: str = "human"
+
+
+class ApproveToolRequest(BaseModel):
+    approval_id: str = Field(min_length=1)
+    approved: bool
+    reason: str = ""
 
 
 class IngestArxivRequest(BaseModel):
@@ -115,3 +130,4 @@ class SearchCorpusRequest(BaseModel):
     query: str = Field(min_length=1)
     doc_ids: list[str] | None = None
     limit: int = 12
+    mode: Literal["fts", "hybrid"] = "hybrid"

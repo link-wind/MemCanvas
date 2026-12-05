@@ -58,6 +58,11 @@ def main() -> None:
     parser.add_argument("--sidecar", action="store_true", help="Enable stdin EOF orphan watchdog.")
     parser.add_argument("--dev", action="store_true", help="Disable bearer auth & auto-seed demo.")
     parser.add_argument("--seed-demo", action="store_true", help="Auto-seed scientific demo.")
+    parser.add_argument(
+        "--web-dist",
+        default=os.environ.get("MEMCANVAS_WEB_DIST"),
+        help="Optional path to built apps/desktop/dist directory to serve Web UI on the same port.",
+    )
     args = parser.parse_args()
 
     auth_token = None if args.dev else os.environ.get("MEMCANVAS_AUTH_TOKEN")
@@ -68,6 +73,7 @@ def main() -> None:
         args.workspace,
         auth_token=auth_token,
         auto_seed_demo=args.dev or args.seed_demo,
+        web_dist_dir=args.web_dist,
     )
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

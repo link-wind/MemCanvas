@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "memcanvas-core",
+    "memcanvas-mcp",
     "memcanvas-server",
 ]
 
@@ -15,11 +16,13 @@ default-groups = ["dev", "research"]
 [tool.uv.workspace]
 members = [
     "packages/memcanvas-core",
+    "packages/memcanvas-mcp",
     "packages/memcanvas-server",
 ]
 
 [tool.uv.sources]
 memcanvas-core = { workspace = true }
+memcanvas-mcp = { workspace = true }
 memcanvas-server = { workspace = true }
 
 [dependency-groups]

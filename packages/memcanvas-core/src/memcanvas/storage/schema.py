@@ -199,4 +199,44 @@ CREATE VIRTUAL TABLE IF NOT EXISTS fts_chunks USING fts5(
     text,
     tokenize='unicode61'
 );
+
+CREATE TABLE IF NOT EXISTS agent_runs (
+    id TEXT PRIMARY KEY,
+    canvas_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'running',
+    final_answer TEXT NOT NULL DEFAULT '',
+    steps_taken INTEGER NOT NULL DEFAULT 0,
+    terminated_reason TEXT NOT NULL DEFAULT '',
+    cost_json TEXT NOT NULL DEFAULT '{}',
+    traces_json TEXT NOT NULL DEFAULT '[]',
+    config_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    finished_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_runs_canvas_created
+    ON agent_runs(canvas_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS agent_spans (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL,
+    parent_span_id TEXT,
+    step INTEGER NOT NULL DEFAULT 0,
+    span_type TEXT NOT NULL,
+    name TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'ok',
+    started_at TEXT NOT NULL,
+    duration_ms REAL NOT NULL DEFAULT 0.0,
+    token_in INTEGER NOT NULL DEFAULT 0,
+    token_out INTEGER NOT NULL DEFAULT 0,
+    attributes_json TEXT NOT NULL DEFAULT '{}',
+    error TEXT,
+    FOREIGN KEY (run_id) REFERENCES agent_runs(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_spans_run_step
+    ON agent_spans(run_id, step, started_at);
 """

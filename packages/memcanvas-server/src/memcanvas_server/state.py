@@ -12,6 +12,8 @@ from memcanvas.domain.models import EventRecord
 from memcanvas.runtime.gateway import ProviderGateway
 from memcanvas.workspace import MemCanvasWorkspace
 
+from memcanvas_server.run_manager import RunManager
+
 
 class WebSocketEventHub:
     """Bridges synchronous SQLiteStore event callbacks onto FastAPI WebSocket subscribers."""
@@ -34,6 +36,12 @@ class WebSocketEventHub:
         if not self._clients or self._loop is None or self._loop.is_closed():
             return
         payload = event.model_dump_json()
+        self._loop.call_soon_threadsafe(self._schedule_broadcast, payload)
+
+    def publish_raw(self, payload_obj: dict[str, Any]) -> None:
+        if not self._clients or self._loop is None or self._loop.is_closed():
+            return
+        payload = json.dumps(payload_obj, ensure_ascii=False)
         self._loop.call_soon_threadsafe(self._schedule_broadcast, payload)
 
     def _schedule_broadcast(self, payload: str) -> None:
@@ -70,6 +78,7 @@ class ServerState:
             self.gateway = ProviderGateway()
         self.workspace_dir: Path = Path(workspace_dir).expanduser().resolve()
         self.workspace: MemCanvasWorkspace = self._open_workspace(self.workspace_dir)
+        self.run_manager = RunManager(self)
 
     def _open_workspace(self, directory: Path) -> MemCanvasWorkspace:
         directory.mkdir(parents=True, exist_ok=True)

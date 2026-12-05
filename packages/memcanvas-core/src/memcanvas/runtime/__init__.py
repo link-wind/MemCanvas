@@ -1,4 +1,11 @@
 from memcanvas.runtime.agent_runtime import AgentRunResult, AgentRuntime, StepTrace
+from memcanvas.runtime.async_runtime import (
+    INTERACTIVE_SYSTEM_PROMPT,
+    AgentEvent,
+    ApprovalHandler,
+    AsyncAgentRuntime,
+    HITLDecision,
+)
 from memcanvas.runtime.cost import CostSummary, CostTracker
 from memcanvas.runtime.gateway import (
     DiscoveredModel,
@@ -12,17 +19,30 @@ from memcanvas.runtime.llm import (
     LLMProvider,
     LLMResponse,
     OpenAICompatibleProvider,
+    StreamChunk,
     ToolCall,
 )
 from memcanvas.runtime.protocol import MemoryBackend, TaskState, ToolResult, ToolSpec
+from memcanvas.runtime.toolsets import (
+    ComposableBackend,
+    RegisteredTool,
+    build_epistemic_canvas_tools,
+    run_epistemic_lint,
+)
 
 __all__ = [
+    "INTERACTIVE_SYSTEM_PROMPT",
+    "AgentEvent",
     "AgentRunResult",
     "AgentRuntime",
+    "ApprovalHandler",
+    "AsyncAgentRuntime",
     "ChatMessage",
+    "ComposableBackend",
     "CostSummary",
     "CostTracker",
     "DiscoveredModel",
+    "HITLDecision",
     "LLMProvider",
     "LLMResponse",
     "MemoryBackend",
@@ -31,9 +51,13 @@ __all__ = [
     "OpenAICompatibleProvider",
     "ProviderConfig",
     "ProviderGateway",
+    "RegisteredTool",
     "StepTrace",
+    "StreamChunk",
     "TaskState",
     "ToolCall",
     "ToolResult",
     "ToolSpec",
+    "build_epistemic_canvas_tools",
+    "run_epistemic_lint",
 ]

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
@@ -72,6 +73,7 @@ class SQLiteStore:
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._subscribers: list[EventSubscriber] = []
+        self._lock = threading.RLock()
         self._in_tx = False
         self._init_db()
 
@@ -97,19 +99,20 @@ class SQLiteStore:
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
-        if self._in_tx:
-            yield self._conn
-            return
-        self._in_tx = True
-        try:
-            self._conn.execute("BEGIN IMMEDIATE;")
-            yield self._conn
-            self._conn.commit()
-        except Exception:
-            self._conn.rollback()
-            raise
-        finally:
-            self._in_tx = False
+        with self._lock:
+            if self._in_tx:
+                yield self._conn
+                return
+            self._in_tx = True
+            try:
+                self._conn.execute("BEGIN IMMEDIATE;")
+                yield self._conn
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+            finally:
+                self._in_tx = False
 
     # ------------------------------------------------------------------
     # Canvases & Optimistic Concurrency

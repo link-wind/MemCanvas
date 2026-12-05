@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "memcanvas": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--directory",
+        "/ABSOLUTE/PATH/TO/MemCanvas",
+        "memcanvas-mcp",
+        "--workspace",
+        "~/.memcanvas/default_workspace"
+      ]
+    }
+  }
+}

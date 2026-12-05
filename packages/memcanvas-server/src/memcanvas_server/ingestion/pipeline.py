@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import http.client
 import io
+import ipaddress
 import re
+import socket
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
+from html.parser import HTMLParser
 from pathlib import Path
+from typing import Any
 
 from memcanvas.domain.models import DocChunk, Document
 from memcanvas.engine.composition import estimate_tokens
@@ -309,4 +314,183 @@ def ingest_arxiv(
         source_type="markdown",
         source_uri=abs_url,
         filename=f"{did}.md",
+    )
+
+
+def search_arxiv_papers(
+    query: str,
+    *,
+    max_results: int = 5,
+    timeout_seconds: float = 15.0,
+) -> list[dict[str, Any]]:
+    """Query the public arXiv Atom API and return structured paper metadata."""
+    cleaned = query.strip()
+    if not cleaned:
+        return []
+    limit = max(1, min(12, max_results))
+    encoded = urllib.parse.quote(cleaned)
+    url = (
+        f"https://export.arxiv.org/api/query?search_query=all:{encoded}"
+        f"&start=0&max_results={limit}&sortBy=relevance&sortOrder=descending"
+    )
+    req = urllib.request.Request(url, headers={"User-Agent": "MemCanvas/0.1"})
+    with urllib.request.urlopen(req, timeout=timeout_seconds) as res:
+        root = ET.fromstring(res.read())
+
+    results: list[dict[str, Any]] = []
+    for entry in root.findall("atom:entry", _ATOM_NS):
+        id_el = entry.find("atom:id", _ATOM_NS)
+        raw_id = id_el.text.strip() if id_el is not None and id_el.text else ""
+        match = _ARXIV_ID_RE.search(raw_id)
+        arxiv_id = match.group(1) if match else raw_id
+        t_el = entry.find("atom:title", _ATOM_NS)
+        s_el = entry.find("atom:summary", _ATOM_NS)
+        pub_el = entry.find("atom:published", _ATOM_NS)
+        authors = [
+            el.text.strip()
+            for el in entry.findall("atom:author/atom:name", _ATOM_NS)
+            if el.text
+        ]
+        results.append(
+            {
+                "arxiv_id": arxiv_id,
+                "title": " ".join((t_el.text or "").split()) if t_el is not None else "",
+                "authors": authors[:5],
+                "published": (pub_el.text or "")[:10] if pub_el is not None else "",
+                "summary": " ".join((s_el.text or "").split())[:500] if s_el is not None else "",
+                "url": raw_id,
+            }
+        )
+    return results
+
+
+class _MarkdownHTMLParser(HTMLParser):
+    """Minimal stdlib HTML-to-Markdown extractor stripping scripts, styles, and nav chrome."""
+
+    _SKIP_TAGS = frozenset({"script", "style", "noscript", "svg", "nav", "footer", "aside"})
+    _HEADING_TAGS = {"h1": "# ", "h2": "## ", "h3": "### ", "h4": "#### "}
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._skip_depth = 0
+        self._in_title = False
+        self.page_title = ""
+        self._parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        _ = attrs
+        t = tag.lower()
+        if t in self._SKIP_TAGS:
+            self._skip_depth += 1
+            return
+        if self._skip_depth > 0:
+            return
+        if t == "title":
+            self._in_title = True
+        elif t in self._HEADING_TAGS:
+            self._parts.append(f"\n\n{self._HEADING_TAGS[t]}")
+        elif t in {"p", "div", "section", "article", "br"}:
+            self._parts.append("\n")
+        elif t == "li":
+            self._parts.append("\n- ")
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in self._SKIP_TAGS:
+            self._skip_depth = max(0, self._skip_depth - 1)
+            return
+        if t == "title":
+            self._in_title = False
+        elif t in {"p", "h1", "h2", "h3", "h4", "li"} and self._skip_depth == 0:
+            self._parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth > 0:
+            return
+        text = " ".join(data.split())
+        if not text:
+            return
+        if self._in_title and not self.page_title:
+            self.page_title = text
+            return
+        self._parts.append(text + " ")
+
+    def to_markdown(self) -> str:
+        raw = "".join(self._parts)
+        lines = [line.strip() for line in raw.splitlines()]
+        compact = "\n".join(line for line in lines if line)
+        return compact.strip()
+
+
+def _validate_public_http_url(url: str) -> urllib.parse.ParseResult:
+    """Reject non-HTTP(S) schemes and localhost/private IP targets (SSRF protection)."""
+    parsed = urllib.parse.urlparse(url.strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError(f"Unsupported URL (must be public http/https): {url}")
+    host = parsed.hostname.lower()
+    if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local"):
+        raise ValueError(f"Blocked local/loopback URL for security: {url}")
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80))
+    except OSError as exc:
+        raise ValueError(f"Cannot resolve host '{host}': {exc}") from exc
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+            raise ValueError(f"Blocked non-public IP target '{ip}' for URL: {url}")
+    return parsed
+
+
+def html_to_markdown(html: str) -> tuple[str, str]:
+    """Convert raw HTML into (page_title, clean_markdown)."""
+    parser = _MarkdownHTMLParser()
+    parser.feed(html)
+    return parser.page_title.strip(), parser.to_markdown()
+
+
+def ingest_webpage(
+    store: SQLiteStore,
+    corpus_dir: Path,
+    url: str,
+    *,
+    title: str | None = None,
+    raw_html: str | None = None,
+    timeout_seconds: float = 15.0,
+    max_bytes: int = 512_000,
+) -> tuple[Document, list[DocChunk]]:
+    """Fetch a public webpage (SSRF-checked), extract Markdown, and index provenance chunks."""
+    parsed = urllib.parse.urlparse(url.strip())
+    if raw_html is None:
+        parsed = _validate_public_http_url(url)
+        req = urllib.request.Request(
+            url.strip(),
+            headers={"User-Agent": "MemCanvas/0.1 (+https://github.com/memcanvas)"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout_seconds) as res:
+            body_bytes = res.read(max_bytes + 1)[:max_bytes]
+            content_type = res.headers.get("Content-Type", "")
+        decoded = body_bytes.decode("utf-8", errors="replace")
+        if "html" in content_type.lower() or "<html" in decoded[:400].lower():
+            extracted_title, md_body = html_to_markdown(decoded)
+        else:
+            extracted_title, md_body = "", decoded.strip()
+    else:
+        extracted_title, md_body = html_to_markdown(raw_html)
+
+    if not md_body:
+        raise RuntimeError(f"No readable text extracted from URL: {url}")
+
+    final_title = (title or extracted_title or parsed.netloc or "Web Document").strip()
+    slug_src = f"{parsed.netloc}_{parsed.path}".strip("_") or final_title
+    doc_id = _slug_doc_id("web", slug_src)
+    full_md = f"# {final_title}\n\nSource: {url.strip()}\n\n{md_body}\n"
+    return ingest_markdown_text(
+        store,
+        corpus_dir,
+        title=final_title,
+        text=full_md,
+        doc_id=doc_id,
+        source_type="markdown",
+        source_uri=url.strip(),
+        filename=f"{doc_id}.md",
     )
