@@ -1,13 +1,16 @@
 import {
   ArrowUp,
+  BookMarked,
   Bot,
   CheckCircle2,
+  ChevronRight,
   Download,
   Loader2,
   Lock,
   Plus,
   Shield,
   ShieldAlert,
+  SlidersHorizontal,
   Square,
   XCircle,
   Zap,
@@ -22,10 +25,12 @@ import {
   useInspectorStore,
 } from "../../stores/useInspectorStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
+import { CompilerLensTab } from "./CompilerLensTab";
 
 export function AgentRunTab() {
   const locale = useWorkspaceStore((s) => s.locale);
   const models = useWorkspaceStore((s) => s.models);
+  const skills = useWorkspaceStore((s) => s.skills);
   const pushToast = useWorkspaceStore((s) => s.pushToast);
 
   const activeCanvasId = useCanvasStore((s) => s.activeCanvasId);
@@ -35,9 +40,11 @@ export function AgentRunTab() {
   const upsertNode = useCanvasStore((s) => s.upsertNode);
 
   const selectedModel = useInspectorStore((s) => s.selectedModel);
+  const selectedSkillId = useInspectorStore((s) => s.selectedSkillId);
   const agentPrompt = useInspectorStore((s) => s.agentPrompt);
   const agentRunning = useInspectorStore((s) => s.agentRunning);
   const permissionMode = useInspectorStore((s) => s.permissionMode);
+  const compilerLensOpen = useInspectorStore((s) => s.compilerLensOpen);
   const streamingText = useInspectorStore((s) => s.streamingText);
   const liveSteps = useInspectorStore((s) => s.liveSteps);
   const pendingApproval = useInspectorStore((s) => s.pendingApproval);
@@ -46,8 +53,10 @@ export function AgentRunTab() {
   const compileBudget = useInspectorStore((s) => s.compileBudget);
 
   const setSelectedModel = useInspectorStore((s) => s.setSelectedModel);
+  const setSelectedSkillId = useInspectorStore((s) => s.setSelectedSkillId);
   const setAgentPrompt = useInspectorStore((s) => s.setAgentPrompt);
   const setPermissionMode = useInspectorStore((s) => s.setPermissionMode);
+  const setCompilerLensOpen = useInspectorStore((s) => s.setCompilerLensOpen);
   const setActiveRunIndex = useInspectorStore((s) => s.setActiveRunIndex);
   const loadCanvasRuns = useInspectorStore((s) => s.loadCanvasRuns);
   const runAgent = useInspectorStore((s) => s.runAgent);
@@ -98,6 +107,27 @@ export function AgentRunTab() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      {/* On-Demand Collapsible Context Compiler Lens (Native <details> disclosure) */}
+      <details
+        open={compilerLensOpen}
+        onToggle={(e) => setCompilerLensOpen((e.currentTarget as HTMLDetailsElement).open)}
+        className="mc-disclosure shrink-0 border-b border-border-subtle bg-surface-subtle"
+      >
+        <summary className="flex items-center justify-between gap-2 px-4 py-2 text-xs text-ink-secondary hover:text-ink-primary">
+          <span className="inline-flex items-center gap-1.5 font-medium">
+            <ChevronRight size={13} className="mc-chevron shrink-0 text-ink-muted" aria-hidden="true" />
+            <SlidersHorizontal size={12} className="shrink-0 text-ink-muted" aria-hidden="true" />
+            <span>{t.compilerLens}</span>
+          </span>
+          <span className="mc-tabular font-mono text-[11px] text-ink-muted">
+            {compileBudget} tok
+          </span>
+        </summary>
+        <div className="max-h-[340px] overflow-y-auto border-t border-border-subtle bg-surface">
+          <CompilerLensTab />
+        </div>
+      </details>
+
       {/* Compact Run History & OTLP Export Strip */}
       {activeRecord && !agentRunning && (
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle px-4 py-2 text-xs">
@@ -148,7 +178,6 @@ export function AgentRunTab() {
               </Button>
             </div>
 
-            {/* HITL Approval Gate Card */}
             {pendingApproval && (
               <div className="space-y-2.5 rounded-md border border-warning-border bg-warning-bg p-3 text-xs">
                 <div className="flex items-center gap-1.5 font-semibold text-warning-ink">
@@ -179,7 +208,6 @@ export function AgentRunTab() {
               </div>
             )}
 
-            {/* Live Step Rail */}
             {liveSteps.length > 0 && (
               <ol className="relative m-0 list-none space-y-3 pl-4 before:absolute before:bottom-1.5 before:left-[5px] before:top-1.5 before:w-px before:bg-border-subtle">
                 {liveSteps.map((st) => (
@@ -282,15 +310,16 @@ export function AgentRunTab() {
                     type="button"
                     onClick={async () => {
                       const created = await upsertNode({
-                        kind: "claim",
+                        kind: "decision",
+                        progress: "verified",
                         title: activeRecord.prompt.slice(0, 48),
                         content: activeRecord.result.final_answer.slice(0, 800),
                       });
                       if (created) {
                         pushToast(
                           locale === "zh"
-                            ? `已沉淀为节点 ${created.id}`
-                            : `Saved to canvas as ${created.id}`,
+                            ? `已沉淀为决策节点 ${created.id}`
+                            : `Saved as decision ${created.id}`,
                           "success"
                         );
                       }
@@ -337,6 +366,28 @@ export function AgentRunTab() {
             className="w-full resize-none border-none bg-transparent text-xs leading-relaxed text-ink-primary placeholder:text-ink-faint focus:outline-none"
           />
 
+          {/* Optional non-binding Skill Playbook strip */}
+          {skills.length > 0 && (
+            <div className="mt-1 flex items-center gap-1.5 border-t border-border-subtle pt-1.5">
+              <BookMarked size={11} className="shrink-0 text-ink-muted" aria-hidden="true" />
+              <select
+                aria-label="Optional Skill Playbook"
+                value={selectedSkillId}
+                onChange={(e) => setSelectedSkillId(e.target.value)}
+                className="h-5 min-w-0 flex-1 truncate border-none bg-transparent text-[11px] text-ink-secondary focus:outline-none cursor-pointer"
+              >
+                <option value="">
+                  {locale === "zh" ? "Skill 模板：默认自由模式（不限制）" : "Skill: Freeform (default)"}
+                </option>
+                {skills.map((s) => (
+                  <option key={s.id} value={s.id} title={s.description}>
+                    {s.source === "workspace" ? `[工作区] ${s.name}` : s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-border-subtle pt-1.5">
             <div className="flex min-w-0 flex-1 items-center gap-1.5">
               {discoveredToolModels.length > 0 ? (
@@ -344,7 +395,7 @@ export function AgentRunTab() {
                   aria-label="Model"
                   value={selectedModel}
                   onChange={(e) => setSelectedModel(e.target.value)}
-                  className="h-6 max-w-[150px] truncate rounded-sm border border-border-subtle bg-surface px-1.5 text-[11px] text-ink-secondary cursor-pointer"
+                  className="h-6 max-w-[140px] truncate rounded-sm border border-border-subtle bg-surface px-1.5 text-[11px] text-ink-secondary cursor-pointer"
                 >
                   {discoveredToolModels.slice(0, 25).map((m) => (
                     <option key={m.id} value={m.id}>
@@ -358,7 +409,7 @@ export function AgentRunTab() {
                   value={selectedModel}
                   onChange={(e) => setSelectedModel(e.target.value)}
                   placeholder={t.customModelPlaceholder}
-                  className="h-6 max-w-[140px] rounded-sm border border-border-subtle bg-surface px-1.5 font-mono text-[11px] text-ink-secondary"
+                  className="h-6 max-w-[130px] rounded-sm border border-border-subtle bg-surface px-1.5 font-mono text-[11px] text-ink-secondary"
                 />
               )}
 
@@ -382,10 +433,6 @@ export function AgentRunTab() {
                   <option value="auto">{locale === "zh" ? "自动执行" : "Auto"}</option>
                 </select>
               </div>
-
-              <span className="mc-tabular shrink-0 font-mono text-[11px] text-ink-faint">
-                {compileBudget}t
-              </span>
             </div>
 
             <button

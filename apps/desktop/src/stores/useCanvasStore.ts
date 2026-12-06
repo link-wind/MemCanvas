@@ -1,13 +1,16 @@
 import { create } from "zustand";
 
 import type {
+  AttachmentModel,
   CanvasDetailResponse,
+  CanvasLintResponse,
   CapsuleContract,
   EdgeModel,
   EdgeRelation,
   ExpandResult,
   NodeKind,
   NodeModel,
+  NodeProgress,
   ServerEvent,
   TraceImpactResult,
 } from "../api/types";
@@ -65,11 +68,13 @@ interface CanvasState {
   highlightedNodeIds: Set<string>;
   expandedResult: ExpandResult | null;
   impactResult: TraceImpactResult | null;
+  lintResult: CanvasLintResponse | null;
   linkSourceNodeId: string | null;
   lastEventSeq: number;
 
   selectCanvas: (canvasId: string | null) => Promise<void>;
   refreshActiveCanvas: () => Promise<void>;
+  refreshLint: () => Promise<void>;
   setSelectedNodeId: (nodeId: string | null) => void;
   setHighlightedNodeIds: (ids: Set<string>) => void;
   clearExpandedResult: () => void;
@@ -83,7 +88,14 @@ interface CanvasState {
     title: string;
     content: string;
     source_ref?: string | null;
+    progress?: NodeProgress | null;
+    attachments?: AttachmentModel[];
   }) => Promise<NodeModel | null>;
+  attachNodeArtifact: (
+    nodeId: string,
+    attachment: Omit<AttachmentModel, "id"> & { id?: string }
+  ) => Promise<AttachmentModel | null>;
+  detachNodeArtifact: (nodeId: string, attachmentId: string) => Promise<boolean>;
   linkEdge: (payload: {
     srcNodeId: string;
     dstNodeId: string;
@@ -110,6 +122,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   highlightedNodeIds: new Set(),
   expandedResult: null,
   impactResult: null,
+  lintResult: null,
   linkSourceNodeId: null,
   lastEventSeq: 0,
 
@@ -123,6 +136,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
         highlightedNodeIds: new Set(),
         expandedResult: null,
         impactResult: null,
+        lintResult: null,
         linkSourceNodeId: null,
       });
       return;
@@ -136,15 +150,17 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       highlightedNodeIds: new Set(),
       expandedResult: null,
       impactResult: null,
+      lintResult: null,
       linkSourceNodeId: null,
     });
     try {
-      const [det, events] = await Promise.all([
+      const [det, events, lint] = await Promise.all([
         client.getCanvasDetail(canvasId),
         client.listCanvasEvents(canvasId, 0).catch(() => []),
+        client.lintCanvas(canvasId).catch(() => null),
       ]);
       const maxSeq = events.reduce((acc, ev) => Math.max(acc, ev.seq ?? 0), get().lastEventSeq);
-      set({ detail: det, loadingCanvas: false, lastEventSeq: maxSeq });
+      set({ detail: det, lintResult: lint, loadingCanvas: false, lastEventSeq: maxSeq });
     } catch (err) {
       set({ loadingCanvas: false });
       pushToast(err instanceof Error ? err.message : String(err), "error");
@@ -155,8 +171,19 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     const { client } = useWorkspaceStore.getState();
     const canvasId = get().activeCanvasId;
     if (!client || !canvasId) return;
-    const det = await client.getCanvasDetail(canvasId);
-    set({ detail: det });
+    const [det, lint] = await Promise.all([
+      client.getCanvasDetail(canvasId),
+      client.lintCanvas(canvasId).catch(() => null),
+    ]);
+    set({ detail: det, lintResult: lint });
+  },
+
+  refreshLint: async () => {
+    const { client } = useWorkspaceStore.getState();
+    const canvasId = get().activeCanvasId;
+    if (!client || !canvasId) return;
+    const lint = await client.lintCanvas(canvasId).catch(() => null);
+    set({ lintResult: lint });
   },
 
   setSelectedNodeId: (selectedNodeId) => set({ selectedNodeId }),
@@ -191,10 +218,69 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
           selectedNodeId: res.node.id,
         };
       });
+      void get().refreshLint();
       return res.node;
     } catch (err) {
       pushToast(err instanceof Error ? err.message : String(err), "error");
       return null;
+    }
+  },
+
+  attachNodeArtifact: async (nodeId, attachment) => {
+    const { client, pushToast, refreshWorkspaceLists } = useWorkspaceStore.getState();
+    const detail = get().detail;
+    if (!client || !detail) return null;
+    try {
+      const res = await client.attachNodeArtifact(
+        detail.canvas.id,
+        nodeId,
+        detail.canvas.working_rev,
+        attachment
+      );
+      set((state) => {
+        if (!state.detail || state.detail.canvas.id !== detail.canvas.id) return state;
+        return {
+          detail: {
+            ...state.detail,
+            canvas: { ...state.detail.canvas, working_rev: res.working_rev },
+            nodes: state.detail.nodes.map((n) => (n.id === res.node.id ? res.node : n)),
+          },
+        };
+      });
+      void Promise.all([refreshWorkspaceLists(), get().refreshLint()]);
+      return res.attachment;
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), "error");
+      return null;
+    }
+  },
+
+  detachNodeArtifact: async (nodeId, attachmentId) => {
+    const { client, pushToast } = useWorkspaceStore.getState();
+    const detail = get().detail;
+    if (!client || !detail) return false;
+    try {
+      const res = await client.detachNodeArtifact(
+        detail.canvas.id,
+        nodeId,
+        attachmentId,
+        detail.canvas.working_rev
+      );
+      set((state) => {
+        if (!state.detail || state.detail.canvas.id !== detail.canvas.id) return state;
+        return {
+          detail: {
+            ...state.detail,
+            canvas: { ...state.detail.canvas, working_rev: res.working_rev },
+            nodes: state.detail.nodes.map((n) => (n.id === res.node.id ? res.node : n)),
+          },
+        };
+      });
+      void get().refreshLint();
+      return true;
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), "error");
+      return false;
     }
   },
 

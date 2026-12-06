@@ -50,9 +50,9 @@ export function TopBar() {
     openWorkspaceModal();
   };
 
-  const handleSeedDemo = async () => {
+  const handleSeedDemo = async (template: "media_app" | "scientific" = "media_app") => {
     try {
-      const defaultId = await seedDemo();
+      const defaultId = await seedDemo(template);
       if (defaultId) {
         await selectCanvas(defaultId);
       }
@@ -130,7 +130,7 @@ export function TopBar() {
           </kbd>
         </Button>
 
-        <Button variant="ghost" size="sm" onClick={() => void handleSeedDemo()}>
+        <Button variant="ghost" size="sm" onClick={() => void handleSeedDemo("media_app")}>
           <Sparkles size={14} aria-hidden="true" />
           <span className="hidden md:inline">{t.loadDemo}</span>
         </Button>

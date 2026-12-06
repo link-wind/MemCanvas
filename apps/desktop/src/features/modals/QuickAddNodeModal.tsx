@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import type { NodeKind } from "../../api/types";
+import type { NodeKind, NodeProgress } from "../../api/types";
 import { Button, Dialog, Input, Select, Textarea } from "../../components/ui";
 import { TRANSLATIONS } from "../../i18n/translations";
 import { useCanvasStore } from "../../stores/useCanvasStore";
@@ -16,7 +16,8 @@ export function QuickAddNodeModal() {
   const upsertNode = useCanvasStore((s) => s.upsertNode);
 
   const t = TRANSLATIONS[locale];
-  const [kind, setKind] = useState<NodeKind>("evidence");
+  const [kind, setKind] = useState<NodeKind>("module");
+  const [progress, setProgress] = useState<NodeProgress>("planned");
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
   const [sourceRef, setSourceRef] = useState("");
@@ -27,6 +28,7 @@ export function QuickAddNodeModal() {
     setSubmitting(true);
     const created = await upsertNode({
       kind,
+      progress,
       title: title.trim(),
       content: content.trim(),
       source_ref: sourceRef.trim() || null,
@@ -64,20 +66,41 @@ export function QuickAddNodeModal() {
       }
     >
       <div className="space-y-3 p-5">
-        <div className="space-y-1.5">
-          <label htmlFor="quick-node-kind" className="block text-xs font-medium text-ink-primary">
-            Kind
-          </label>
-          <Select
-            id="quick-node-kind"
-            value={kind}
-            onChange={(e) => setKind(e.target.value as NodeKind)}
-          >
-            <option value="evidence">{t.nodeKinds.evidence}</option>
-            <option value="claim">{t.nodeKinds.claim}</option>
-            <option value="decision">{t.nodeKinds.decision}</option>
-            <option value="question">{t.nodeKinds.question}</option>
-          </Select>
+        <div className="grid grid-cols-2 gap-2.5">
+          <div className="space-y-1.5">
+            <label htmlFor="quick-node-kind" className="block text-xs font-medium text-ink-primary">
+              {locale === "zh" ? "节点角色" : "Role"}
+            </label>
+            <Select
+              id="quick-node-kind"
+              value={kind}
+              onChange={(e) => setKind(e.target.value as NodeKind)}
+            >
+              <option value="module">{t.nodeKinds.module}</option>
+              <option value="artifact">{t.nodeKinds.artifact}</option>
+              <option value="reference">{t.nodeKinds.reference}</option>
+              <option value="decision">{t.nodeKinds.decision}</option>
+              <option value="evidence">{t.nodeKinds.evidence}</option>
+            </Select>
+          </div>
+          <div className="space-y-1.5">
+            <label
+              htmlFor="quick-node-progress"
+              className="block text-xs font-medium text-ink-primary"
+            >
+              {locale === "zh" ? "构造进度" : "Progress"}
+            </label>
+            <Select
+              id="quick-node-progress"
+              value={progress}
+              onChange={(e) => setProgress(e.target.value as NodeProgress)}
+            >
+              <option value="planned">{t.nodeProgress.planned}</option>
+              <option value="building">{t.nodeProgress.building}</option>
+              <option value="verified">{t.nodeProgress.verified}</option>
+              <option value="blocked">{t.nodeProgress.blocked}</option>
+            </Select>
+          </div>
         </div>
 
         <div className="space-y-1.5">

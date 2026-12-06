@@ -14,26 +14,30 @@ interface EdgeRelationPopoverProps {
 }
 
 const RELATIONS: Array<{ rel: EdgeRelation; cls: string }> = [
-  { rel: "supports", cls: "bg-claim-bg text-claim-ink border-success-border hover:bg-[#d1fae5]" },
-  {
-    rel: "contradicts",
-    cls: "bg-danger-bg text-danger-ink border-danger-border hover:bg-[#fee2e2]",
-  },
-  {
-    rel: "qualifies",
-    cls: "bg-warning-bg text-warning-ink border-warning-border hover:bg-[#fef3c7]",
-  },
   {
     rel: "depends_on",
     cls: "bg-capsule-bg text-capsule-ink border-capsule-border hover:bg-[#e0e7ff]",
   },
   {
-    rel: "supersedes",
-    cls: "bg-question-bg text-question-ink border-warning-border hover:bg-[#fef3c7]",
+    rel: "implements",
+    cls: "bg-artifact-bg text-artifact-ink border-success-border hover:bg-[#d1fae5]",
   },
   {
-    rel: "cites",
-    cls: "bg-surface-muted text-ink-secondary border-border-default hover:bg-[#e5e7eb]",
+    rel: "references",
+    cls: "bg-reference-bg text-reference-ink border-border-default hover:bg-[#e2e8f0]",
+  },
+  { rel: "supports", cls: "bg-claim-bg text-claim-ink border-success-border hover:bg-[#d1fae5]" },
+  {
+    rel: "qualifies",
+    cls: "bg-warning-bg text-warning-ink border-warning-border hover:bg-[#fef3c7]",
+  },
+  {
+    rel: "contradicts",
+    cls: "bg-danger-bg text-danger-ink border-danger-border hover:bg-[#fee2e2]",
+  },
+  {
+    rel: "supersedes",
+    cls: "bg-question-bg text-question-ink border-warning-border hover:bg-[#fef3c7]",
   },
 ];
 

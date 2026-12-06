@@ -1,11 +1,88 @@
-export type NodeKind = "evidence" | "claim" | "decision" | "question" | "capsule";
+export type NodeKind =
+  | "module"
+  | "artifact"
+  | "reference"
+  | "decision"
+  | "evidence"
+  | "capsule"
+  | "claim"
+  | "question";
+export type NodeProgress = "planned" | "building" | "verified" | "blocked" | "stale";
+export type AttachmentType = "image" | "html" | "code_ref" | "repo" | "url" | "doc";
 export type EdgeRelation =
-  | "supports"
-  | "contradicts"
-  | "qualifies"
   | "depends_on"
+  | "implements"
+  | "references"
+  | "supports"
+  | "qualifies"
+  | "contradicts"
   | "supersedes"
   | "cites";
+
+export interface AttachmentModel {
+  id: string;
+  type: AttachmentType;
+  title: string;
+  uri: string;
+  mime_type?: string | null;
+  line_start?: number | null;
+  line_end?: number | null;
+  sha256?: string | null;
+  excerpt?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface WorkspaceArtifactItem {
+  name: string;
+  uri: string;
+  type: AttachmentType;
+  mime_type: string;
+  size_bytes: number;
+  updated_at: string;
+  preview_url: string;
+}
+
+export interface CodePreviewResponse {
+  exists: boolean;
+  resolved_path: string;
+  line_start: number;
+  line_end: number;
+  total_lines: number;
+  truncated?: boolean;
+  content: string;
+  sha256: string | null;
+  drift_status: "ok" | "stale" | "missing" | "untracked";
+}
+
+export interface CanvasLintFinding {
+  code: string;
+  severity: "info" | "warning" | "error";
+  node_id: string | null;
+  attachment_id?: string;
+  uri?: string;
+  message: string;
+}
+
+export interface CanvasLintResponse {
+  canvas_id: string;
+  active_node_count: number;
+  active_edge_count: number;
+  risk_edge_count: number;
+  grounded_evidence_count: number;
+  stale_artifact_node_ids: string[];
+  finding_count: number;
+  findings: CanvasLintFinding[];
+  ready_to_pack: boolean;
+  node_ids: string[];
+}
+
+export interface SkillTemplateModel {
+  id: string;
+  name: string;
+  description: string;
+  prompt_guidance: string;
+  source: "builtin" | "workspace";
+}
 
 export interface WorkspaceInfo {
   workspace_dir: string;
@@ -33,6 +110,8 @@ export interface NodeModel {
   content: string;
   source_ref: string | null;
   status: "active" | "proposed" | "archived";
+  progress?: NodeProgress | null;
+  attachments?: AttachmentModel[];
   metadata: Record<string, unknown>;
 }
 

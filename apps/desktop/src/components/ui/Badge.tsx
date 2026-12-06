@@ -4,6 +4,9 @@ import { cn } from "./cn";
 
 export type BadgeTone =
   | "neutral"
+  | "module"
+  | "artifact"
+  | "reference"
   | "evidence"
   | "claim"
   | "decision"
@@ -20,6 +23,9 @@ export interface BadgeProps extends HTMLAttributes<HTMLSpanElement> {
 
 const TONE_CLASSES: Record<BadgeTone, string> = {
   neutral: "bg-surface-muted text-ink-secondary border-transparent",
+  module: "bg-module-bg text-module-ink border-transparent",
+  artifact: "bg-artifact-bg text-artifact-ink border-transparent",
+  reference: "bg-reference-bg text-reference-ink border-transparent",
   evidence: "bg-evidence-bg text-evidence-ink border-transparent",
   claim: "bg-claim-bg text-claim-ink border-transparent",
   decision: "bg-decision-bg text-decision-ink border-transparent",

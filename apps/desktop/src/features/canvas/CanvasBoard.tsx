@@ -66,6 +66,16 @@ const EDGE_STYLE_MAP: Record<
     labelInk: "#4338ca",
     labelBg: "#eef2ff",
   },
+  implements: {
+    stroke: "#10b981",
+    labelInk: "#047857",
+    labelBg: "#ecfdf5",
+  },
+  references: {
+    stroke: "#64748b",
+    labelInk: "#334155",
+    labelBg: "#f1f5f9",
+  },
   cites: {
     stroke: "#94a3b8",
     labelInk: "#4b5563",
@@ -77,10 +87,12 @@ const nodeTypes = { memNode: CanvasNodeCard };
 
 export function CanvasBoard() {
   const locale = useWorkspaceStore((s) => s.locale);
+  const client = useWorkspaceStore((s) => s.client);
   const pushToast = useWorkspaceStore((s) => s.pushToast);
   const setRightSidebarOpen = useWorkspaceStore((s) => s.setRightSidebarOpen);
 
   const detail = useCanvasStore((s) => s.detail);
+  const lintResult = useCanvasStore((s) => s.lintResult);
   const selectedNodeId = useCanvasStore((s) => s.selectedNodeId);
   const highlightedNodeIds = useCanvasStore((s) => s.highlightedNodeIds);
   const expandedResult = useCanvasStore((s) => s.expandedResult);
@@ -130,6 +142,7 @@ export function CanvasBoard() {
     const viewMap = new Map(detail.view_states.map((v) => [v.node_id, v]));
     const missingAny = detail.nodes.some((n) => !viewMap.has(n.id));
     const impactHits = new Set(impactResult?.affected_node_ids ?? []);
+    const staleSet = new Set(lintResult?.stale_artifact_node_ids ?? []);
 
     const buildNodes = async () => {
       let autoPos: Record<string, { x: number; y: number }> = {};
@@ -169,11 +182,18 @@ export function CanvasBoard() {
             capsule: capId ? detail.imported_capsules[capId] : undefined,
             highlighted: highlightedNodeIds.has(n.id),
             impactRole,
+            isStale: staleSet.has(n.id),
             isLinkSource: linkSourceNodeId === n.id,
             isLinkTarget: Boolean(linkSourceNodeId) && linkSourceNodeId !== n.id,
             locale,
+            resolveArtifactUrl: client ? (uri) => client.artifactRawUrl(uri) : undefined,
             onExpandCapsule: (cid) => void expandCapsule(cid),
             onOpenSourceRef: (ref) => void resolveSourceRef(ref),
+            onInspectNode: (nid) => {
+              setSelectedNodeId(nid);
+              setActiveTab("inspector");
+              setRightSidebarOpen(true);
+            },
           },
         };
       });
@@ -185,6 +205,8 @@ export function CanvasBoard() {
     };
   }, [
     detail,
+    lintResult,
+    client,
     locale,
     selectedNodeId,
     highlightedNodeIds,
@@ -192,6 +214,9 @@ export function CanvasBoard() {
     linkSourceNodeId,
     expandCapsule,
     resolveSourceRef,
+    setSelectedNodeId,
+    setActiveTab,
+    setRightSidebarOpen,
   ]);
 
   const flowEdges: Edge[] = useMemo(() => {
@@ -388,9 +413,23 @@ export function CanvasBoard() {
         )
       )}
 
-      {/* Compact Canvas Node/Edge Counter (Top-Right) */}
-      <div className="pointer-events-none absolute right-4 top-3.5 z-10 hidden md:block">
-        <div className="mc-tabular rounded-md border border-border-subtle bg-surface px-2.5 py-1 text-[11px] text-ink-muted shadow-xs">
+      {/* Compact Canvas Counter + Live Code Drift Alert (Top-Right) */}
+      <div className="absolute right-4 top-3.5 z-10 flex items-center gap-2">
+        {lintResult && lintResult.stale_artifact_node_ids.length > 0 && (
+          <button
+            type="button"
+            onClick={() => void runTraceImpact(lintResult.stale_artifact_node_ids[0])}
+            className="inline-flex items-center gap-1.5 rounded-md border border-danger-border bg-danger-bg px-2.5 py-1 text-[11px] font-semibold text-danger-ink shadow-xs transition-colors hover:border-danger-ink cursor-pointer"
+          >
+            <Zap size={12} aria-hidden="true" />
+            <span>
+              {locale === "zh"
+                ? `代码漂移 (${lintResult.stale_artifact_node_ids.length}) · 查波及`
+                : `Code drift (${lintResult.stale_artifact_node_ids.length}) · Trace`}
+            </span>
+          </button>
+        )}
+        <div className="pointer-events-none mc-tabular hidden rounded-md border border-border-subtle bg-surface px-2.5 py-1 text-[11px] text-ink-muted shadow-xs md:block">
           {detail.nodes.length} {locale === "zh" ? "节点" : "nodes"} · {detail.edges.length}{" "}
           {locale === "zh" ? "边" : "edges"}
         </div>
@@ -460,6 +499,9 @@ export function CanvasBoard() {
           nodeColor={(n) => {
             const k = (n.data as CanvasFlowNodeData)?.node?.kind;
             if (k === "capsule") return "#818cf8";
+            if (k === "module") return "#3b82f6";
+            if (k === "artifact") return "#10b981";
+            if (k === "reference") return "#64748b";
             if (k === "evidence") return "#38bdf8";
             if (k === "decision") return "#a78bfa";
             if (k === "question") return "#fbbf24";

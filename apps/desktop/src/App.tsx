@@ -49,7 +49,10 @@ export function App() {
 
       const canvases = useWorkspaceStore.getState().canvases;
       const defaultId =
-        canvases.find((c) => c.id === "comp_retrieval_proposal")?.id || canvases[0]?.id || null;
+        canvases.find((c) => c.id === "media_app_arch")?.id ||
+        canvases.find((c) => c.id === "comp_retrieval_proposal")?.id ||
+        canvases[0]?.id ||
+        null;
       if (defaultId) {
         await selectCanvas(defaultId);
       }
@@ -102,21 +105,37 @@ export function App() {
                   title="MemCanvas"
                   description={t.emptyStage}
                   action={
-                    <Button
-                      variant="primary"
-                      size="md"
-                      onClick={async () => {
-                        try {
-                          const defaultId = await seedDemo();
-                          if (defaultId) await selectCanvas(defaultId);
-                        } catch (err) {
-                          pushToast(err instanceof Error ? err.message : String(err), "error");
-                        }
-                      }}
-                    >
-                      <Sparkles size={14} aria-hidden="true" />
-                      {t.loadDemo}
-                    </Button>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <Button
+                        variant="primary"
+                        size="md"
+                        onClick={async () => {
+                          try {
+                            const defaultId = await seedDemo("media_app");
+                            if (defaultId) await selectCanvas(defaultId);
+                          } catch (err) {
+                            pushToast(err instanceof Error ? err.message : String(err), "error");
+                          }
+                        }}
+                      >
+                        <Sparkles size={14} aria-hidden="true" />
+                        {locale === "zh" ? "加载音视频 App 架构示例" : "Load Media App Demo"}
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="md"
+                        onClick={async () => {
+                          try {
+                            const defaultId = await seedDemo("scientific");
+                            if (defaultId) await selectCanvas(defaultId);
+                          } catch (err) {
+                            pushToast(err instanceof Error ? err.message : String(err), "error");
+                          }
+                        }}
+                      >
+                        {locale === "zh" ? "加载科研实验示例" : "Load Research Demo"}
+                      </Button>
+                    </div>
                   }
                 />
               </div>

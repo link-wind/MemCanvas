@@ -32,6 +32,7 @@ export function CommandPalette() {
   const runTraceImpact = useCanvasStore((s) => s.runTraceImpact);
 
   const setActiveTab = useInspectorStore((s) => s.setActiveTab);
+  const setCompilerLensOpen = useInspectorStore((s) => s.setCompilerLensOpen);
 
   const t = TRANSLATIONS[locale];
   const [query, setQuery] = useState("");
@@ -71,7 +72,17 @@ export function CommandPalette() {
         label: t.compilerLens,
         group: "Panel",
         run: () => {
-          setActiveTab("compiler");
+          setActiveTab("agent");
+          setCompilerLensOpen(true);
+          setRightSidebarOpen(true);
+        },
+      },
+      {
+        id: "act-tab-assets",
+        label: t.tabCorpus,
+        group: "Panel",
+        run: () => {
+          setActiveTab("assets");
           setRightSidebarOpen(true);
         },
       },
@@ -114,6 +125,7 @@ export function CommandPalette() {
     runTraceImpact,
     openCreateCanvasModal,
     setActiveTab,
+    setCompilerLensOpen,
     setRightSidebarOpen,
     selectCanvas,
     setSelectedNodeId,

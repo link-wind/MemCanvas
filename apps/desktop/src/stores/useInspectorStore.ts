@@ -12,7 +12,7 @@ import { TRANSLATIONS } from "../i18n/translations";
 import { useCanvasStore } from "./useCanvasStore";
 import { useWorkspaceStore } from "./useWorkspaceStore";
 
-export type InspectorTab = "inspector" | "compiler" | "corpus" | "agent";
+export type InspectorTab = "agent" | "inspector" | "assets";
 export type AgentPermissionMode = "read-only" | "ask" | "auto";
 
 const MUTATING_TOOLS = [
@@ -22,6 +22,7 @@ const MUTATING_TOOLS = [
   "link_nodes",
   "pack_canvas",
   "import_capsule",
+  "attach_artifact",
 ];
 
 interface LiveStep {
@@ -33,7 +34,8 @@ interface LiveStep {
 
 interface InspectorState {
   activeTab: InspectorTab;
-  // Compiler
+  // Compiler (nested inside Agent collapsible lens)
+  compilerLensOpen: boolean;
   compileQuery: string;
   compileBudget: number;
   compiling: boolean;
@@ -43,8 +45,9 @@ interface InspectorState {
   corpusQuery: string;
   corpusHits: CorpusSearchHit[];
   searchingCorpus: boolean;
-  // Agent streaming + HITL + persisted history
+  // Agent streaming + HITL + persisted history + optional Skill playbook
   selectedModel: string;
+  selectedSkillId: string;
   agentPrompt: string;
   agentRunning: boolean;
   activeRunId: string | null;
@@ -56,10 +59,12 @@ interface InspectorState {
   activeRunIndex: number;
 
   setActiveTab: (tab: InspectorTab) => void;
+  setCompilerLensOpen: (open: boolean) => void;
   setCompileQuery: (query: string) => void;
   setCompileBudget: (budget: number) => void;
   setCorpusQuery: (query: string) => void;
   setSelectedModel: (model: string) => void;
+  setSelectedSkillId: (skillId: string) => void;
   setAgentPrompt: (prompt: string) => void;
   setPermissionMode: (mode: AgentPermissionMode) => void;
   setActiveRunIndex: (index: number) => void;
@@ -69,6 +74,13 @@ interface InspectorState {
   resolveSourceRef: (sourceRef: string) => Promise<void>;
   searchCorpus: (query: string) => Promise<void>;
   uploadDocument: (file: File) => Promise<boolean>;
+  uploadWorkspaceArtifact: (file: File) => Promise<{
+    uri: string;
+    title: string;
+    type: "image" | "html" | "code_ref" | "repo" | "url" | "doc";
+    mime_type: string;
+    sha256: string;
+  } | null>;
   ingestArxiv: (arxivId: string) => Promise<boolean>;
   loadCanvasRuns: (canvasId: string) => Promise<void>;
   runAgent: () => Promise<void>;
@@ -78,9 +90,10 @@ interface InspectorState {
 }
 
 export const useInspectorStore = create<InspectorState>((set, get) => ({
-  activeTab: "inspector",
+  activeTab: "agent",
+  compilerLensOpen: false,
   compileQuery: TRANSLATIONS.zh.defaultQuery,
-  compileBudget: 450,
+  compileBudget: 650,
   compiling: false,
   compiled: null,
 
@@ -90,6 +103,7 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
   searchingCorpus: false,
 
   selectedModel: "",
+  selectedSkillId: "",
   agentPrompt: TRANSLATIONS.zh.defaultAgentPrompt,
   agentRunning: false,
   activeRunId: null,
@@ -102,7 +116,20 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
 
   setActiveTab: (activeTab) => {
     set({ activeTab });
-    if (activeTab !== "compiler") {
+    if (activeTab !== "agent" || !get().compilerLensOpen) {
+      useCanvasStore.getState().setHighlightedNodeIds(new Set());
+    } else {
+      const compiled = get().compiled;
+      if (compiled) {
+        const includedIds = new Set(compiled.included_refs.map((r) => r.split(":")[1]));
+        useCanvasStore.getState().setHighlightedNodeIds(includedIds);
+      }
+    }
+  },
+
+  setCompilerLensOpen: (compilerLensOpen) => {
+    set({ compilerLensOpen });
+    if (!compilerLensOpen) {
       useCanvasStore.getState().setHighlightedNodeIds(new Set());
     } else {
       const compiled = get().compiled;
@@ -117,6 +144,7 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
   setCompileBudget: (compileBudget) => set({ compileBudget }),
   setCorpusQuery: (corpusQuery) => set({ corpusQuery }),
   setSelectedModel: (selectedModel) => set({ selectedModel }),
+  setSelectedSkillId: (selectedSkillId) => set({ selectedSkillId }),
   setAgentPrompt: (agentPrompt) => set({ agentPrompt }),
   setPermissionMode: (permissionMode) => set({ permissionMode }),
   setActiveRunIndex: (activeRunIndex) => set({ activeRunIndex }),
@@ -147,7 +175,7 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
     if (!client) return;
     try {
       const resolved = await client.resolveSourceRef(sourceRef);
-      set({ resolvedSource: resolved, activeTab: "corpus" });
+      set({ resolvedSource: resolved, activeTab: "assets" });
       setRightSidebarOpen(true);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : String(err), "error");
@@ -178,6 +206,20 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
     } catch (err) {
       pushToast(err instanceof Error ? err.message : String(err), "error");
       return false;
+    }
+  },
+
+  uploadWorkspaceArtifact: async (file) => {
+    const { client, refreshWorkspaceLists, pushToast } = useWorkspaceStore.getState();
+    if (!client) return null;
+    try {
+      const res = await client.uploadArtifact(file);
+      await refreshWorkspaceLists();
+      pushToast(`${res.title}`, "success");
+      return res;
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), "error");
+      return null;
     }
   },
 
@@ -256,6 +298,7 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
           model,
           working_budget: get().compileBudget,
           permission_mode: get().permissionMode,
+          skill_id: get().selectedSkillId || null,
         },
         (ev) => {
           if (ev.event_type === "run.started") {

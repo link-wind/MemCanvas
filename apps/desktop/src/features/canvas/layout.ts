@@ -44,11 +44,15 @@ export async function computeAutoLayout(
       "elk.spacing.nodeNode": "64",
       "elk.layered.spacing.nodeNodeBetweenLayers": "88",
     },
-    children: nodes.map((n) => ({
-      id: n.id,
-      width: n.kind === "capsule" ? 310 : 270,
-      height: n.kind === "capsule" ? 170 : 128,
-    })),
+    children: nodes.map((n) => {
+      const hasImage = Boolean(n.attachments?.some((a) => a.type === "image"));
+      const hasOtherAtt = Boolean(n.attachments && n.attachments.length > 0);
+      return {
+        id: n.id,
+        width: n.kind === "capsule" || hasImage ? 310 : 276,
+        height: hasImage ? 340 : n.kind === "capsule" ? 184 : hasOtherAtt ? 176 : 136,
+      };
+    }),
     edges: elkEdges,
   };
 

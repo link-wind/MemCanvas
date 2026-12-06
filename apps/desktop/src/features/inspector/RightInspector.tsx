@@ -1,10 +1,9 @@
+import { cn } from "../../components/ui";
 import { TRANSLATIONS } from "../../i18n/translations";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import { type InspectorTab, useInspectorStore } from "../../stores/useInspectorStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
-import { cn } from "../../components/ui";
 import { AgentRunTab } from "./AgentRunTab";
-import { CompilerLensTab } from "./CompilerLensTab";
 import { CorpusProvenanceTab } from "./CorpusProvenanceTab";
 import { NodeInspectorTab } from "./NodeInspectorTab";
 
@@ -22,20 +21,19 @@ export function RightInspector() {
   if (!rightSidebarOpen || !detail) return null;
 
   const tabs: Array<{ id: InspectorTab; label: string; dot?: boolean }> = [
-    { id: "inspector", label: t.tabInspector },
-    { id: "compiler", label: t.tabCompiler },
-    { id: "corpus", label: t.tabCorpus },
     { id: "agent", label: t.tabAgent, dot: agentRunning },
+    { id: "inspector", label: t.tabInspector },
+    { id: "assets", label: t.tabCorpus },
   ];
 
   return (
     <aside
       aria-label={t.tabInspector}
-      className="flex w-[360px] shrink-0 flex-col border-l border-border-subtle bg-surface"
+      className="flex w-[372px] shrink-0 flex-col border-l border-border-subtle bg-surface"
     >
-      {/* Clean minimalist underline tab bar */}
+      {/* Streamlined 3-tab underline bar */}
       <div className="flex h-10 shrink-0 items-center justify-between border-b border-border-subtle px-4">
-        <div role="tablist" aria-label="Inspector sections" className="flex h-full items-center gap-4">
+        <div role="tablist" aria-label="Inspector sections" className="flex h-full items-center gap-5">
           {tabs.map((tab) => {
             const isActive = activeTab === tab.id;
             return (
@@ -65,7 +63,7 @@ export function RightInspector() {
         </div>
 
         {selectedNodeId && (
-          <span className="max-w-[96px] truncate font-mono text-[11px] text-ink-faint">
+          <span className="max-w-[100px] truncate font-mono text-[11px] text-ink-faint">
             {selectedNodeId}
           </span>
         )}
@@ -73,10 +71,9 @@ export function RightInspector() {
 
       {/* Tab Content */}
       <div className="flex min-h-0 flex-1 flex-col">
-        {activeTab === "inspector" && <NodeInspectorTab />}
-        {activeTab === "compiler" && <CompilerLensTab />}
-        {activeTab === "corpus" && <CorpusProvenanceTab />}
         {activeTab === "agent" && <AgentRunTab />}
+        {activeTab === "inspector" && <NodeInspectorTab />}
+        {activeTab === "assets" && <CorpusProvenanceTab />}
       </div>
     </aside>
   );

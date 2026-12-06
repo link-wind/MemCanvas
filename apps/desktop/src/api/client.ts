@@ -2,10 +2,13 @@ import type { ServerConnection } from "../platform/bridge";
 import type {
   AgentRunResult,
   AgentStreamEvent,
+  AttachmentModel,
   CanvasDetailResponse,
+  CanvasLintResponse,
   CanvasModel,
   CapsuleContract,
   CapsuleModel,
+  CodePreviewResponse,
   CompiledContext,
   CorpusSearchHit,
   DiscoveredModel,
@@ -15,10 +18,13 @@ import type {
   ExpandResult,
   NodeKind,
   NodeModel,
+  NodeProgress,
   PersistedAgentRun,
   ResolvedSourceRef,
   ServerEvent,
+  SkillTemplateModel,
   TraceImpactResult,
+  WorkspaceArtifactItem,
   WorkspaceInfo,
 } from "./types";
 
@@ -67,8 +73,87 @@ export class MemCanvasApiClient {
     });
   }
 
-  seedDemo(): Promise<{ status: string; default_canvas_id: string }> {
-    return this.request("/api/demo/seed", { method: "POST" });
+  artifactRawUrl(uri: string): string {
+    const cleaned = uri.replace(/^artifacts\//, "");
+    const q = this.conn.token ? `?token=${encodeURIComponent(this.conn.token)}` : "";
+    return `${this.conn.baseUrl}/api/artifacts/raw/${encodeURI(cleaned)}${q}`;
+  }
+
+  seedDemo(template: "scientific" | "media_app" = "media_app"): Promise<{ status: string; default_canvas_id: string }> {
+    return this.request(`/api/demo/seed?template=${encodeURIComponent(template)}`, {
+      method: "POST",
+    });
+  }
+
+  listSkills(): Promise<SkillTemplateModel[]> {
+    return this.request("/api/skills");
+  }
+
+  listArtifacts(): Promise<WorkspaceArtifactItem[]> {
+    return this.request("/api/artifacts");
+  }
+
+  async uploadArtifact(file: File): Promise<
+    WorkspaceArtifactItem & { title: string; sha256: string }
+  > {
+    const form = new FormData();
+    form.append("file", file);
+    const headers: Record<string, string> = {};
+    if (this.conn.token) {
+      headers.Authorization = `Bearer ${this.conn.token}`;
+    }
+    const res = await fetch(`${this.conn.baseUrl}/api/artifacts/upload`, {
+      method: "POST",
+      headers,
+      body: form,
+    });
+    if (!res.ok) {
+      throw new Error(`Artifact upload failed (HTTP ${res.status})`);
+    }
+    return (await res.json()) as WorkspaceArtifactItem & { title: string; sha256: string };
+  }
+
+  attachNodeArtifact(
+    canvasId: string,
+    nodeId: string,
+    expectedRev: number,
+    attachment: Omit<AttachmentModel, "id"> & { id?: string }
+  ): Promise<{ node: NodeModel; attachment: AttachmentModel; working_rev: number }> {
+    return this.request(
+      `/api/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/attachments`,
+      {
+        method: "POST",
+        body: JSON.stringify({ expected_rev: expectedRev, attachment }),
+      }
+    );
+  }
+
+  detachNodeArtifact(
+    canvasId: string,
+    nodeId: string,
+    attachmentId: string,
+    expectedRev: number
+  ): Promise<{ node: NodeModel; working_rev: number }> {
+    return this.request(
+      `/api/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/attachments/${encodeURIComponent(attachmentId)}?expected_rev=${encodeURIComponent(String(expectedRev))}`,
+      { method: "DELETE" }
+    );
+  }
+
+  previewCodeAttachment(payload: {
+    uri: string;
+    line_start?: number | null;
+    line_end?: number | null;
+    expected_sha256?: string | null;
+  }): Promise<CodePreviewResponse> {
+    return this.request("/api/attachments/code-preview", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  lintCanvas(canvasId: string): Promise<CanvasLintResponse> {
+    return this.request(`/api/canvases/${encodeURIComponent(canvasId)}/lint`);
   }
 
   listCanvases(): Promise<CanvasModel[]> {
@@ -103,6 +188,8 @@ export class MemCanvasApiClient {
       title: string;
       content: string;
       source_ref?: string | null;
+      progress?: NodeProgress | null;
+      attachments?: AttachmentModel[];
     }
   ): Promise<{ node: NodeModel; working_rev: number }> {
     return this.request(`/api/canvases/${encodeURIComponent(canvasId)}/nodes`, {
@@ -258,6 +345,7 @@ export class MemCanvasApiClient {
       max_steps?: number;
       permission_mode?: "read-only" | "ask" | "auto";
       require_approval_for?: string[];
+      skill_id?: string | null;
     },
     onEvent: (ev: AgentStreamEvent) => void,
     signal?: AbortSignal

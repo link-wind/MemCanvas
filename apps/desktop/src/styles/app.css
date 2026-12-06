@@ -25,6 +25,18 @@
   --color-accent-link-hover: #1d4ed8;
 
   /* Node Kind Semantics */
+  --color-module-bg: #eff6ff;
+  --color-module-ink: #1d4ed8;
+  --color-module-accent: #3b82f6;
+
+  --color-artifact-bg: #ecfdf5;
+  --color-artifact-ink: #047857;
+  --color-artifact-accent: #10b981;
+
+  --color-reference-bg: #f1f5f9;
+  --color-reference-ink: #334155;
+  --color-reference-accent: #64748b;
+
   --color-evidence-bg: #f0f9ff;
   --color-evidence-ink: #0369a1;
   --color-evidence-accent: #0ea5e9;
@@ -195,4 +207,19 @@ dialog.mc-dialog::backdrop {
 
 .mc-tabular {
   font-variant-numeric: tabular-nums;
+}
+
+/* Native <details> progressive disclosure (Modern Web Guidance) */
+details.mc-disclosure > summary {
+  list-style: none;
+  cursor: pointer;
+}
+details.mc-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+details.mc-disclosure > summary .mc-chevron {
+  transition: transform 160ms ease;
+}
+details.mc-disclosure[open] > summary .mc-chevron {
+  transform: rotate(90deg);
 }

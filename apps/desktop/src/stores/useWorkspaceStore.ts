@@ -6,8 +6,10 @@ import type {
   CapsuleModel,
   DiscoveredModel,
   DocumentModel,
+  SkillTemplateModel,
   ToastItem,
   ToastTone,
+  WorkspaceArtifactItem,
   WorkspaceInfo,
 } from "../api/types";
 import type { Locale } from "../i18n/translations";
@@ -22,6 +24,8 @@ interface WorkspaceState {
   canvases: CanvasModel[];
   capsules: CapsuleModel[];
   documents: DocumentModel[];
+  artifacts: WorkspaceArtifactItem[];
+  skills: SkillTemplateModel[];
   models: DiscoveredModel[];
   locale: Locale;
   leftSidebarOpen: boolean;
@@ -38,7 +42,7 @@ interface WorkspaceState {
   bootstrap: () => Promise<MemCanvasApiClient | null>;
   refreshWorkspaceLists: (apiOverride?: MemCanvasApiClient) => Promise<CanvasModel[]>;
   openWorkspaceDir: (dir: string) => Promise<CanvasModel[]>;
-  seedDemo: () => Promise<string | null>;
+  seedDemo: (template?: "scientific" | "media_app") => Promise<string | null>;
   createCanvas: (title: string, description?: string) => Promise<CanvasModel | null>;
 }
 
@@ -53,6 +57,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   canvases: [],
   capsules: [],
   documents: [],
+  artifacts: [],
+  skills: [],
   models: [],
   locale: "zh",
   leftSidebarOpen: true,
@@ -123,13 +129,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   refreshWorkspaceLists: async (apiOverride) => {
     const api = apiOverride || get().client;
     if (!api) return [];
-    const [workspace, canvases, capsules, documents] = await Promise.all([
+    const [workspace, canvases, capsules, documents, artifacts, skills] = await Promise.all([
       api.getWorkspace(),
       api.listCanvases(),
       api.listCapsules(),
       api.listDocuments(),
+      api.listArtifacts().catch(() => []),
+      api.listSkills().catch(() => []),
     ]);
-    set({ workspace, canvases, capsules, documents });
+    set({ workspace, canvases, capsules, documents, artifacts, skills });
     return canvases;
   },
 
@@ -140,10 +148,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     return get().refreshWorkspaceLists(api);
   },
 
-  seedDemo: async () => {
+  seedDemo: async (template = "media_app") => {
     const api = get().client;
     if (!api) return null;
-    const res = await api.seedDemo();
+    const res = await api.seedDemo(template);
     await get().refreshWorkspaceLists(api);
     return res.default_canvas_id;
   },
