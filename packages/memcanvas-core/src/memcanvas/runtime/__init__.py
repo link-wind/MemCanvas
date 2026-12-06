@@ -23,6 +23,7 @@ from memcanvas.runtime.llm import (
     ToolCall,
 )
 from memcanvas.runtime.protocol import MemoryBackend, TaskState, ToolResult, ToolSpec
+from memcanvas.runtime.skills import SkillTemplate, get_skill, list_skills
 from memcanvas.runtime.toolsets import (
     ComposableBackend,
     RegisteredTool,
@@ -52,6 +53,7 @@ __all__ = [
     "ProviderConfig",
     "ProviderGateway",
     "RegisteredTool",
+    "SkillTemplate",
     "StepTrace",
     "StreamChunk",
     "TaskState",
@@ -59,5 +61,7 @@ __all__ = [
     "ToolResult",
     "ToolSpec",
     "build_epistemic_canvas_tools",
+    "get_skill",
+    "list_skills",
     "run_epistemic_lint",
 ]

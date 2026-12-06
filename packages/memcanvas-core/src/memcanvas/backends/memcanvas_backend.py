@@ -91,11 +91,24 @@ class MemCanvasBackend:
                         "node_id": {"type": "string"},
                         "kind": {
                             "type": "string",
-                            "enum": ["evidence", "claim", "decision", "question"],
+                            "enum": [
+                                "module",
+                                "artifact",
+                                "reference",
+                                "decision",
+                                "evidence",
+                                "claim",
+                                "question",
+                            ],
                         },
                         "title": {"type": "string"},
                         "content": {"type": "string"},
                         "source_ref": {"type": "string"},
+                        "progress": {
+                            "type": "string",
+                            "enum": ["planned", "building", "verified", "blocked", "stale"],
+                        },
+                        "attachments": {"type": "array", "items": {"type": "object"}},
                         "nodes": {
                             "type": "array",
                             "items": {
@@ -104,11 +117,21 @@ class MemCanvasBackend:
                                     "node_id": {"type": "string"},
                                     "kind": {
                                         "type": "string",
-                                        "enum": ["evidence", "claim", "decision", "question"],
+                                        "enum": [
+                                            "module",
+                                            "artifact",
+                                            "reference",
+                                            "decision",
+                                            "evidence",
+                                            "claim",
+                                            "question",
+                                        ],
                                     },
                                     "title": {"type": "string"},
                                     "content": {"type": "string"},
                                     "source_ref": {"type": "string"},
+                                    "progress": {"type": "string"},
+                                    "attachments": {"type": "array", "items": {"type": "object"}},
                                 },
                                 "required": ["kind", "title"],
                             },
@@ -133,10 +156,12 @@ class MemCanvasBackend:
                         "relation": {
                             "type": "string",
                             "enum": [
-                                "supports",
-                                "contradicts",
-                                "qualifies",
                                 "depends_on",
+                                "implements",
+                                "references",
+                                "supports",
+                                "qualifies",
+                                "contradicts",
                                 "supersedes",
                                 "cites",
                             ],
@@ -274,6 +299,8 @@ class MemCanvasBackend:
                 title=args["title"],
                 content=args.get("content", ""),
                 source_ref=args.get("source_ref"),
+                progress=args.get("progress"),
+                attachments=args.get("attachments"),
             )
             return {"node_id": node.id, "revision": new_rev}
 

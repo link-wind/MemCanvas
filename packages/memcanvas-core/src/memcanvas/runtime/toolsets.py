@@ -6,13 +6,53 @@ import json
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal
 
 from memcanvas.domain.errors import MemCanvasError
-from memcanvas.domain.models import CompiledContext, NodeRef
+from memcanvas.domain.models import Attachment, CompiledContext, NodeRef
+from memcanvas.engine.artifacts import check_code_ref_drift, hydrate_code_ref_attachment
 from memcanvas.engine.composition import estimate_tokens
 from memcanvas.runtime.protocol import MemoryBackend, TaskState, ToolResult, ToolSpec
 from memcanvas.workspace import MemCanvasWorkspace
+
+_ALL_WRITABLE_NODE_KINDS = [
+    "module",
+    "artifact",
+    "reference",
+    "decision",
+    "evidence",
+    "claim",
+    "question",
+]
+_ALL_EDGE_RELATIONS = [
+    "depends_on",
+    "implements",
+    "references",
+    "supports",
+    "qualifies",
+    "contradicts",
+    "supersedes",
+    "cites",
+]
+_ATTACHMENT_ITEM_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "id": {"type": "string"},
+        "type": {
+            "type": "string",
+            "enum": ["image", "html", "code_ref", "repo", "url", "doc"],
+        },
+        "title": {"type": "string"},
+        "uri": {"type": "string"},
+        "mime_type": {"type": "string"},
+        "line_start": {"type": "integer"},
+        "line_end": {"type": "integer"},
+        "sha256": {"type": "string"},
+        "excerpt": {"type": "string"},
+    },
+    "required": ["type", "title", "uri"],
+}
 
 ToolCategory = Literal["memory", "epistemic", "acquisition"]
 ToolHandler = Callable[[str, dict[str, Any]], dict[str, Any]]
@@ -134,12 +174,21 @@ def _resolve_ref(
     return NodeRef(canvas_id=canvas_id, node_id=cleaned).to_uri()
 
 
+def _default_base_dir(workspace: MemCanvasWorkspace) -> Path | None:
+    db_path = getattr(workspace.store, "db_path", ":memory:")
+    if db_path and db_path != ":memory:":
+        return Path(db_path).resolve().parent
+    return None
+
+
 def run_epistemic_lint(
     workspace: MemCanvasWorkspace,
     actor_id: str,
     canvas_id: str,
+    *,
+    base_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Zero-LLM deterministic epistemic audit checking grounding, support, and caveat coverage."""
+    """Zero-LLM deterministic audit checking grounding, support, caveats, and code_ref drift."""
     nodes = [
         n
         for n in workspace.canvas.list_working_nodes(actor_id, canvas_id)
@@ -151,6 +200,7 @@ def run_epistemic_lint(
         if e.status == "active"
     ]
     nodes_by_id = {n.id: n for n in nodes}
+    resolved_base = base_dir if base_dir is not None else _default_base_dir(workspace)
 
     incoming_by_dst: dict[str, list[tuple[str, str]]] = {}
     outgoing_by_src: dict[str, list[tuple[str, str]]] = {}
@@ -163,24 +213,26 @@ def run_epistemic_lint(
         outgoing_by_src.setdefault(src.node_id, []).append((dst.node_id, e.relation))
 
     findings: list[dict[str, Any]] = []
+    stale_artifact_node_ids: list[str] = []
     for node in nodes:
-        if node.kind == "evidence" and not node.source_ref:
+        if node.kind == "evidence" and not node.source_ref and not node.attachments:
             findings.append(
                 {
                     "code": "UNGROUNDED_EVIDENCE",
                     "severity": "info",
                     "node_id": node.id,
                     "message": (
-                        f"Evidence '{node.id}' ({node.title}) has no source_ref provenance anchor."
+                        f"Evidence '{node.id}' ({node.title}) has no source_ref "
+                        "or attachment anchor."
                     ),
                 }
             )
         if node.kind in {"claim", "decision"}:
             inc = incoming_by_dst.get(node.id, [])
             out = outgoing_by_src.get(node.id, [])
-            has_support = any(rel in {"supports", "depends_on"} for _, rel in inc) or any(
-                rel == "depends_on" for _, rel in out
-            )
+            has_support = any(
+                rel in {"supports", "depends_on", "implements"} for _, rel in inc
+            ) or any(rel in {"depends_on", "references", "cites"} for _, rel in out)
             if not has_support:
                 findings.append(
                     {
@@ -189,7 +241,43 @@ def run_epistemic_lint(
                         "node_id": node.id,
                         "message": (
                             f"{node.kind.title()} '{node.id}' ({node.title}) has no linked "
-                            "supporting evidence or dependency edge."
+                            "supporting evidence, reference, or dependency edge."
+                        ),
+                    }
+                )
+        for att in node.attachments:
+            if att.type != "code_ref":
+                continue
+            drift = check_code_ref_drift(att, base_dir=resolved_base)
+            if drift["status"] == "stale":
+                if node.id not in stale_artifact_node_ids:
+                    stale_artifact_node_ids.append(node.id)
+                findings.append(
+                    {
+                        "code": "STALE_CODE_REF",
+                        "severity": "warning",
+                        "node_id": node.id,
+                        "attachment_id": att.id,
+                        "uri": att.uri,
+                        "message": (
+                            f"Mounted code_ref '{att.title}' ({att.uri}) on node '{node.id}' "
+                            "has drifted from its recorded SHA-256 fingerprint."
+                        ),
+                    }
+                )
+            elif drift["status"] == "missing":
+                if node.id not in stale_artifact_node_ids:
+                    stale_artifact_node_ids.append(node.id)
+                findings.append(
+                    {
+                        "code": "MISSING_CODE_REF",
+                        "severity": "warning",
+                        "node_id": node.id,
+                        "attachment_id": att.id,
+                        "uri": att.uri,
+                        "message": (
+                            f"Mounted code_ref '{att.title}' ({att.uri}) on node '{node.id}' "
+                            "could not be found on disk."
                         ),
                     }
                 )
@@ -214,8 +302,9 @@ def run_epistemic_lint(
         "active_edge_count": len(edges),
         "risk_edge_count": len(risk_edges),
         "grounded_evidence_count": sum(
-            1 for n in nodes if n.kind == "evidence" and bool(n.source_ref)
+            1 for n in nodes if n.kind == "evidence" and (bool(n.source_ref) or bool(n.attachments))
         ),
+        "stale_artifact_node_ids": stale_artifact_node_ids,
         "finding_count": len(findings),
         "findings": findings,
         "ready_to_pack": all(f["severity"] != "warning" for f in findings),
@@ -247,6 +336,19 @@ def build_epistemic_canvas_tools(workspace: MemCanvasWorkspace) -> list[Register
                     "title": n.title,
                     "source_ref": n.source_ref,
                     "status": n.status,
+                    "progress": n.progress,
+                    "attachments": [
+                        {
+                            "id": a.id,
+                            "type": a.type,
+                            "title": a.title,
+                            "uri": a.uri,
+                            "line_start": a.line_start,
+                            "line_end": a.line_end,
+                            "sha256": a.sha256,
+                        }
+                        for a in n.attachments
+                    ],
                 }
                 for n in nodes
                 if n.status != "archived"
@@ -327,6 +429,11 @@ def build_epistemic_canvas_tools(workspace: MemCanvasWorkspace) -> list[Register
         raw_edges = list(args.get("link_edges") or [])
         archive_ids = [str(x) for x in args.get("archive_node_ids") or []]
 
+        current_nodes = {
+            n.id: n for n in workspace.canvas.list_working_nodes(agent_id, canvas_id)
+        }
+        base_dir = _default_base_dir(workspace)
+
         temp_id_map: dict[str, str] = {}
         batch_nodes: list[dict[str, Any]] = []
         for item in raw_nodes:
@@ -335,6 +442,24 @@ def build_epistemic_canvas_tools(workspace: MemCanvasWorkspace) -> list[Register
             node_id = str(explicit_id) if explicit_id else f"n_{uuid.uuid4().hex[:8]}"
             if isinstance(temp_id, str) and temp_id.strip():
                 temp_id_map[temp_id.strip()] = node_id
+            existing = current_nodes.get(node_id)
+            if "attachments" in item and item["attachments"] is not None:
+                hydrated_atts = [
+                    hydrate_code_ref_attachment(
+                        a if isinstance(a, Attachment) else Attachment.model_validate(a),
+                        base_dir=base_dir,
+                    )
+                    for a in item["attachments"]
+                ]
+            elif existing is not None:
+                hydrated_atts = existing.attachments
+            else:
+                hydrated_atts = []
+            progress = (
+                item["progress"]
+                if "progress" in item
+                else (existing.progress if existing is not None else None)
+            )
             batch_nodes.append(
                 {
                     "node_id": node_id,
@@ -343,12 +468,14 @@ def build_epistemic_canvas_tools(workspace: MemCanvasWorkspace) -> list[Register
                     "content": str(item.get("content", "")),
                     "source_ref": item.get("source_ref"),
                     "status": item.get("status", "active"),
+                    "progress": progress,
+                    "attachments": hydrated_atts,
+                    "metadata": item.get("metadata")
+                    if "metadata" in item
+                    else (existing.metadata if existing is not None else {}),
                 }
             )
 
-        current_nodes = {
-            n.id: n for n in workspace.canvas.list_working_nodes(agent_id, canvas_id)
-        }
         archived_ids_done: list[str] = []
         for aid in archive_ids:
             if aid in current_nodes:
@@ -361,6 +488,9 @@ def build_epistemic_canvas_tools(workspace: MemCanvasWorkspace) -> list[Register
                         "content": existing.content,
                         "source_ref": existing.source_ref,
                         "status": "archived",
+                        "progress": existing.progress,
+                        "attachments": existing.attachments,
+                        "metadata": existing.metadata,
                     }
                 )
                 archived_ids_done.append(existing.id)
@@ -513,10 +643,13 @@ def build_epistemic_canvas_tools(workspace: MemCanvasWorkspace) -> list[Register
             spec=ToolSpec(
                 name="mutate_graph",
                 description=(
-                    "Atomically create/update nodes (evidence, claim, decision, question), "
-                    "link typed edges (supports, contradicts, qualifies, depends_on, supersedes, "
-                    "cites), and/or archive obsolete nodes in a single transaction. Use temp_id "
-                    "(e.g. '$ev1', '$cl1') inside upsert_nodes and reference them in link_edges."
+                    "Atomically create/update universal nodes (module, artifact, reference, "
+                    "decision, evidence; plus legacy claim/question) with optional progress and "
+                    "multimodal attachments (image, html, code_ref, repo, url, doc), link typed "
+                    "edges (depends_on, implements, references, supports, qualifies, contradicts, "
+                    "supersedes, cites), and/or archive obsolete nodes in one transaction. Use "
+                    "temp_id (e.g. '$mod1', '$art1') inside upsert_nodes and reference them in "
+                    "link_edges."
                 ),
                 parameters_schema={
                     "type": "object",
@@ -532,11 +665,25 @@ def build_epistemic_canvas_tools(workspace: MemCanvasWorkspace) -> list[Register
                                     "node_id": {"type": "string"},
                                     "kind": {
                                         "type": "string",
-                                        "enum": ["evidence", "claim", "decision", "question"],
+                                        "enum": _ALL_WRITABLE_NODE_KINDS,
                                     },
                                     "title": {"type": "string"},
                                     "content": {"type": "string"},
                                     "source_ref": {"type": "string"},
+                                    "progress": {
+                                        "type": "string",
+                                        "enum": [
+                                            "planned",
+                                            "building",
+                                            "verified",
+                                            "blocked",
+                                            "stale",
+                                        ],
+                                    },
+                                    "attachments": {
+                                        "type": "array",
+                                        "items": _ATTACHMENT_ITEM_SCHEMA,
+                                    },
                                 },
                                 "required": ["kind", "title"],
                             },
@@ -550,14 +697,7 @@ def build_epistemic_canvas_tools(workspace: MemCanvasWorkspace) -> list[Register
                                     "dst": {"type": "string"},
                                     "relation": {
                                         "type": "string",
-                                        "enum": [
-                                            "supports",
-                                            "contradicts",
-                                            "qualifies",
-                                            "depends_on",
-                                            "supersedes",
-                                            "cites",
-                                        ],
+                                        "enum": _ALL_EDGE_RELATIONS,
                                     },
                                     "rationale": {"type": "string"},
                                 },

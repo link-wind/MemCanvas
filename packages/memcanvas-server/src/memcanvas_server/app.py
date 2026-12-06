@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import mimetypes
+import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import (
     FastAPI,
@@ -33,15 +37,21 @@ from memcanvas.domain.errors import (
     RevisionConflictError,
     SnapshotInUseError,
 )
-from memcanvas.domain.models import NodeViewState, ScopeRole
-from memcanvas.runtime import AgentRuntime, TaskState
+from memcanvas.domain.models import AttachmentType, NodeViewState, ScopeRole
+from memcanvas.engine.artifacts import (
+    hydrate_code_ref_attachment,
+    read_code_ref_preview,
+)
+from memcanvas.runtime import AgentRuntime, TaskState, list_skills, run_epistemic_lint
 from memcanvas.workspace import MemCanvasWorkspace
 
-from memcanvas_server.demo import seed_scientific_demo
+from memcanvas_server.demo import seed_media_app_demo, seed_scientific_demo
 from memcanvas_server.ingestion import ingest_arxiv, ingest_markdown_text, ingest_pdf_bytes
 from memcanvas_server.schemas import (
+    AddAttachmentRequest,
     AgentRunRequest,
     ApproveToolRequest,
+    CodePreviewRequest,
     CompileContextRequest,
     CreateCanvasRequest,
     ExpandCapsuleRequest,
@@ -56,6 +66,7 @@ from memcanvas_server.schemas import (
     UpsertNodeRequest,
 )
 from memcanvas_server.state import ServerState
+from memcanvas_server.toolsets import sanitize_artifact_filename
 
 _HYBRID_EMBEDDER: Any | None = None
 
@@ -139,7 +150,12 @@ def create_app(
         is_protected = request.url.path.startswith("/api/") and request.url.path != "/api/health"
         if state.auth_token and request.method != "OPTIONS" and is_protected:
             expected = f"Bearer {state.auth_token}"
-            if request.headers.get("Authorization") != expected:
+            header_ok = request.headers.get("Authorization") == expected
+            query_ok = (
+                request.url.path.startswith("/api/artifacts/raw/")
+                and request.query_params.get("token") == state.auth_token
+            )
+            if not header_ok and not query_ok:
                 return JSONResponse(
                     status_code=401,
                     content={"code": "UNAUTHORIZED", "message": "Invalid session bearer token"},
@@ -168,8 +184,15 @@ def create_app(
         return state.switch_workspace(req.workspace_dir)
 
     @app.post("/api/demo/seed")
-    def seed_demo() -> dict[str, str]:
+    def seed_demo(template: Literal["scientific", "media_app"] = "scientific") -> dict[str, str]:
+        if template == "media_app":
+            return seed_media_app_demo(state.workspace, state.workspace_dir)
         return seed_scientific_demo(state.workspace)
+
+    @app.get("/api/skills")
+    def get_skills() -> list[dict[str, Any]]:
+        """List optional composable Agent workflow playbooks (built-in + workspace skills/*.md)."""
+        return [s.model_dump(mode="json") for s in list_skills(state.workspace_dir)]
 
     # ------------------------------------------------------------------
     # Canvases, Nodes, Edges, Isolated UI View State
@@ -215,6 +238,26 @@ def create_app(
     def upsert_node(canvas_id: str, req: UpsertNodeRequest) -> dict[str, Any]:
         ws = state.workspace
         _ensure_canvas_role(ws, req.actor_id, canvas_id, "write")
+        existing = None
+        if req.node_id:
+            try:
+                existing = ws.store.get_working_node(canvas_id, req.node_id)
+            except NotFoundError:
+                existing = None
+        if req.attachments is not None:
+            hydrated_atts = [
+                hydrate_code_ref_attachment(a, base_dir=state.workspace_dir)
+                for a in req.attachments
+            ]
+        elif existing is not None:
+            hydrated_atts = existing.attachments
+        else:
+            hydrated_atts = []
+        progress = (
+            req.progress
+            if req.progress is not None
+            else (existing.progress if existing else None)
+        )
         node, new_rev = ws.canvas.upsert_node(
             req.actor_id,
             canvas_id,
@@ -225,9 +268,59 @@ def create_app(
             content=req.content,
             source_ref=req.source_ref,
             status=req.status,
+            progress=progress,
+            attachments=hydrated_atts,
             metadata=req.metadata,
         )
         return {"node": node.model_dump(mode="json"), "working_rev": new_rev}
+
+    @app.post("/api/canvases/{canvas_id}/nodes/{node_id}/attachments")
+    def attach_node_artifact(
+        canvas_id: str,
+        node_id: str,
+        req: AddAttachmentRequest,
+    ) -> dict[str, Any]:
+        ws = state.workspace
+        _ensure_canvas_role(ws, req.actor_id, canvas_id, "write")
+        hydrated = hydrate_code_ref_attachment(req.attachment, base_dir=state.workspace_dir)
+        node, new_rev = ws.canvas.add_node_attachment(
+            req.actor_id,
+            canvas_id,
+            node_id,
+            hydrated,
+            expected_rev=req.expected_rev,
+        )
+        return {
+            "node": node.model_dump(mode="json"),
+            "attachment": hydrated.model_dump(mode="json"),
+            "working_rev": new_rev,
+        }
+
+    @app.delete("/api/canvases/{canvas_id}/nodes/{node_id}/attachments/{attachment_id}")
+    def detach_node_artifact(
+        canvas_id: str,
+        node_id: str,
+        attachment_id: str,
+        expected_rev: int,
+        actor_id: str = "human",
+    ) -> dict[str, Any]:
+        ws = state.workspace
+        _ensure_canvas_role(ws, actor_id, canvas_id, "write")
+        node, new_rev = ws.canvas.remove_node_attachment(
+            actor_id,
+            canvas_id,
+            node_id,
+            attachment_id,
+            expected_rev=expected_rev,
+        )
+        return {"node": node.model_dump(mode="json"), "working_rev": new_rev}
+
+    @app.get("/api/canvases/{canvas_id}/lint")
+    def lint_canvas_live(canvas_id: str, actor_id: str = "human") -> dict[str, Any]:
+        """Run zero-LLM deterministic architecture/epistemic & code_ref drift diagnostics."""
+        ws = state.workspace
+        _ensure_canvas_role(ws, actor_id, canvas_id, "read")
+        return run_epistemic_lint(ws, actor_id, canvas_id, base_dir=state.workspace_dir)
 
     @app.post("/api/canvases/{canvas_id}/edges")
     def link_edges(canvas_id: str, req: LinkEdgesRequest) -> dict[str, Any]:
@@ -412,6 +505,135 @@ def create_app(
             conflict_aware=req.conflict_aware,
         )
         return res.model_dump(mode="json")
+
+    # ------------------------------------------------------------------
+    # Hosted Workspace Artifacts & Local Code Reference Previews
+    # ------------------------------------------------------------------
+
+    @app.get("/api/artifacts")
+    def list_workspace_artifacts() -> list[dict[str, Any]]:
+        artifacts_dir = state.workspace_dir / "artifacts"
+        artifacts_dir.mkdir(parents=True, exist_ok=True)
+        items: list[dict[str, Any]] = []
+        for entry in sorted(artifacts_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+            if not entry.is_file() or entry.name.startswith("."):
+                continue
+            mime, _ = mimetypes.guess_type(entry.name)
+            stat = entry.stat()
+            suffix = entry.suffix.lower()
+            code_exts = {
+                ".py",
+                ".ts",
+                ".tsx",
+                ".js",
+                ".jsx",
+                ".go",
+                ".rs",
+                ".java",
+                ".swift",
+                ".dart",
+                ".css",
+            }
+            att_type: AttachmentType = (
+                "image"
+                if suffix in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}
+                else "html"
+                if suffix in {".html", ".htm"}
+                else "code_ref"
+                if suffix in code_exts
+                else "doc"
+            )
+            items.append(
+                {
+                    "name": entry.name,
+                    "uri": f"artifacts/{entry.name}",
+                    "type": att_type,
+                    "mime_type": mime or "application/octet-stream",
+                    "size_bytes": stat.st_size,
+                    "updated_at": datetime.fromtimestamp(stat.st_mtime, tz=UTC).isoformat(),
+                    "preview_url": f"/api/artifacts/raw/{entry.name}",
+                }
+            )
+        return items
+
+    @app.post("/api/artifacts/upload")
+    async def upload_workspace_artifact(file: Annotated[UploadFile, File()]) -> dict[str, Any]:
+        raw = await file.read()
+        if len(raw) > 25 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Artifact exceeds 25MB limit")
+        artifacts_dir = state.workspace_dir / "artifacts"
+        artifacts_dir.mkdir(parents=True, exist_ok=True)
+        filename = sanitize_artifact_filename(file.filename or "artifact.bin", default_ext="")
+        target = artifacts_dir / filename
+        if target.exists():
+            filename = f"{target.stem}_{uuid.uuid4().hex[:6]}{target.suffix}"
+            target = artifacts_dir / filename
+        target.write_bytes(raw)
+        sha256 = hashlib.sha256(raw).hexdigest()
+        mime, _ = mimetypes.guess_type(filename)
+        mime_type = file.content_type or mime or "application/octet-stream"
+        suffix = target.suffix.lower()
+        img_exts = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}
+        code_exts = {
+            ".py",
+            ".ts",
+            ".tsx",
+            ".js",
+            ".jsx",
+            ".go",
+            ".rs",
+            ".java",
+            ".swift",
+            ".dart",
+            ".css",
+        }
+        att_type: AttachmentType = (
+            "image"
+            if (mime_type.startswith("image/") or suffix in img_exts)
+            else "html"
+            if suffix in {".html", ".htm"}
+            else "code_ref"
+            if suffix in code_exts
+            else "doc"
+        )
+        return {
+            "name": filename,
+            "title": Path(file.filename or filename).name,
+            "uri": f"artifacts/{filename}",
+            "type": att_type,
+            "mime_type": mime_type,
+            "sha256": sha256,
+            "size_bytes": len(raw),
+            "preview_url": f"/api/artifacts/raw/{filename}",
+        }
+
+    @app.get("/api/artifacts/raw/{filename:path}")
+    def serve_workspace_artifact(filename: str) -> FileResponse:
+        artifacts_root = (state.workspace_dir / "artifacts").resolve()
+        candidate = (artifacts_root / filename).resolve()
+        if not candidate.is_relative_to(artifacts_root) or not candidate.is_file():
+            raise HTTPException(status_code=404, detail=f"Artifact '{filename}' not found")
+        mime, _ = mimetypes.guess_type(candidate.name)
+        headers = {"X-Content-Type-Options": "nosniff"}
+        if candidate.suffix.lower() in {".html", ".htm"}:
+            headers["Content-Security-Policy"] = "sandbox allow-scripts"
+        return FileResponse(candidate, media_type=mime, headers=headers)
+
+    @app.post("/api/attachments/code-preview")
+    def preview_code_attachment(req: CodePreviewRequest) -> dict[str, Any]:
+        preview = read_code_ref_preview(
+            req.uri,
+            line_start=req.line_start,
+            line_end=req.line_end,
+            base_dir=state.workspace_dir,
+        )
+        if not preview["exists"]:
+            drift_status = "missing"
+        elif not req.expected_sha256:
+            drift_status = "untracked"
+        else:
+            drift_status = "ok" if preview["sha256"] == req.expected_sha256 else "stale"
+        return {**preview, "drift_status": drift_status}
 
     # ------------------------------------------------------------------
     # Local Literature Corpus (PDF / Markdown / arXiv Ingestion & Provenance)
@@ -604,6 +826,7 @@ def create_app(
             query=req.query,
             permission_mode=req.permission_mode,
             require_approval_for=req.require_approval_for,
+            skill_id=req.skill_id,
             json_mode=req.json_mode,
         )
         return {"run_id": run_id, "status": "running"}
@@ -623,6 +846,7 @@ def create_app(
             query=req.query,
             permission_mode=req.permission_mode,
             require_approval_for=req.require_approval_for,
+            skill_id=req.skill_id,
             json_mode=req.json_mode,
         )
 

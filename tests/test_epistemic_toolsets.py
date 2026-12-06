@@ -143,6 +143,8 @@ def test_webpage_html_extraction_ssrf_guard_and_corpus_tool(tmp_path: Path) -> N
         tools = {t.spec.name: t for t in build_desktop_acquisition_tools(state)}
         assert set(tools.keys()) == {
             "search_corpus",
+            "search_github",
+            "attach_artifact",
             "search_arxiv",
             "ingest_arxiv",
             "fetch_webpage",

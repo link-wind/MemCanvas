@@ -20,6 +20,7 @@ from memcanvas.runtime import (
     TaskState,
     ToolCall,
     build_epistemic_canvas_tools,
+    get_skill,
 )
 from memcanvas.storage.run_repo import AgentRunRecord, AgentSpanRecord
 
@@ -63,6 +64,7 @@ class RunManager:
         query: str | None = None,
         permission_mode: str = "auto",
         require_approval_for: list[str] | None = None,
+        skill_id: str | None = None,
         json_mode: bool = False,
         provider_override: LLMProvider | None = None,
     ) -> str:
@@ -89,6 +91,7 @@ class RunManager:
                     "max_steps": max_steps,
                     "permission_mode": permission_mode,
                     "require_approval_for": list(require_approval_for or []),
+                    "skill_id": skill_id,
                     "json_mode": json_mode,
                 },
                 created_at=created_at,
@@ -125,10 +128,17 @@ class RunManager:
                 effective_approval_tools: set[str] = set(require_approval_for or [])
                 if permission_mode == "ask":
                     effective_approval_tools |= set(backend.mutating_tool_names())
+                effective_system_prompt = INTERACTIVE_SYSTEM_PROMPT
+                if skill_id:
+                    skill = get_skill(skill_id, workspace_dir=self._state.workspace_dir)
+                    if skill is not None:
+                        effective_system_prompt = (
+                            f"{INTERACTIVE_SYSTEM_PROMPT}\n\n{skill.prompt_guidance}"
+                        )
                 runtime = AsyncAgentRuntime(
                     backend,
                     llm_client,
-                    system_prompt=INTERACTIVE_SYSTEM_PROMPT,
+                    system_prompt=effective_system_prompt,
                     input_cost_per_1m=input_cost,
                     output_cost_per_1m=output_cost,
                     cache_read_cost_per_1m=cache_cost,

@@ -7,6 +7,7 @@ from visual canvas layout (NodeViewState).
 from __future__ import annotations
 
 import re
+import uuid
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -14,13 +15,34 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from memcanvas.domain.errors import InvalidReferenceError
 
-NodeKind = Literal["evidence", "claim", "decision", "question", "capsule"]
+UNIVERSAL_NODE_KINDS: tuple[str, ...] = (
+    "module",
+    "artifact",
+    "reference",
+    "decision",
+    "evidence",
+    "capsule",
+)
+NodeKind = Literal[
+    "module",
+    "artifact",
+    "reference",
+    "decision",
+    "evidence",
+    "capsule",
+    "claim",
+    "question",
+]
+NodeProgress = Literal["planned", "building", "verified", "blocked", "stale"]
 NodeStatus = Literal["active", "proposed", "archived"]
+AttachmentType = Literal["image", "html", "code_ref", "repo", "url", "doc"]
 EdgeRelation = Literal[
     "supports",
     "contradicts",
     "qualifies",
     "depends_on",
+    "implements",
+    "references",
     "supersedes",
     "cites",
 ]
@@ -78,6 +100,21 @@ class NodeRef(BaseModel):
         return self.to_uri()
 
 
+class Attachment(BaseModel):
+    """Multimodal payload attached to any node (hosted artifacts, local code refs, repos, docs)."""
+
+    id: str = Field(default_factory=lambda: f"att_{uuid.uuid4().hex[:8]}")
+    type: AttachmentType
+    title: str = Field(min_length=1)
+    uri: str = Field(min_length=1)
+    mime_type: str | None = None
+    line_start: int | None = None
+    line_end: int | None = None
+    sha256: str | None = None
+    excerpt: str = ""
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
 class Node(BaseModel):
     id: str
     canvas_id: str
@@ -86,6 +123,8 @@ class Node(BaseModel):
     content: str = ""
     source_ref: str | None = None
     status: NodeStatus = "active"
+    progress: NodeProgress | None = None
+    attachments: list[Attachment] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)

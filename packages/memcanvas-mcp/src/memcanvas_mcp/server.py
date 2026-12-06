@@ -80,10 +80,14 @@ class MemCanvasMCPServer:
             {
                 "name": "memcanvas_mutate",
                 "description": (
-                    "Atomically create a new canvas (optional) and/or batch-upsert typed nodes "
-                    "(evidence, claim, decision, question), link semantic edges (supports, "
-                    "contradicts, qualifies, depends_on, supersedes, cites) using temp_id aliases "
-                    "like '$ev1', and archive obsolete nodes. Returns live epistemic lint hints."
+                    "Atomically create a new canvas (optional) and/or batch-upsert universal "
+                    "nodes (module, artifact, reference, decision, evidence; plus legacy claim/"
+                    "question) with optional progress ('planned'|'building'|'verified'|'blocked'|"
+                    "'stale') and multimodal attachments (image, html, code_ref with auto SHA-256 "
+                    "fingerprinting, repo, url, doc), link semantic edges (depends_on, implements, "
+                    "references, supports, qualifies, contradicts, supersedes, cites) using "
+                    "temp_id aliases like '$mod1', and archive obsolete nodes. Returns live lint "
+                    "and code drift diagnostics."
                 ),
                 "inputSchema": {
                     "type": "object",
@@ -101,11 +105,57 @@ class MemCanvasMCPServer:
                                     "node_id": {"type": "string"},
                                     "kind": {
                                         "type": "string",
-                                        "enum": ["evidence", "claim", "decision", "question"],
+                                        "enum": [
+                                            "module",
+                                            "artifact",
+                                            "reference",
+                                            "decision",
+                                            "evidence",
+                                            "claim",
+                                            "question",
+                                        ],
                                     },
                                     "title": {"type": "string"},
                                     "content": {"type": "string"},
                                     "source_ref": {"type": "string"},
+                                    "progress": {
+                                        "type": "string",
+                                        "enum": [
+                                            "planned",
+                                            "building",
+                                            "verified",
+                                            "blocked",
+                                            "stale",
+                                        ],
+                                    },
+                                    "attachments": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "object",
+                                            "properties": {
+                                                "id": {"type": "string"},
+                                                "type": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                        "image",
+                                                        "html",
+                                                        "code_ref",
+                                                        "repo",
+                                                        "url",
+                                                        "doc",
+                                                    ],
+                                                },
+                                                "title": {"type": "string"},
+                                                "uri": {"type": "string"},
+                                                "mime_type": {"type": "string"},
+                                                "line_start": {"type": "integer"},
+                                                "line_end": {"type": "integer"},
+                                                "sha256": {"type": "string"},
+                                                "excerpt": {"type": "string"},
+                                            },
+                                            "required": ["type", "title", "uri"],
+                                        },
+                                    },
                                 },
                                 "required": ["kind", "title"],
                             },
@@ -120,10 +170,12 @@ class MemCanvasMCPServer:
                                     "relation": {
                                         "type": "string",
                                         "enum": [
-                                            "supports",
-                                            "contradicts",
-                                            "qualifies",
                                             "depends_on",
+                                            "implements",
+                                            "references",
+                                            "supports",
+                                            "qualifies",
+                                            "contradicts",
                                             "supersedes",
                                             "cites",
                                         ],

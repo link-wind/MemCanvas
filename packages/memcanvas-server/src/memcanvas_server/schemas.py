@@ -5,9 +5,11 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from memcanvas.domain.models import (
+    Attachment,
     CapsuleContract,
     EdgeRelation,
     NodeKind,
+    NodeProgress,
     NodeStatus,
 )
 from pydantic import BaseModel, Field
@@ -32,8 +34,23 @@ class UpsertNodeRequest(BaseModel):
     content: str = ""
     source_ref: str | None = None
     status: NodeStatus = "active"
+    progress: NodeProgress | None = None
+    attachments: list[Attachment] | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
     actor_id: str = "human"
+
+
+class AddAttachmentRequest(BaseModel):
+    expected_rev: int
+    attachment: Attachment
+    actor_id: str = "human"
+
+
+class CodePreviewRequest(BaseModel):
+    uri: str = Field(min_length=1)
+    line_start: int | None = None
+    line_end: int | None = None
+    expected_sha256: str | None = None
 
 
 class EdgeItemRequest(BaseModel):
@@ -112,6 +129,7 @@ class AgentRunRequest(BaseModel):
     max_steps: int = 6
     permission_mode: Literal["read-only", "ask", "auto"] = "auto"
     require_approval_for: list[str] = Field(default_factory=list)
+    skill_id: str | None = None
     json_mode: bool = False
     actor_id: str = "human"
 

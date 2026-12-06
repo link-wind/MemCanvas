@@ -9,6 +9,7 @@ import networkx as nx
 
 from memcanvas.domain.errors import InvalidReferenceError
 from memcanvas.domain.models import (
+    Attachment,
     Canvas,
     CanvasSnapshot,
     Edge,
@@ -17,6 +18,7 @@ from memcanvas.domain.models import (
     EventRecord,
     Node,
     NodeKind,
+    NodeProgress,
     NodeRef,
     NodeStatus,
     NodeViewState,
@@ -90,11 +92,17 @@ class CanvasEngine:
         node_id: str | None = None,
         source_ref: str | None = None,
         status: NodeStatus = "active",
+        progress: NodeProgress | None = None,
+        attachments: list[Attachment] | list[dict[str, Any]] | None = None,
         metadata: dict[str, Any] | None = None,
         run_id: str | None = None,
     ) -> tuple[Node, int]:
         self._scope.require(actor_id, canvas_id, "write")
         nid = node_id or _new_id("n")
+        parsed_attachments = [
+            a if isinstance(a, Attachment) else Attachment.model_validate(a)
+            for a in (attachments or [])
+        ]
         node = Node(
             id=nid,
             canvas_id=canvas_id,
@@ -103,6 +111,8 @@ class CanvasEngine:
             content=content,
             source_ref=source_ref,
             status=status,
+            progress=progress,
+            attachments=parsed_attachments,
             metadata=metadata or {},
         )
         saved, new_rev = self._store.upsert_working_node(node, expected_rev)
@@ -117,6 +127,72 @@ class CanvasEngine:
         )
         return saved, new_rev
 
+    def add_node_attachment(
+        self,
+        actor_id: str,
+        canvas_id: str,
+        node_id: str,
+        attachment: Attachment | dict[str, Any],
+        *,
+        expected_rev: int,
+        run_id: str | None = None,
+    ) -> tuple[Node, int]:
+        """Append or replace (by id) a multimodal attachment on an existing working node."""
+        self._scope.require(actor_id, canvas_id, "write")
+        existing = self._store.get_working_node(canvas_id, node_id)
+        parsed = (
+            attachment
+            if isinstance(attachment, Attachment)
+            else Attachment.model_validate(attachment)
+        )
+        next_attachments = [a for a in existing.attachments if a.id != parsed.id]
+        next_attachments.append(parsed)
+        return self.upsert_node(
+            actor_id,
+            canvas_id,
+            expected_rev=expected_rev,
+            node_id=existing.id,
+            kind=existing.kind,
+            title=existing.title,
+            content=existing.content,
+            source_ref=existing.source_ref,
+            status=existing.status,
+            progress=existing.progress,
+            attachments=next_attachments,
+            metadata=existing.metadata,
+            run_id=run_id,
+        )
+
+    def remove_node_attachment(
+        self,
+        actor_id: str,
+        canvas_id: str,
+        node_id: str,
+        attachment_id: str,
+        *,
+        expected_rev: int,
+        run_id: str | None = None,
+    ) -> tuple[Node, int]:
+        """Remove a multimodal attachment by id from an existing working node."""
+        self._scope.require(actor_id, canvas_id, "write")
+        existing = self._store.get_working_node(canvas_id, node_id)
+        next_attachments = [a for a in existing.attachments if a.id != attachment_id]
+        return self.upsert_node(
+            actor_id,
+            canvas_id,
+            expected_rev=expected_rev,
+            node_id=existing.id,
+            kind=existing.kind,
+            title=existing.title,
+            content=existing.content,
+            source_ref=existing.source_ref,
+            status=existing.status,
+            progress=existing.progress,
+            attachments=next_attachments,
+            metadata=existing.metadata,
+            run_id=run_id,
+        )
+
     def upsert_nodes_batch(
         self,
         actor_id: str,
@@ -130,6 +206,10 @@ class CanvasEngine:
         self._scope.require(actor_id, canvas_id, "write")
         to_save: list[Node] = []
         for item in nodes:
+            raw_atts = item.get("attachments") or []
+            parsed_atts = [
+                a if isinstance(a, Attachment) else Attachment.model_validate(a) for a in raw_atts
+            ]
             to_save.append(
                 Node(
                     id=item.get("node_id") or _new_id("n"),
@@ -139,6 +219,8 @@ class CanvasEngine:
                     content=item.get("content", ""),
                     source_ref=item.get("source_ref"),
                     status=item.get("status", "active"),
+                    progress=item.get("progress"),
+                    attachments=parsed_atts,
                     metadata=item.get("metadata") or {},
                 )
             )

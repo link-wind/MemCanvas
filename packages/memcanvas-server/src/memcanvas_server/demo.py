@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import hashlib
+from pathlib import Path
+
 from memcanvas.domain.models import (
+    Attachment,
     CapsuleContract,
+    ContractCaveat,
     ContractClaim,
     DocChunk,
     Document,
     NodeViewState,
 )
+from memcanvas.engine.artifacts import compute_code_ref_fingerprint
 from memcanvas.engine.composition import estimate_tokens
 from memcanvas.workspace import MemCanvasWorkspace
 
@@ -374,3 +380,449 @@ def seed_scientific_demo(ws: MemCanvasWorkspace, *, actor_id: str = "human") -> 
         )
 
     return {"status": "seeded", "default_canvas_id": "comp_retrieval_proposal"}
+
+
+_PLAYER_UI_SVG = """<svg xmlns="http://www.w3.org/2000/svg"
+  viewBox="0 0 640 400" width="640" height="400">
+  <rect width="640" height="400" rx="16" fill="#F8FAFC"/>
+  <rect x="24" y="20" width="592" height="248" rx="14" fill="#0F172A"/>
+  <circle cx="320" cy="134" r="32" fill="#FFFFFF" fill-opacity="0.16"/>
+  <polygon points="312,120 338,134 312,148" fill="#FFFFFF"/>
+  <rect x="44" y="232" width="552" height="6" rx="3" fill="#334155"/>
+  <rect x="44" y="232" width="248" height="6" rx="3" fill="#2563EB"/>
+  <circle cx="292" cy="235" r="7" fill="#FFFFFF"/>
+  <text x="44" y="54" fill="#E2E8F0" font-family="system-ui,sans-serif"
+    font-size="14" font-weight="600">Now Playing · 4K HDR Stream (HLS)</text>
+  <rect x="520" y="38" width="76" height="24" rx="12" fill="#1E293B"/>
+  <text x="536" y="54" fill="#93C5FD" font-family="system-ui,sans-serif"
+    font-size="11" font-weight="600">PiP / BG</text>
+  <rect x="24" y="286" width="592" height="90" rx="14" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <rect x="40" y="302" width="58" height="58" rx="10" fill="#EFF6FF" stroke="#BFDBFE"/>
+  <text x="58" y="337" fill="#2563EB" font-family="system-ui,sans-serif" font-size="22">♫</text>
+  <text x="114" y="324" fill="#0F172A" font-family="system-ui,sans-serif"
+    font-size="15" font-weight="600">Unified Mini-Player · Seamless Audio Handoff</text>
+  <text x="114" y="347" fill="#64748B" font-family="system-ui,sans-serif"
+    font-size="12">MediaSessionController · Queue 12 tracks · AudioFocus Active</text>
+  <rect x="514" y="314" width="84" height="34" rx="17" fill="#0F172A"/>
+  <text x="536" y="336" fill="#FFFFFF" font-family="system-ui,sans-serif"
+    font-size="12" font-weight="600">Pause</text>
+</svg>
+"""
+
+_MINI_PLAYER_HTML = """<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<style>
+  body {
+    margin: 0; font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+    background: #f8fafc; color: #0f172a; padding: 16px;
+  }
+  .card {
+    background: #fff; border: 1px solid #e2e8f0; border-radius: 14px;
+    padding: 14px; max-width: 420px; margin: 0 auto;
+  }
+  .badge {
+    display: inline-block; font-size: 11px; padding: 2px 8px;
+    border-radius: 999px; background: #eff6ff; color: #1d4ed8; font-weight: 600;
+  }
+  .title { font-size: 15px; font-weight: 600; margin: 8px 0 4px; }
+  .sub { font-size: 12px; color: #64748b; margin-bottom: 12px; }
+  .controls { display: flex; gap: 8px; align-items: center; }
+  button {
+    border: 1px solid #e2e8f0; background: #fff; border-radius: 8px;
+    padding: 6px 12px; font-size: 12px; cursor: pointer;
+  }
+  button.primary { background: #0f172a; color: #fff; border-color: #0f172a; }
+  .bar {
+    height: 6px; background: #e2e8f0; border-radius: 999px;
+    overflow: hidden; margin-top: 12px;
+  }
+  .fill { height: 100%; width: 42%; background: #2563eb; transition: width 0.25s; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <span class="badge" id="mode">VIDEO + AUDIO</span>
+    <div class="title">全局悬浮迷你播控栏（交互原型）</div>
+    <div class="sub" id="status">正在播放 · 支持切后台无缝转纯音频续播</div>
+    <div class="controls">
+      <button class="primary" id="toggle">暂停</button>
+      <button id="bg">模拟切后台音频</button>
+    </div>
+    <div class="bar"><div class="fill" id="fill"></div></div>
+  </div>
+  <script>
+    let playing = true, audioOnly = false;
+    const toggle = document.getElementById('toggle');
+    const bg = document.getElementById('bg');
+    const mode = document.getElementById('mode');
+    const status = document.getElementById('status');
+    const fill = document.getElementById('fill');
+    toggle.onclick = () => {
+      playing = !playing;
+      toggle.textContent = playing ? '暂停' : '继续播放';
+      status.textContent = playing ? '正在播放 · AudioFocus 已持有' : '已暂停 · 释放解码缓冲区';
+    };
+    bg.onclick = () => {
+      audioOnly = !audioOnly;
+      mode.textContent = audioOnly ? 'BACKGROUND AUDIO ONLY' : 'VIDEO + AUDIO';
+      fill.style.width = audioOnly ? '68%' : '42%';
+      status.textContent = audioOnly
+        ? '后台音频续播模式 · 视频 Surface 已卸载省电'
+        : '前台音视频同步播放';
+    };
+  </script>
+</body>
+</html>
+"""
+
+_PLAYBACK_CONTROLLER_TS = """export type MediaMode = "video" | "audio_only" | "pip";
+
+export interface PlaybackState {
+  trackId: string;
+  mode: MediaMode;
+  positionMs: number;
+  isPlaying: boolean;
+  audioFocusHeld: boolean;
+}
+
+export class UnifiedPlaybackController {
+  private state: PlaybackState;
+
+  constructor(trackId: string) {
+    this.state = {
+      trackId,
+      mode: "video",
+      positionMs: 0,
+      isPlaying: false,
+      audioFocusHeld: false,
+    };
+  }
+
+  /** Switch seamlessly from foreground video to background audio without dropping playback. */
+  enterBackgroundAudio(): PlaybackState {
+    this.state = {
+      ...this.state,
+      mode: "audio_only",
+      audioFocusHeld: true,
+    };
+    return this.state;
+  }
+
+  togglePlay(): PlaybackState {
+    this.state = {
+      ...this.state,
+      isPlaying: !this.state.isPlaying,
+      audioFocusHeld: !this.state.isPlaying,
+    };
+    return this.state;
+  }
+}
+"""
+
+
+def seed_media_app_demo(
+    ws: MemCanvasWorkspace,
+    workspace_dir: Path,
+    *,
+    actor_id: str = "human",
+) -> dict[str, str]:
+    """Populate a multimodal engineering demo (Video + Music App) with UI, HTML, code & repos."""
+    existing = {c.id for c in ws.store.list_canvases()}
+    if "media_app_arch" in existing:
+        return {"status": "already_seeded", "default_canvas_id": "media_app_arch"}
+
+    artifacts_dir = workspace_dir / "artifacts"
+    artifacts_dir.mkdir(parents=True, exist_ok=True)
+
+    svg_path = artifacts_dir / "player_ui_mockup.svg"
+    svg_bytes = _PLAYER_UI_SVG.encode("utf-8")
+    svg_path.write_bytes(svg_bytes)
+    svg_sha = hashlib.sha256(svg_bytes).hexdigest()
+
+    html_path = artifacts_dir / "mini_player_preview.html"
+    html_bytes = _MINI_PLAYER_HTML.encode("utf-8")
+    html_path.write_bytes(html_bytes)
+    html_sha = hashlib.sha256(html_bytes).hexdigest()
+
+    code_path = artifacts_dir / "playback_controller.ts"
+    code_path.write_text(_PLAYBACK_CONTROLLER_TS, encoding="utf-8")
+    code_sha, code_excerpt, _ = compute_code_ref_fingerprint(code_path, 1, 36)
+
+    # 1. Sub-canvas: Unified Playback Engine (with UI mockup, code_ref, open-source repo & caveat)
+    c_eng = ws.canvas.create_canvas(
+        actor_id,
+        "统一音视频播放内核",
+        canvas_id="media_playback_engine",
+        description="视频硬解 + 后台音乐无缝续播内核设计、参照开源库与核心源码映射。",
+    )
+    _, r = ws.canvas.upsert_node(
+        actor_id,
+        c_eng.id,
+        expected_rev=0,
+        node_id="n_ref_media3",
+        kind="reference",
+        title="开源参照：androidx/media3 (ExoPlayer)",
+        content="复用 Media3 的 MediaSession + HLS/DASH 自适应码率管线与锁屏媒体控键集成。",
+        progress="verified",
+        attachments=[
+            Attachment(
+                id="att_media3",
+                type="repo",
+                title="androidx/media3",
+                uri="https://github.com/androidx/media3",
+                excerpt=(
+                    "Android official media playback engine supporting ExoPlayer & MediaSession."
+                ),
+            )
+        ],
+    )
+    _, r = ws.canvas.upsert_node(
+        actor_id,
+        c_eng.id,
+        expected_rev=r,
+        node_id="n_ref_just_audio",
+        kind="reference",
+        title="开源参照：ryanheise/just_audio",
+        content="借鉴其跨平台音频播放队列、无缝切歌（Gapless）与后台 AudioService 架构。",
+        progress="verified",
+        attachments=[
+            Attachment(
+                id="att_just_audio",
+                type="repo",
+                title="ryanheise/just_audio",
+                uri="https://github.com/ryanheise/just_audio",
+                excerpt=(
+                    "Feature-rich audio player with gapless playlists and background audio hooks."
+                ),
+            )
+        ],
+    )
+    _, r = ws.canvas.upsert_node(
+        actor_id,
+        c_eng.id,
+        expected_rev=r,
+        node_id="n_dec_unified_fsm",
+        kind="decision",
+        title="音视频共用单实例 PlaybackStateMachine",
+        content=(
+            "不拆两套播放器；通过统一状态机管理视频 Surface 卸载与音频焦点接管，"
+            "切后台续播零中断。"
+        ),
+        progress="verified",
+    )
+    _, r = ws.canvas.upsert_node(
+        actor_id,
+        c_eng.id,
+        expected_rev=r,
+        node_id="n_ev_ios_bg",
+        kind="evidence",
+        title="约束红线：iOS 后台音频保活策略",
+        content=(
+            "iOS 切后台超过 30s 若未声明 UIBackgroundModes=audio 并保持 AVAudioSession "
+            "活跃会被系统挂起。"
+        ),
+        source_ref="apple://AVAudioSession#background-modes",
+        progress="verified",
+    )
+    _, r = ws.canvas.upsert_node(
+        actor_id,
+        c_eng.id,
+        expected_rev=r,
+        node_id="n_code_controller",
+        kind="artifact",
+        title="核心源码：UnifiedPlaybackController.ts",
+        content="实现前台视频到后台纯音频模式的无缝切换与音频焦点持有状态机。",
+        progress="verified",
+        attachments=[
+            Attachment(
+                id="att_ctrl_ts",
+                type="code_ref",
+                title="playback_controller.ts",
+                uri="artifacts/playback_controller.ts",
+                mime_type="text/typescript",
+                line_start=1,
+                line_end=36,
+                sha256=code_sha,
+                excerpt=code_excerpt,
+            )
+        ],
+    )
+    _, r = ws.canvas.link_nodes_batch(
+        actor_id,
+        c_eng.id,
+        expected_rev=r,
+        links=[
+            {
+                "src_ref": "media_playback_engine@HEAD:n_dec_unified_fsm",
+                "dst_ref": "media_playback_engine@HEAD:n_ref_media3",
+                "relation": "references",
+                "rationale": "复用 MediaSession 与自适应流管线设计",
+            },
+            {
+                "src_ref": "media_playback_engine@HEAD:n_dec_unified_fsm",
+                "dst_ref": "media_playback_engine@HEAD:n_ref_just_audio",
+                "relation": "references",
+                "rationale": "借鉴无缝音乐播放队列设计",
+            },
+            {
+                "src_ref": "media_playback_engine@HEAD:n_ev_ios_bg",
+                "dst_ref": "media_playback_engine@HEAD:n_dec_unified_fsm",
+                "relation": "qualifies",
+                "rationale": "必须满足 iOS 后台音频保活与 Surface 释放约束",
+            },
+            {
+                "src_ref": "media_playback_engine@HEAD:n_code_controller",
+                "dst_ref": "media_playback_engine@HEAD:n_dec_unified_fsm",
+                "relation": "implements",
+                "rationale": "状态机核心实现与音频焦点切换逻辑",
+            },
+        ],
+    )
+    cap_eng, _ = ws.composition.pack_canvas(
+        actor_id,
+        c_eng.id,
+        CapsuleContract(
+            purpose="统一音视频播放内核（已落地状态机源码与 iOS 后台保活约束）",
+            key_claims=[
+                ContractClaim(
+                    statement="单实例状态机统一驱动 4K 视频与后台无断音续播",
+                    evidence_node_ids=["n_dec_unified_fsm", "n_code_controller"],
+                )
+            ],
+            caveats_and_assumptions=[
+                ContractCaveat(
+                    condition="iOS 必须声明 audio 后台模式并在切后台时卸载视频渲染 Surface",
+                    source_node_ids=["n_ev_ios_bg"],
+                )
+            ],
+            exported_node_ids=["n_dec_unified_fsm", "n_code_controller"],
+        ),
+        expected_rev=r,
+        commit_msg="pack unified playback engine v1",
+    )
+
+    # 2. Top-level Project Architecture Canvas
+    c_arch = ws.canvas.create_canvas(
+        actor_id,
+        "视频 + 听歌 App 总架构",
+        canvas_id="media_app_arch",
+        description="渐进式工程架构总览：顶层模块、UI 原型缩略图、交互原型、源码与子系统胶囊。",
+    )
+    _, r_a = ws.composition.import_capsule(
+        actor_id,
+        c_arch.id,
+        cap_eng.id,
+        expected_rev=0,
+        node_id="cap_playback",
+    )
+    _, r_a = ws.canvas.upsert_node(
+        actor_id,
+        c_arch.id,
+        expected_rev=r_a,
+        node_id="m_ui_layer",
+        kind="module",
+        title="前端交互层（视频流 + 音乐页）",
+        content="统一导航容器、自适应全屏播放器与全局底部悬浮迷你音乐栏。",
+        progress="building",
+    )
+    _, r_a = ws.canvas.upsert_node(
+        actor_id,
+        c_arch.id,
+        expected_rev=r_a,
+        node_id="art_player_ui",
+        kind="artifact",
+        title="界面原型：全屏播放页 + 迷你音乐栏",
+        content="主播放器视觉布局与底部全局音频接管条设计稿。",
+        progress="verified",
+        attachments=[
+            Attachment(
+                id="att_player_svg",
+                type="image",
+                title="player_ui_mockup.svg",
+                uri="artifacts/player_ui_mockup.svg",
+                mime_type="image/svg+xml",
+                sha256=svg_sha,
+            )
+        ],
+    )
+    _, r_a = ws.canvas.upsert_node(
+        actor_id,
+        c_arch.id,
+        expected_rev=r_a,
+        node_id="art_mini_html",
+        kind="artifact",
+        title="可交互原型：悬浮播控栏 HTML",
+        content="点击右侧预览可直接测试暂停/恢复与模拟切后台纯音频续播交互。",
+        progress="verified",
+        attachments=[
+            Attachment(
+                id="att_mini_html",
+                type="html",
+                title="mini_player_preview.html",
+                uri="artifacts/mini_player_preview.html",
+                mime_type="text/html",
+                sha256=html_sha,
+                excerpt="Interactive HTML prototype for unified video/audio mini-player.",
+            )
+        ],
+    )
+    _, r_a = ws.canvas.upsert_node(
+        actor_id,
+        c_arch.id,
+        expected_rev=r_a,
+        node_id="m_cache_sync",
+        kind="module",
+        title="离线缓存与媒体源网关",
+        content="支持 HLS 分片预加载、音频离线加密存储与播放进度云同步。",
+        progress="planned",
+    )
+    _, r_a = ws.canvas.link_nodes_batch(
+        actor_id,
+        c_arch.id,
+        expected_rev=r_a,
+        links=[
+            {
+                "src_ref": "media_app_arch@HEAD:m_ui_layer",
+                "dst_ref": "media_app_arch@HEAD:cap_playback",
+                "relation": "depends_on",
+                "rationale": "UI 层订阅播放内核状态机与进度流",
+            },
+            {
+                "src_ref": "media_app_arch@HEAD:art_player_ui",
+                "dst_ref": "media_app_arch@HEAD:m_ui_layer",
+                "relation": "implements",
+                "rationale": "主播放页与迷你音乐栏视觉界面稿",
+            },
+            {
+                "src_ref": "media_app_arch@HEAD:art_mini_html",
+                "dst_ref": "media_app_arch@HEAD:m_ui_layer",
+                "relation": "implements",
+                "rationale": "可点击交互验证的迷你播控栏原型",
+            },
+            {
+                "src_ref": "media_app_arch@HEAD:cap_playback",
+                "dst_ref": "media_app_arch@HEAD:m_cache_sync",
+                "relation": "depends_on",
+                "rationale": "播放内核从本地缓存/媒体源拉取 HLS 与音频流",
+            },
+        ],
+    )
+
+    for vs in [
+        NodeViewState(canvas_id="media_app_arch", node_id="art_player_ui", x=40, y=30),
+        NodeViewState(canvas_id="media_app_arch", node_id="art_mini_html", x=410, y=60),
+        NodeViewState(canvas_id="media_app_arch", node_id="m_ui_layer", x=220, y=420),
+        NodeViewState(canvas_id="media_app_arch", node_id="cap_playback", x=220, y=620),
+        NodeViewState(canvas_id="media_app_arch", node_id="m_cache_sync", x=220, y=840),
+        NodeViewState(canvas_id="media_playback_engine", node_id="n_ref_media3", x=40, y=40),
+        NodeViewState(canvas_id="media_playback_engine", node_id="n_ref_just_audio", x=390, y=40),
+        NodeViewState(canvas_id="media_playback_engine", node_id="n_ev_ios_bg", x=740, y=40),
+        NodeViewState(canvas_id="media_playback_engine", node_id="n_dec_unified_fsm", x=280, y=270),
+        NodeViewState(canvas_id="media_playback_engine", node_id="n_code_controller", x=280, y=490),
+    ]:
+        ws.store.upsert_view_state(vs)
+
+    return {"status": "seeded", "default_canvas_id": "media_app_arch"}

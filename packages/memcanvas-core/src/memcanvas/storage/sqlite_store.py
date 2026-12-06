@@ -14,6 +14,7 @@ from typing import Any
 
 from memcanvas.domain.errors import NotFoundError, RevisionConflictError, SnapshotInUseError
 from memcanvas.domain.models import (
+    Attachment,
     Canvas,
     CanvasSnapshot,
     Capsule,
@@ -83,7 +84,22 @@ class SQLiteStore:
         if self.db_path != ":memory:":
             self._conn.execute("PRAGMA journal_mode = WAL;")
         self._conn.executescript(SCHEMA_SQL)
+        self._ensure_schema_migrations()
         self._conn.commit()
+
+    def _ensure_schema_migrations(self) -> None:
+        """Idempotently add new columns when opening legacy MemCanvas SQLite workspaces."""
+        for table in ("working_nodes", "snapshot_nodes"):
+            cols = {
+                row["name"]
+                for row in self._conn.execute(f"PRAGMA table_info({table})").fetchall()
+            }
+            if "progress" not in cols:
+                self._conn.execute(f"ALTER TABLE {table} ADD COLUMN progress TEXT")
+            if "attachments_json" not in cols:
+                self._conn.execute(
+                    f"ALTER TABLE {table} ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'"
+                )
 
     def close(self) -> None:
         if self.db_path != ":memory:":
@@ -202,14 +218,17 @@ class SQLiteStore:
                     """
                     INSERT INTO working_nodes (
                         canvas_id, id, kind, title, content, source_ref,
-                        status, metadata_json, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        status, progress, attachments_json, metadata_json,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(canvas_id, id) DO UPDATE SET
                         kind = excluded.kind,
                         title = excluded.title,
                         content = excluded.content,
                         source_ref = excluded.source_ref,
                         status = excluded.status,
+                        progress = excluded.progress,
+                        attachments_json = excluded.attachments_json,
                         metadata_json = excluded.metadata_json,
                         updated_at = excluded.updated_at
                     """,
@@ -221,6 +240,11 @@ class SQLiteStore:
                         saved.content,
                         saved.source_ref,
                         saved.status,
+                        saved.progress,
+                        json.dumps(
+                            [a.model_dump(mode="json") for a in saved.attachments],
+                            ensure_ascii=False,
+                        ),
                         json.dumps(saved.metadata, ensure_ascii=False),
                         _dt_to_iso(saved.created_at),
                         _dt_to_iso(saved.updated_at),
@@ -321,12 +345,16 @@ class SQLiteStore:
             "DELETE FROM fts_nodes WHERE canvas_id = ? AND node_id = ?",
             (node.canvas_id, node.id),
         )
+        att_tokens = " ".join(
+            f"{a.title} {a.uri} {a.excerpt}" for a in node.attachments
+        ).strip()
+        indexed_content = f"{node.content}\n{att_tokens}".strip() if att_tokens else node.content
         self._conn.execute(
             """
             INSERT INTO fts_nodes (canvas_id, node_id, title, content, source_ref)
             VALUES (?, ?, ?, ?, ?)
             """,
-            (node.canvas_id, node.id, node.title, node.content, node.source_ref or ""),
+            (node.canvas_id, node.id, node.title, indexed_content, node.source_ref or ""),
         )
 
     def search_working_nodes(
@@ -402,8 +430,9 @@ class SQLiteStore:
                     """
                     INSERT INTO snapshot_nodes (
                         canvas_id, version, id, kind, title, content, source_ref,
-                        status, metadata_json, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        status, progress, attachments_json, metadata_json,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         canvas_id,
@@ -414,6 +443,11 @@ class SQLiteStore:
                         node.content,
                         node.source_ref,
                         node.status,
+                        node.progress,
+                        json.dumps(
+                            [a.model_dump(mode="json") for a in node.attachments],
+                            ensure_ascii=False,
+                        ),
                         json.dumps(node.metadata, ensure_ascii=False),
                         _dt_to_iso(node.created_at),
                         _dt_to_iso(node.updated_at),
@@ -986,6 +1020,10 @@ class SQLiteStore:
 
     @staticmethod
     def _row_to_node(row: sqlite3.Row) -> Node:
+        keys = set(row.keys())
+        raw_att = row["attachments_json"] if "attachments_json" in keys else "[]"
+        attachments = [Attachment.model_validate(item) for item in json.loads(raw_att or "[]")]
+        progress = row["progress"] if "progress" in keys else None
         return Node(
             id=row["id"],
             canvas_id=row["canvas_id"],
@@ -994,6 +1032,8 @@ class SQLiteStore:
             content=row["content"],
             source_ref=row["source_ref"],
             status=row["status"],
+            progress=progress,
+            attachments=attachments,
             metadata=json.loads(row["metadata_json"]),
             created_at=_iso_to_dt(row["created_at"]),
             updated_at=_iso_to_dt(row["updated_at"]),

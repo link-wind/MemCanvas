@@ -21,9 +21,12 @@ from memcanvas.storage.sqlite_store import SQLiteStore
 
 _KIND_PRIORITY: dict[NodeKind, float] = {
     "question": 1.0,
-    "decision": 0.9,
+    "module": 0.92,
+    "decision": 0.90,
     "capsule": 0.85,
+    "artifact": 0.80,
     "claim": 0.75,
+    "reference": 0.70,
     "evidence": 0.65,
 }
 
@@ -69,11 +72,10 @@ class ContextCompiler:
         nodes = [n for n in self._store.list_working_nodes(canvas_id) if n.status != "archived"]
         edges = self._store.list_working_edges(canvas_id) if cfg.enable_edges else []
 
-        # Build query terms from explicit query plus open question nodes (avoid bloating hints
-        # when an agent writes long summary decision paragraphs).
+        # Build query terms from explicit query plus open question / blocked nodes.
         focus_texts = [query]
         for n in nodes:
-            if n.kind == "question":
+            if n.kind == "question" or n.progress == "blocked":
                 focus_texts.append(f"{n.title} {n.content}")
         query_terms = set(extract_terms(" ".join(focus_texts)))
 
@@ -102,7 +104,10 @@ class ContextCompiler:
 
         scored: list[tuple[float, Node]] = []
         for node in nodes:
-            node_terms = set(extract_terms(f"{node.title} {node.content} {node.source_ref or ''}"))
+            att_text = " ".join(f"{a.title} {a.uri}" for a in node.attachments)
+            node_terms = set(
+                extract_terms(f"{node.title} {node.content} {node.source_ref or ''} {att_text}")
+            )
             rel = len(query_terms & node_terms) / max(1, len(query_terms)) if query_terms else 0.0
             dep = degree.get(node.id, 0) / max(1, max_degree)
             prio = _KIND_PRIORITY.get(node.kind, 0.5)
@@ -296,10 +301,15 @@ class ContextCompiler:
     def _render_node(node: Node) -> str:
         ref = NodeRef(canvas_id=node.canvas_id, node_id=node.id).to_uri()
         extras: list[str] = []
+        if node.progress:
+            extras.append(f"progress={node.progress}")
         if node.kind == "capsule" and isinstance(node.metadata.get("capsule_id"), str):
             extras.append(f"capsule_id={node.metadata['capsule_id']}")
         if node.source_ref:
             extras.append(f"source={node.source_ref}")
+        for att in node.attachments[:4]:
+            loc = f"#L{att.line_start}-{att.line_end}" if att.line_start and att.line_end else ""
+            extras.append(f"att:{att.type}={att.uri}{loc}")
         extra_str = (" | " + " | ".join(extras)) if extras else ""
         body = f"\n  {node.content}" if node.content else ""
         return f"- [{node.kind.upper()}] {ref} — {node.title}{extra_str}{body}"
