@@ -46,7 +46,7 @@ EdgeRelation = Literal[
     "supersedes",
     "cites",
 ]
-EdgeStatus = Literal["active", "proposed"]
+EdgeStatus = Literal["active", "proposed", "archived"]
 ScopeRole = Literal["read", "write", "admin"]
 
 _NODE_REF_PATTERN = re.compile(
@@ -231,6 +231,7 @@ class NodeViewState(BaseModel):
     height: float | None = None
     collapsed: bool = False
     pinned_by_user: bool = False
+    pinned_to_context: bool = False
     color: str | None = None
 
 

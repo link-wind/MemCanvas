@@ -12,7 +12,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from memcanvas.domain.errors import NotFoundError, RevisionConflictError, SnapshotInUseError
+from memcanvas.domain.errors import (
+    InvalidReferenceError,
+    NotFoundError,
+    RevisionConflictError,
+    SnapshotInUseError,
+)
 from memcanvas.domain.models import (
     Attachment,
     Canvas,
@@ -43,7 +48,9 @@ def _dt_to_iso(dt: datetime) -> str:
     return dt.isoformat()
 
 
-def _iso_to_dt(raw: str) -> datetime:
+def _iso_to_dt(raw: str | None) -> datetime:
+    if not raw or not isinstance(raw, str):
+        return utc_now()
     return datetime.fromisoformat(raw)
 
 
@@ -64,6 +71,94 @@ def _sanitize_fts_query(query: str) -> str | None:
     return " OR ".join(f'"{tok}"' for tok in unique_tokens)
 
 
+class _MaterializedCursor:
+    """Thread-safe snapshot of a SQLite cursor materialized while holding SQLiteStore._lock."""
+
+    def __init__(
+        self,
+        rows: list[sqlite3.Row],
+        *,
+        rowcount: int,
+        lastrowid: int | None,
+        description: Any,
+    ) -> None:
+        self._rows = rows
+        self._idx = 0
+        self.rowcount = rowcount
+        self.lastrowid = lastrowid
+        self.description = description
+
+    def fetchone(self) -> sqlite3.Row | None:
+        if self._idx >= len(self._rows):
+            return None
+        row = self._rows[self._idx]
+        self._idx += 1
+        return row
+
+    def fetchall(self) -> list[sqlite3.Row]:
+        rest = self._rows[self._idx :]
+        self._idx = len(self._rows)
+        return rest
+
+    def __iter__(self) -> Iterator[sqlite3.Row]:
+        return iter(self._rows[self._idx :])
+
+
+class _LockedConnection:
+    """Serializes all SQLite operations on a shared connection with a re-entrant lock."""
+
+    def __init__(self, conn: sqlite3.Connection, lock: threading.RLock) -> None:
+        self._raw = conn
+        self._lock = lock
+
+    def execute(self, sql: str, parameters: Any = ()) -> _MaterializedCursor:
+        with self._lock:
+            cur = self._raw.execute(sql, parameters)
+            rows = cur.fetchall() if cur.description is not None else []
+            return _MaterializedCursor(
+                rows,
+                rowcount=cur.rowcount,
+                lastrowid=cur.lastrowid,
+                description=cur.description,
+            )
+
+    def executemany(self, sql: str, seq_of_parameters: Any) -> _MaterializedCursor:
+        with self._lock:
+            cur = self._raw.executemany(sql, seq_of_parameters)
+            rows = cur.fetchall() if cur.description is not None else []
+            return _MaterializedCursor(
+                rows,
+                rowcount=cur.rowcount,
+                lastrowid=cur.lastrowid,
+                description=cur.description,
+            )
+
+    def executescript(self, sql_script: str) -> _MaterializedCursor:
+        with self._lock:
+            cur = self._raw.executescript(sql_script)
+            return _MaterializedCursor(
+                [],
+                rowcount=cur.rowcount,
+                lastrowid=cur.lastrowid,
+                description=None,
+            )
+
+    def commit(self) -> None:
+        with self._lock:
+            self._raw.commit()
+
+    def rollback(self) -> None:
+        with self._lock:
+            self._raw.rollback()
+
+    def close(self) -> None:
+        with self._lock:
+            self._raw.close()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._raw, name)
+
+
 class SQLiteStore:
     """Single-file SQLite WAL store for MemCanvas semantic state, snapshots, and UI view state."""
 
@@ -71,10 +166,11 @@ class SQLiteStore:
         self.db_path = str(db_path)
         if self.db_path != ":memory:":
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
-        self._conn.row_factory = sqlite3.Row
-        self._subscribers: list[EventSubscriber] = []
         self._lock = threading.RLock()
+        raw_conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        raw_conn.row_factory = sqlite3.Row
+        self._conn = _LockedConnection(raw_conn, self._lock)
+        self._subscribers: list[EventSubscriber] = []
         self._in_tx = False
         self._init_db()
 
@@ -100,6 +196,21 @@ class SQLiteStore:
                 self._conn.execute(
                     f"ALTER TABLE {table} ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'"
                 )
+        vs_cols = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(canvas_view_state)").fetchall()
+        }
+        if "pinned_to_context" not in vs_cols:
+            self._conn.execute(
+                "ALTER TABLE canvas_view_state "
+                "ADD COLUMN pinned_to_context INTEGER NOT NULL DEFAULT 0"
+            )
+        run_cols = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(agent_runs)").fetchall()
+        }
+        if "session_id" not in run_cols:
+            self._conn.execute("ALTER TABLE agent_runs ADD COLUMN session_id TEXT")
 
     def close(self) -> None:
         if self.db_path != ":memory:":
@@ -114,7 +225,7 @@ class SQLiteStore:
         self._subscribers.append(callback)
 
     @contextmanager
-    def transaction(self) -> Iterator[sqlite3.Connection]:
+    def transaction(self) -> Iterator[_LockedConnection]:
         with self._lock:
             if self._in_tx:
                 yield self._conn
@@ -165,6 +276,92 @@ class SQLiteStore:
     def list_canvases(self) -> list[Canvas]:
         rows = self._conn.execute("SELECT * FROM canvases ORDER BY created_at ASC").fetchall()
         return [self._row_to_canvas(r) for r in rows]
+
+    def delete_canvas(self, canvas_id: str) -> dict[str, str]:
+        """Safely delete a canvas when unreferenced by active capsules on other canvases."""
+        with self.transaction():
+            canvas = self.get_canvas(canvas_id)
+            all_canvases = self.list_canvases()
+            if len(all_canvases) <= 1:
+                raise InvalidReferenceError(
+                    "Cannot delete the only remaining canvas in the workspace.",
+                    details={"canvas_id": canvas_id},
+                )
+
+            cap_rows = self._conn.execute(
+                "SELECT id FROM capsules WHERE source_canvas_id = ?",
+                (canvas_id,),
+            ).fetchall()
+            cap_ids = [r["id"] for r in cap_rows]
+            if cap_ids:
+                placeholders = ",".join("?" for _ in cap_ids)
+                dependents = self._conn.execute(
+                    f"""
+                    SELECT ci.target_canvas_id, ci.capsule_id, c.title AS target_title
+                    FROM capsule_imports ci
+                    JOIN working_nodes wn
+                      ON wn.canvas_id = ci.target_canvas_id
+                     AND wn.id = ci.target_node_id
+                    JOIN canvases c
+                      ON c.id = ci.target_canvas_id
+                    WHERE ci.capsule_id IN ({placeholders})
+                      AND ci.target_canvas_id != ?
+                      AND wn.status != 'archived'
+                    """,
+                    (*cap_ids, canvas_id),
+                ).fetchall()
+                if dependents:
+                    first = dependents[0]
+                    raise SnapshotInUseError(
+                        f"Cannot delete canvas '{canvas.title}': Capsule '{first['capsule_id']}' "
+                        f"is imported by active canvas '{first['target_title']}' "
+                        f"({first['target_canvas_id']}). Unmount it first.",
+                        details={
+                            "canvas_id": canvas_id,
+                            "capsule_id": first["capsule_id"],
+                            "target_canvas_id": first["target_canvas_id"],
+                        },
+                    )
+                frozen_dependents = self._conn.execute(
+                    f"""
+                    SELECT sn.canvas_id AS target_canvas_id,
+                           sn.version AS target_version,
+                           json_extract(sn.metadata_json, '$.capsule_id') AS capsule_id,
+                           c.title AS target_title
+                    FROM snapshot_nodes sn
+                    JOIN canvases c ON c.id = sn.canvas_id
+                    WHERE sn.canvas_id != ?
+                      AND sn.kind = 'capsule'
+                      AND json_extract(sn.metadata_json, '$.capsule_id') IN ({placeholders})
+                    LIMIT 1
+                    """,
+                    (canvas_id, *cap_ids),
+                ).fetchone()
+                if frozen_dependents is not None:
+                    raise SnapshotInUseError(
+                        f"Cannot delete canvas '{canvas.title}': Capsule "
+                        f"'{frozen_dependents['capsule_id']}' is referenced by frozen snapshot "
+                        f"'{frozen_dependents['target_title']}' "
+                        f"@v{frozen_dependents['target_version']}.",
+                        details={
+                            "canvas_id": canvas_id,
+                            "capsule_id": frozen_dependents["capsule_id"],
+                            "target_canvas_id": frozen_dependents["target_canvas_id"],
+                            "target_version": int(frozen_dependents["target_version"]),
+                        },
+                    )
+                self._conn.execute(
+                    f"DELETE FROM capsule_imports WHERE capsule_id IN ({placeholders})",
+                    cap_ids,
+                )
+                self._conn.execute("DELETE FROM capsules WHERE source_canvas_id = ?", (canvas_id,))
+
+            self._conn.execute("DELETE FROM snapshots WHERE canvas_id = ?", (canvas_id,))
+            self._conn.execute("DELETE FROM fts_nodes WHERE canvas_id = ?", (canvas_id,))
+            self._conn.execute("DELETE FROM agent_runs WHERE canvas_id = ?", (canvas_id,))
+            self._conn.execute("DELETE FROM agent_sessions WHERE canvas_id = ?", (canvas_id,))
+            self._conn.execute("DELETE FROM canvases WHERE id = ?", (canvas_id,))
+            return {"canvas_id": canvas.id, "title": canvas.title}
 
     def bump_working_rev(self, canvas_id: str, expected_rev: int) -> int:
         """Atomically verify expected_rev and increment working_rev inside current transaction."""
@@ -332,6 +529,102 @@ class SQLiteStore:
                     ),
                 )
         return edges, new_rev
+
+    def mutate_working_graph_batch(
+        self,
+        canvas_id: str,
+        nodes: list[Node],
+        edges: list[Edge],
+        expected_rev: int,
+    ) -> tuple[list[Node], list[Edge], int]:
+        """Atomically persist both nodes (upserts/archives) and edges in a single SQLite tx."""
+        if not nodes and not edges:
+            canvas = self.get_canvas(canvas_id)
+            if canvas.working_rev != expected_rev:
+                raise RevisionConflictError(canvas_id, expected_rev, canvas.working_rev)
+            return [], [], canvas.working_rev
+
+        with self.transaction():
+            new_rev = self.bump_working_rev(canvas_id, expected_rev)
+            saved_nodes: list[Node] = []
+            for node in nodes:
+                existing = self._conn.execute(
+                    "SELECT created_at FROM working_nodes WHERE canvas_id = ? AND id = ?",
+                    (canvas_id, node.id),
+                ).fetchone()
+                created_at = _iso_to_dt(existing["created_at"]) if existing else node.created_at
+                updated_at = utc_now()
+                saved = node.model_copy(
+                    update={
+                        "canvas_id": canvas_id,
+                        "created_at": created_at,
+                        "updated_at": updated_at,
+                    }
+                )
+                self._conn.execute(
+                    """
+                    INSERT INTO working_nodes (
+                        canvas_id, id, kind, title, content, source_ref,
+                        status, progress, attachments_json, metadata_json,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(canvas_id, id) DO UPDATE SET
+                        kind = excluded.kind,
+                        title = excluded.title,
+                        content = excluded.content,
+                        source_ref = excluded.source_ref,
+                        status = excluded.status,
+                        progress = excluded.progress,
+                        attachments_json = excluded.attachments_json,
+                        metadata_json = excluded.metadata_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        saved.canvas_id,
+                        saved.id,
+                        saved.kind,
+                        saved.title,
+                        saved.content,
+                        saved.source_ref,
+                        saved.status,
+                        saved.progress,
+                        json.dumps(
+                            [a.model_dump(mode="json") for a in saved.attachments],
+                            ensure_ascii=False,
+                        ),
+                        json.dumps(saved.metadata, ensure_ascii=False),
+                        _dt_to_iso(saved.created_at),
+                        _dt_to_iso(saved.updated_at),
+                    ),
+                )
+                self._sync_fts_node(saved)
+                saved_nodes.append(saved)
+
+            for edge in edges:
+                self._conn.execute(
+                    """
+                    INSERT INTO working_edges (
+                        canvas_id, id, src_ref, dst_ref, relation, status, rationale, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(canvas_id, id) DO UPDATE SET
+                        src_ref = excluded.src_ref,
+                        dst_ref = excluded.dst_ref,
+                        relation = excluded.relation,
+                        status = excluded.status,
+                        rationale = excluded.rationale
+                    """,
+                    (
+                        canvas_id,
+                        edge.id,
+                        edge.src_ref,
+                        edge.dst_ref,
+                        edge.relation,
+                        edge.status,
+                        edge.rationale,
+                        _dt_to_iso(edge.created_at),
+                    ),
+                )
+        return saved_nodes, edges, new_rev
 
     def list_working_edges(self, canvas_id: str) -> list[Edge]:
         rows = self._conn.execute(
@@ -635,6 +928,9 @@ class SQLiteStore:
                 INSERT INTO capsule_imports (
                     target_canvas_id, target_node_id, capsule_id, created_at
                 ) VALUES (?, ?, ?, ?)
+                ON CONFLICT(target_canvas_id, target_node_id) DO UPDATE SET
+                    capsule_id = excluded.capsule_id,
+                    created_at = excluded.created_at
                 """,
                 (
                     imp.target_canvas_id,
@@ -648,9 +944,13 @@ class SQLiteStore:
     def list_canvas_imports(self, target_canvas_id: str) -> list[CapsuleImport]:
         rows = self._conn.execute(
             """
-            SELECT * FROM capsule_imports
-             WHERE target_canvas_id = ?
-             ORDER BY created_at ASC
+            SELECT ci.* FROM capsule_imports ci
+              JOIN working_nodes wn
+                ON wn.canvas_id = ci.target_canvas_id
+               AND wn.id = ci.target_node_id
+             WHERE ci.target_canvas_id = ?
+               AND wn.status != 'archived'
+             ORDER BY ci.created_at ASC
             """,
             (target_canvas_id,),
         ).fetchall()
@@ -665,7 +965,7 @@ class SQLiteStore:
         ]
 
     def list_containment_pairs(self) -> list[tuple[str, str]]:
-        """Return (container_canvas_id, contained_source_canvas_id) pairs across all imports."""
+        """Return (container_canvas_id, contained_source_canvas_id) pairs across active imports."""
         return [(c, s) for c, s, _ in self.list_import_edges()]
 
     def list_import_edges(self) -> list[tuple[str, str, int]]:
@@ -677,9 +977,77 @@ class SQLiteStore:
                    c.source_version AS source_version
               FROM capsule_imports ci
               JOIN capsules c ON c.id = ci.capsule_id
+              JOIN working_nodes wn
+                ON wn.canvas_id = ci.target_canvas_id
+               AND wn.id = ci.target_node_id
+             WHERE wn.status != 'archived'
             """
         ).fetchall()
         return [(r["container_id"], r["contained_id"], int(r["source_version"])) for r in rows]
+
+    def list_active_hierarchy_edges(self) -> list[dict[str, Any]]:
+        """Return active container->source_canvas containment links for sidebar hierarchy."""
+        rows = self._conn.execute(
+            """
+            SELECT ci.target_canvas_id AS container_canvas_id,
+                   c.source_canvas_id AS source_canvas_id,
+                   ci.capsule_id AS capsule_id,
+                   c.source_version AS source_version,
+                   ci.target_node_id AS target_node_id
+              FROM capsule_imports ci
+              JOIN capsules c ON c.id = ci.capsule_id
+              JOIN working_nodes wn
+                ON wn.canvas_id = ci.target_canvas_id
+               AND wn.id = ci.target_node_id
+             WHERE wn.status != 'archived'
+             ORDER BY ci.created_at ASC, ci.target_node_id ASC
+            """
+        ).fetchall()
+        return [
+            {
+                "container_canvas_id": r["container_canvas_id"],
+                "source_canvas_id": r["source_canvas_id"],
+                "capsule_id": r["capsule_id"],
+                "source_version": int(r["source_version"]),
+                "target_node_id": r["target_node_id"],
+            }
+            for r in rows
+        ]
+
+    def list_canvas_stats(self) -> dict[str, dict[str, int]]:
+        """Return active node, capsule node, and edge counts keyed by canvas_id."""
+        stats: dict[str, dict[str, int]] = {}
+        node_rows = self._conn.execute(
+            """
+            SELECT canvas_id,
+                   COUNT(*) AS active_node_count,
+                   SUM(CASE WHEN kind = 'capsule' THEN 1 ELSE 0 END) AS capsule_node_count
+              FROM working_nodes
+             WHERE status != 'archived'
+             GROUP BY canvas_id
+            """
+        ).fetchall()
+        for r in node_rows:
+            stats[r["canvas_id"]] = {
+                "active_node_count": int(r["active_node_count"] or 0),
+                "capsule_node_count": int(r["capsule_node_count"] or 0),
+                "active_edge_count": 0,
+            }
+        edge_rows = self._conn.execute(
+            """
+            SELECT canvas_id, COUNT(*) AS active_edge_count
+              FROM working_edges
+             WHERE status = 'active'
+             GROUP BY canvas_id
+            """
+        ).fetchall()
+        for r in edge_rows:
+            entry = stats.setdefault(
+                r["canvas_id"],
+                {"active_node_count": 0, "capsule_node_count": 0, "active_edge_count": 0},
+            )
+            entry["active_edge_count"] = int(r["active_edge_count"] or 0)
+        return stats
 
     # ------------------------------------------------------------------
     # Scope Grants
@@ -721,8 +1089,8 @@ class SQLiteStore:
                 """
                 INSERT INTO canvas_view_state (
                     canvas_id, node_id, x, y, width, height,
-                    collapsed, pinned_by_user, color
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    collapsed, pinned_by_user, pinned_to_context, color
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(canvas_id, node_id) DO UPDATE SET
                     x = excluded.x,
                     y = excluded.y,
@@ -730,6 +1098,7 @@ class SQLiteStore:
                     height = excluded.height,
                     collapsed = excluded.collapsed,
                     pinned_by_user = excluded.pinned_by_user,
+                    pinned_to_context = excluded.pinned_to_context,
                     color = excluded.color
                 """,
                 (
@@ -741,6 +1110,7 @@ class SQLiteStore:
                     view.height,
                     int(view.collapsed),
                     int(view.pinned_by_user),
+                    int(view.pinned_to_context),
                     view.color,
                 ),
             )
@@ -760,6 +1130,9 @@ class SQLiteStore:
                 height=r["height"],
                 collapsed=bool(r["collapsed"]),
                 pinned_by_user=bool(r["pinned_by_user"]),
+                pinned_to_context=bool(r["pinned_to_context"])
+                if "pinned_to_context" in r.keys()
+                else False,
                 color=r["color"],
             )
             for r in rows

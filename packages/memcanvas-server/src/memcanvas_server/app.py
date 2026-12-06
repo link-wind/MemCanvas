@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import json
 import mimetypes
+import os
+import urllib.parse
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -37,11 +40,13 @@ from memcanvas.domain.errors import (
     RevisionConflictError,
     SnapshotInUseError,
 )
-from memcanvas.domain.models import AttachmentType, NodeViewState, ScopeRole
+from memcanvas.domain.models import AttachmentType, NodeRef, NodeViewState, ScopeRole
 from memcanvas.engine.artifacts import (
     hydrate_code_ref_attachment,
     read_code_ref_preview,
 )
+from memcanvas.engine.compaction import compact_subcanvas
+from memcanvas.engine.composition import trace_canvas_node_impact
 from memcanvas.runtime import AgentRuntime, TaskState, list_skills, run_epistemic_lint
 from memcanvas.workspace import MemCanvasWorkspace
 
@@ -50,8 +55,10 @@ from memcanvas_server.ingestion import ingest_arxiv, ingest_markdown_text, inges
 from memcanvas_server.schemas import (
     AddAttachmentRequest,
     AgentRunRequest,
+    AnswerQuestionRequest,
     ApproveToolRequest,
     CodePreviewRequest,
+    CompactSubcanvasRequest,
     CompileContextRequest,
     CreateCanvasRequest,
     ExpandCapsuleRequest,
@@ -63,12 +70,76 @@ from memcanvas_server.schemas import (
     SaveViewStateRequest,
     SearchCorpusRequest,
     TraceImpactRequest,
+    UpdateEdgeRequest,
     UpsertNodeRequest,
 )
 from memcanvas_server.state import ServerState
 from memcanvas_server.toolsets import sanitize_artifact_filename
 
 _HYBRID_EMBEDDER: Any | None = None
+_MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+_IMAGE_QUERY_TOKEN_SUFFIXES = frozenset(
+    {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico", ".svg"}
+)
+_ALLOWED_CORS_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:1420",
+    "http://127.0.0.1:1420",
+    "tauri://localhost",
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+]
+
+
+async def _read_upload_limited(file: UploadFile, max_bytes: int = _MAX_UPLOAD_BYTES) -> bytes:
+    """Read UploadFile in chunks and abort immediately if it exceeds max_bytes."""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(65536)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            limit_mb = max_bytes // (1024 * 1024)
+            raise HTTPException(status_code=413, detail=f"Upload exceeds {limit_mb}MB limit")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _is_valid_bearer_header(header_value: str | None, auth_token: str | None) -> bool:
+    if not auth_token:
+        return True
+    if not header_value or not header_value.startswith("Bearer "):
+        return False
+    supplied = header_value.removeprefix("Bearer ")
+    return hmac.compare_digest(supplied, auth_token)
+
+
+def _is_allowed_ws_origin(origin: str | None, host_header: str | None) -> bool:
+    if not origin:
+        return True
+    if origin in _ALLOWED_CORS_ORIGINS:
+        return True
+    parsed = urllib.parse.urlparse(origin)
+    if parsed.scheme in {"http", "https"} and host_header and parsed.netloc == host_header:
+        return True
+    return False
+
+
+def _select_default_provider(state: ServerState) -> str:
+    providers = state.gateway.providers
+    if os.environ.get("MAGPIE_BASE_URL") or os.environ.get("MAGPIE_API_KEY"):
+        if "magpie" in providers:
+            return "magpie"
+    if os.environ.get("OPENAI_API_KEY") and "openai" in providers:
+        return "openai"
+    if os.environ.get("DEEPSEEK_API_KEY") and "deepseek" in providers:
+        return "deepseek"
+    if "magpie" in providers:
+        return "magpie"
+    return next(iter(providers.keys()), "magpie")
 
 
 def _ensure_canvas_role(
@@ -83,17 +154,16 @@ def _ensure_canvas_role(
         ws.scope.grant("human", canvas_id, "admin")
 
 
-def _try_get_hybrid_embedder(workspace_dir: Path) -> Any | None:
-    """Lazily initialize cached FastEmbedder for hybrid RRF search, falling back cleanly."""
-    global _HYBRID_EMBEDDER
-    if _HYBRID_EMBEDDER is not None:
-        return _HYBRID_EMBEDDER
+def _try_get_hybrid_embedder(state: ServerState) -> Any | None:
+    """Lazily initialize workspace-scoped FastEmbedder for hybrid RRF search."""
+    if state._hybrid_embedder is not None:
+        return state._hybrid_embedder
     try:
         from memcanvas.backends.retrieval import FastEmbedder
 
-        cache_db = workspace_dir / "embedding_cache.sqlite3"
-        _HYBRID_EMBEDDER = FastEmbedder(cache_db=cache_db)
-        return _HYBRID_EMBEDDER
+        cache_db = state.workspace_dir / "embedding_cache.sqlite3"
+        state._hybrid_embedder = FastEmbedder(cache_db=cache_db)
+        return state._hybrid_embedder
     except Exception:
         return None
 
@@ -114,11 +184,15 @@ def create_app(
     auth_token: str | None = None,
     providers_toml: str | Path | None = None,
     auto_seed_demo: bool = False,
+    demo_template: Literal["scientific", "media_app"] = "scientific",
     web_dist_dir: str | Path | None = None,
 ) -> FastAPI:
     state = ServerState(workspace_dir, auth_token=auth_token, providers_toml=providers_toml)
     if auto_seed_demo and not state.workspace.store.list_canvases():
-        seed_scientific_demo(state.workspace)
+        if demo_template == "media_app":
+            seed_media_app_demo(state.workspace, state.workspace_dir)
+        else:
+            seed_scientific_demo(state.workspace)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -129,31 +203,20 @@ def create_app(
     app = FastAPI(title="MemCanvas Local Server", version="0.1.0", lifespan=lifespan)
     app.state.memcanvas = state
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=[
-            "http://localhost:5173",
-            "http://127.0.0.1:5173",
-            "http://localhost:1420",
-            "http://127.0.0.1:1420",
-            "tauri://localhost",
-            "http://tauri.localhost",
-            "https://tauri.localhost",
-        ],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-
     @app.middleware("http")
     async def verify_session_token(request: Request, call_next: Any) -> Any:
         is_protected = request.url.path.startswith("/api/") and request.url.path != "/api/health"
         if state.auth_token and request.method != "OPTIONS" and is_protected:
-            expected = f"Bearer {state.auth_token}"
-            header_ok = request.headers.get("Authorization") == expected
+            header_ok = _is_valid_bearer_header(
+                request.headers.get("Authorization"), state.auth_token
+            )
+            query_token = request.query_params.get("token")
+            suffix = Path(request.url.path).suffix.lower()
             query_ok = (
                 request.url.path.startswith("/api/artifacts/raw/")
-                and request.query_params.get("token") == state.auth_token
+                and suffix in _IMAGE_QUERY_TOKEN_SUFFIXES
+                and query_token is not None
+                and hmac.compare_digest(query_token, state.auth_token)
             )
             if not header_ok and not query_ok:
                 return JSONResponse(
@@ -161,6 +224,15 @@ def create_app(
                     content={"code": "UNAUTHORIZED", "message": "Invalid session bearer token"},
                 )
         return await call_next(request)
+
+    # Register CORSMiddleware after verify_session_token so CORS headers wrap 401 responses too.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_ALLOWED_CORS_ORIGINS,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
     @app.exception_handler(MemCanvasError)
     async def handle_domain_error(_request: Request, exc: MemCanvasError) -> JSONResponse:
@@ -172,12 +244,65 @@ def create_app(
     # ------------------------------------------------------------------
 
     @app.get("/api/health")
-    def health() -> dict[str, Any]:
-        return {"status": "ok", "version": "0.1.0", "workspace": state.workspace_info()}
+    def health(request: Request) -> dict[str, Any]:
+        payload: dict[str, Any] = {"status": "ok", "version": "0.1.0"}
+        if _is_valid_bearer_header(request.headers.get("Authorization"), state.auth_token):
+            payload["workspace"] = state.workspace_info()
+        return payload
 
     @app.get("/api/workspace")
     def get_workspace() -> dict[str, Any]:
         return state.workspace_info()
+
+    @app.get("/api/workspace/tree")
+    def get_workspace_tree() -> dict[str, Any]:
+        ws = state.workspace
+        canvases_payload: list[dict[str, Any]] = []
+        for cvs in ws.store.list_canvases():
+            nodes = [n for n in ws.store.list_working_nodes(cvs.id) if n.status != "archived"]
+            active_ids = {n.id for n in nodes}
+            edges = []
+            for e in ws.store.list_working_edges(cvs.id):
+                if e.status != "active":
+                    continue
+                src = NodeRef.parse(e.src_ref)
+                dst = NodeRef.parse(e.dst_ref)
+                if (
+                    src.canvas_id == cvs.id
+                    and dst.canvas_id == cvs.id
+                    and src.node_id in active_ids
+                    and dst.node_id in active_ids
+                ):
+                    edges.append(
+                        {
+                            "id": e.id,
+                            "src_id": src.node_id,
+                            "dst_id": dst.node_id,
+                            "relation": str(e.relation),
+                        }
+                    )
+            canvases_payload.append(
+                {
+                    "id": cvs.id,
+                    "title": cvs.title,
+                    "description": cvs.description,
+                    "working_rev": cvs.working_rev,
+                    "latest_version": cvs.latest_version,
+                    "nodes": [
+                        {
+                            "id": n.id,
+                            "kind": n.kind,
+                            "title": n.title,
+                            "progress": n.progress,
+                            "capsule_id": n.metadata.get("capsule_id"),
+                            "attachment_count": len(n.attachments),
+                        }
+                        for n in nodes
+                    ],
+                    "edges": edges,
+                }
+            )
+        return {"workspace": state.workspace_info(), "canvases": canvases_payload}
 
     @app.post("/api/workspace/open")
     def open_workspace(req: OpenWorkspaceRequest) -> dict[str, Any]:
@@ -212,6 +337,13 @@ def create_app(
         )
         return cvs.model_dump(mode="json")
 
+    @app.delete("/api/canvases/{canvas_id}")
+    def delete_canvas(canvas_id: str, actor_id: str = "human") -> dict[str, Any]:
+        ws = state.workspace
+        _ensure_canvas_role(ws, actor_id, canvas_id, "write")
+        deleted = ws.canvas.delete_canvas(actor_id, canvas_id)
+        return {"deleted": True, **deleted}
+
     @app.get("/api/canvases/{canvas_id}")
     def get_canvas_detail(canvas_id: str, actor_id: str = "human") -> dict[str, Any]:
         ws = state.workspace
@@ -245,8 +377,11 @@ def create_app(
             except NotFoundError:
                 existing = None
         if req.attachments is not None:
+            allowed_roots = state.allowed_code_roots()
             hydrated_atts = [
-                hydrate_code_ref_attachment(a, base_dir=state.workspace_dir)
+                hydrate_code_ref_attachment(
+                    a, base_dir=state.workspace_dir, allowed_roots=allowed_roots
+                )
                 for a in req.attachments
             ]
         elif existing is not None:
@@ -255,8 +390,13 @@ def create_app(
             hydrated_atts = []
         progress = (
             req.progress
-            if req.progress is not None
+            if "progress" in req.model_fields_set
             else (existing.progress if existing else None)
+        )
+        metadata = (
+            req.metadata
+            if ("metadata" in req.model_fields_set and req.metadata is not None)
+            else (existing.metadata if existing else {})
         )
         node, new_rev = ws.canvas.upsert_node(
             req.actor_id,
@@ -270,7 +410,7 @@ def create_app(
             status=req.status,
             progress=progress,
             attachments=hydrated_atts,
-            metadata=req.metadata,
+            metadata=metadata,
         )
         return {"node": node.model_dump(mode="json"), "working_rev": new_rev}
 
@@ -282,7 +422,11 @@ def create_app(
     ) -> dict[str, Any]:
         ws = state.workspace
         _ensure_canvas_role(ws, req.actor_id, canvas_id, "write")
-        hydrated = hydrate_code_ref_attachment(req.attachment, base_dir=state.workspace_dir)
+        hydrated = hydrate_code_ref_attachment(
+            req.attachment,
+            base_dir=state.workspace_dir,
+            allowed_roots=state.allowed_code_roots(),
+        )
         node, new_rev = ws.canvas.add_node_attachment(
             req.actor_id,
             canvas_id,
@@ -337,12 +481,52 @@ def create_app(
             "working_rev": new_rev,
         }
 
+    @app.patch("/api/canvases/{canvas_id}/edges/{edge_id}")
+    def update_edge(canvas_id: str, edge_id: str, req: UpdateEdgeRequest) -> dict[str, Any]:
+        ws = state.workspace
+        _ensure_canvas_role(ws, req.actor_id, canvas_id, "write")
+        edge, new_rev = ws.canvas.update_edge(
+            req.actor_id,
+            canvas_id,
+            edge_id,
+            expected_rev=req.expected_rev,
+            relation=req.relation,
+            rationale=req.rationale,
+            status=req.status,
+        )
+        return {"edge": edge.model_dump(mode="json"), "working_rev": new_rev}
+
+    @app.delete("/api/canvases/{canvas_id}/edges/{edge_id}")
+    def delete_edge(
+        canvas_id: str,
+        edge_id: str,
+        expected_rev: int,
+        actor_id: str = "human",
+    ) -> dict[str, Any]:
+        ws = state.workspace
+        _ensure_canvas_role(ws, actor_id, canvas_id, "write")
+        edge, new_rev = ws.canvas.update_edge(
+            actor_id,
+            canvas_id,
+            edge_id,
+            expected_rev=expected_rev,
+            status="archived",
+        )
+        return {"edge": edge.model_dump(mode="json"), "working_rev": new_rev}
+
     @app.put("/api/canvases/{canvas_id}/view-state")
     def save_view_state(canvas_id: str, req: SaveViewStateRequest) -> dict[str, Any]:
         """Persist pure UI node coordinates/pinning without incrementing semantic working_rev."""
         ws = state.workspace
+        existing_vs = {v.node_id: v for v in ws.store.list_view_states(canvas_id)}
         saved: list[dict[str, Any]] = []
         for item in req.items:
+            prev = existing_vs.get(item.node_id)
+            pinned_ctx = (
+                item.pinned_to_context
+                if item.pinned_to_context is not None
+                else (prev.pinned_to_context if prev is not None else False)
+            )
             vs = ws.store.upsert_view_state(
                 NodeViewState(
                     canvas_id=canvas_id,
@@ -353,6 +537,7 @@ def create_app(
                     height=item.height,
                     collapsed=item.collapsed,
                     pinned_by_user=item.pinned_by_user,
+                    pinned_to_context=pinned_ctx,
                     color=item.color,
                 )
             )
@@ -366,8 +551,7 @@ def create_app(
     @app.post("/api/canvases/{canvas_id}/pack")
     def pack_canvas(canvas_id: str, req: PackCanvasRequest) -> dict[str, Any]:
         ws = state.workspace
-        if req.actor_id == "human" and not ws.scope.has_role("human", canvas_id, "write"):
-            ws.scope.grant("human", canvas_id, "admin")
+        _ensure_canvas_role(ws, req.actor_id, canvas_id, "write")
         cap, new_rev = ws.composition.pack_canvas(
             req.actor_id,
             canvas_id,
@@ -377,11 +561,26 @@ def create_app(
         )
         return {"capsule": cap.model_dump(mode="json"), "working_rev": new_rev}
 
+    @app.post("/api/canvases/{canvas_id}/compact")
+    def compact_canvas_cluster(canvas_id: str, req: CompactSubcanvasRequest) -> dict[str, Any]:
+        ws = state.workspace
+        _ensure_canvas_role(ws, req.actor_id, canvas_id, "write")
+        return compact_subcanvas(
+            ws,
+            req.actor_id,
+            canvas_id,
+            req.node_ids,
+            subcanvas_title=req.subcanvas_title,
+            purpose=req.purpose,
+            caveats=req.caveats,
+            expected_rev=req.expected_rev,
+        )
+
     @app.post("/api/canvases/{canvas_id}/import")
     def import_capsule(canvas_id: str, req: ImportCapsuleRequest) -> dict[str, Any]:
         ws = state.workspace
+        _ensure_canvas_role(ws, req.actor_id, canvas_id, "write")
         if req.actor_id == "human":
-            ws.scope.grant("human", canvas_id, "admin")
             cap = ws.store.get_capsule(req.capsule_id)
             if not ws.scope.has_role("human", cap.source_canvas_id, "read"):
                 ws.scope.grant("human", cap.source_canvas_id, "read")
@@ -417,49 +616,16 @@ def create_app(
     def trace_impact(canvas_id: str, req: TraceImpactRequest) -> dict[str, Any]:
         """Compute intra-canvas downstream node impact plus cross-canvas capsule cascade."""
         ws = state.workspace
-        ws.store.get_canvas(canvas_id)
-        if req.actor_id == "human" and not ws.scope.has_role("human", canvas_id, "read"):
-            ws.scope.grant("human", canvas_id, "admin")
+        _ensure_canvas_role(ws, req.actor_id, canvas_id, "read")
         nodes = ws.canvas.list_working_nodes(req.actor_id, canvas_id)
         edges = ws.canvas.list_working_edges(req.actor_id, canvas_id)
-        valid_ids = {n.id for n in nodes if n.status != "archived"}
-
-        affected_nodes: list[str] = []
-        affected_edges: list[str] = []
-        if req.node_id and req.node_id in valid_ids:
-            visited: set[str] = {req.node_id}
-            edge_seen: set[str] = set()
-            queue: list[str] = [req.node_id]
-            while queue:
-                current = queue.pop(0)
-                for edge in edges:
-                    if edge.status != "active":
-                        continue
-                    src_parts = edge.src_ref.split(":")
-                    dst_parts = edge.dst_ref.split(":")
-                    src_canvas = src_parts[0].split("@")[0] if src_parts else ""
-                    dst_canvas = dst_parts[0].split("@")[0] if dst_parts else ""
-                    src_id = src_parts[1] if len(src_parts) > 1 else ""
-                    dst_id = dst_parts[1] if len(dst_parts) > 1 else ""
-                    if src_canvas != canvas_id or dst_canvas != canvas_id:
-                        continue
-                    if src_id == current and dst_id in valid_ids:
-                        if edge.id not in edge_seen:
-                            edge_seen.add(edge.id)
-                            affected_edges.append(edge.id)
-                        if dst_id not in visited:
-                            visited.add(dst_id)
-                            affected_nodes.append(dst_id)
-                            queue.append(dst_id)
-
+        affected_nodes, affected_edges, total_nodes, dormant_ratio = trace_canvas_node_impact(
+            nodes, edges, canvas_id, req.node_id
+        )
         affected_canvases = ws.composition.trace_impact(
             canvas_id,
             include_source=req.include_source_canvas,
         )
-        total_nodes = len(valid_ids)
-        source_count = 1 if (req.node_id and req.node_id in valid_ids) else 0
-        dormant = max(0, total_nodes - source_count - len(affected_nodes))
-        dormant_ratio = round(dormant / total_nodes, 4) if total_nodes > 0 else 0.0
         return {
             "source_canvas_id": canvas_id,
             "source_node_id": req.node_id,
@@ -558,9 +724,7 @@ def create_app(
 
     @app.post("/api/artifacts/upload")
     async def upload_workspace_artifact(file: Annotated[UploadFile, File()]) -> dict[str, Any]:
-        raw = await file.read()
-        if len(raw) > 25 * 1024 * 1024:
-            raise HTTPException(status_code=413, detail="Artifact exceeds 25MB limit")
+        raw = await _read_upload_limited(file, _MAX_UPLOAD_BYTES)
         artifacts_dir = state.workspace_dir / "artifacts"
         artifacts_dir.mkdir(parents=True, exist_ok=True)
         filename = sanitize_artifact_filename(file.filename or "artifact.bin", default_ext="")
@@ -614,19 +778,37 @@ def create_app(
         if not candidate.is_relative_to(artifacts_root) or not candidate.is_file():
             raise HTTPException(status_code=404, detail=f"Artifact '{filename}' not found")
         mime, _ = mimetypes.guess_type(candidate.name)
-        headers = {"X-Content-Type-Options": "nosniff"}
-        if candidate.suffix.lower() in {".html", ".htm"}:
-            headers["Content-Security-Policy"] = "sandbox allow-scripts"
+        headers = {
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+        }
+        suffix = candidate.suffix.lower()
+        if suffix in {".html", ".htm"}:
+            headers["Content-Security-Policy"] = (
+                "sandbox allow-scripts; default-src 'none'; "
+                "style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+                "img-src data:; font-src data:; connect-src 'none'"
+            )
+        elif suffix in {".svg", ".xhtml", ".xml"}:
+            headers["Content-Security-Policy"] = (
+                "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+            )
         return FileResponse(candidate, media_type=mime, headers=headers)
 
     @app.post("/api/attachments/code-preview")
     def preview_code_attachment(req: CodePreviewRequest) -> dict[str, Any]:
-        preview = read_code_ref_preview(
-            req.uri,
-            line_start=req.line_start,
-            line_end=req.line_end,
-            base_dir=state.workspace_dir,
-        )
+        try:
+            preview = read_code_ref_preview(
+                req.uri,
+                line_start=req.line_start,
+                line_end=req.line_end,
+                base_dir=state.workspace_dir,
+                allowed_roots=state.allowed_code_roots(),
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
         if not preview["exists"]:
             drift_status = "missing"
         elif not req.expected_sha256:
@@ -655,7 +837,7 @@ def create_app(
     @app.post("/api/corpus/upload")
     async def upload_document(file: Annotated[UploadFile, File()]) -> dict[str, Any]:
         filename = file.filename or "document.txt"
-        raw = await file.read()
+        raw = await _read_upload_limited(file, _MAX_UPLOAD_BYTES)
         corpus_dir = state.workspace_dir / "corpus"
         lower = filename.lower()
         if lower.endswith(".pdf"):
@@ -708,7 +890,7 @@ def create_app(
         ranked = fts_hits
 
         if req.mode == "hybrid" and len(fts_hits) > 1:
-            embedder = _try_get_hybrid_embedder(state.workspace_dir)
+            embedder = _try_get_hybrid_embedder(state)
             if embedder is not None:
                 try:
                     import numpy as np
@@ -764,19 +946,36 @@ def create_app(
     # Provider Gateway Discovery & Live Agent Execution
     # ------------------------------------------------------------------
 
+    @app.get("/api/providers")
+    def list_providers() -> dict[str, Any]:
+        default_provider = _select_default_provider(state)
+        items = []
+        for name, cfg in state.gateway.providers.items():
+            resolved_key = cfg.resolve_api_key(state.gateway.secret_overrides)
+            items.append(
+                {
+                    "name": name,
+                    "base_url": cfg.base_url,
+                    "configured": bool(resolved_key),
+                }
+            )
+        return {"default_provider": default_provider, "providers": items}
+
     @app.get("/api/models")
-    def list_models(provider: str = "magpie") -> dict[str, Any]:
-        if provider not in state.gateway.providers:
-            raise HTTPException(status_code=404, detail=f"Unknown provider '{provider}'")
-        discovered = state.gateway.discover_models(provider)
+    def list_models(provider: str | None = None) -> dict[str, Any]:
+        selected = provider or _select_default_provider(state)
+        if selected not in state.gateway.providers:
+            raise HTTPException(status_code=404, detail=f"Unknown provider '{selected}'")
+        discovered = state.gateway.discover_models(selected)
         return {
-            "provider": provider,
+            "provider": selected,
             "models": [m.model_dump(mode="json") for m in discovered.values()],
         }
 
     @app.post("/api/canvases/{canvas_id}/agent/run")
     async def run_agent_on_canvas(canvas_id: str, req: AgentRunRequest) -> dict[str, Any]:
         ws = state.workspace
+        ws.store.get_canvas(canvas_id)
         ws.scope.grant(req.actor_id, canvas_id, "admin")
         for cvs in ws.store.list_canvases():
             if not ws.scope.has_role(req.actor_id, cvs.id, "read"):
@@ -828,6 +1027,10 @@ def create_app(
             require_approval_for=req.require_approval_for,
             skill_id=req.skill_id,
             json_mode=req.json_mode,
+            include_history=req.include_history,
+            history_since=req.history_since,
+            session_id=req.session_id,
+            focused_node_id=req.focused_node_id,
         )
         return {"run_id": run_id, "status": "running"}
 
@@ -848,6 +1051,10 @@ def create_app(
             require_approval_for=req.require_approval_for,
             skill_id=req.skill_id,
             json_mode=req.json_mode,
+            include_history=req.include_history,
+            history_since=req.history_since,
+            session_id=req.session_id,
+            focused_node_id=req.focused_node_id,
         )
 
         async def _event_generator() -> AsyncIterator[str]:
@@ -860,6 +1067,14 @@ def create_app(
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
+
+    @app.get("/api/canvases/{canvas_id}/agent/sessions")
+    def list_canvas_sessions(canvas_id: str, limit: int = 20) -> list[dict[str, Any]]:
+        """List conversation sessions (with compaction state) for a canvas."""
+        return [
+            s.model_dump(mode="json")
+            for s in state.workspace.runs.list_sessions(canvas_id, limit=limit)
+        ]
 
     @app.get("/api/canvases/{canvas_id}/agent/runs")
     def list_canvas_agent_runs(canvas_id: str, limit: int = 20) -> list[dict[str, Any]]:
@@ -893,13 +1108,38 @@ def create_app(
             req.approval_id,
             approved=req.approved,
             reason=req.reason,
+            approve_all_in_run=req.approve_all_in_run,
         )
         if not resolved:
             raise HTTPException(
                 status_code=404,
                 detail=f"No pending approval '{req.approval_id}' for run '{run_id}'",
             )
-        return {"run_id": run_id, "approval_id": req.approval_id, "approved": req.approved}
+        return {
+            "run_id": run_id,
+            "approval_id": req.approval_id,
+            "approved": req.approved,
+            "approve_all_in_run": req.approve_all_in_run,
+        }
+
+    @app.post("/api/agent/runs/{run_id}/answer")
+    def answer_agent_question(run_id: str, req: AnswerQuestionRequest) -> dict[str, Any]:
+        resolved = state.run_manager.resolve_question(
+            run_id,
+            req.question_id,
+            answers=req.answers,
+            skipped=req.skipped,
+        )
+        if not resolved:
+            raise HTTPException(
+                status_code=404,
+                detail=f"No pending question '{req.question_id}' for run '{run_id}'",
+            )
+        return {
+            "run_id": run_id,
+            "question_id": req.question_id,
+            "skipped": req.skipped,
+        }
 
     # ------------------------------------------------------------------
     # Real-Time WebSocket Event Stream
@@ -907,7 +1147,14 @@ def create_app(
 
     @app.websocket("/ws/events")
     async def ws_events(websocket: WebSocket, token: str | None = None) -> None:
-        if state.auth_token and token != state.auth_token:
+        if not _is_allowed_ws_origin(
+            websocket.headers.get("origin"), websocket.headers.get("host")
+        ):
+            await websocket.close(code=4403)
+            return
+        if state.auth_token and (
+            token is None or not hmac.compare_digest(token, state.auth_token)
+        ):
             await websocket.close(code=4401)
             return
         await state.hub.connect(websocket)

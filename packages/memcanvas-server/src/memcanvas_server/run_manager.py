@@ -10,20 +10,24 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from memcanvas.backends import MemCanvasBackend
+from memcanvas.engine.composition import estimate_tokens
 from memcanvas.runtime import (
     INTERACTIVE_SYSTEM_PROMPT,
     AgentEvent,
     AsyncAgentRuntime,
+    ChatMessage,
     ComposableBackend,
     HITLDecision,
     LLMProvider,
     TaskState,
     ToolCall,
+    UserQuestionResponse,
     build_epistemic_canvas_tools,
     get_skill,
 )
-from memcanvas.storage.run_repo import AgentRunRecord, AgentSpanRecord
+from memcanvas.storage.run_repo import AgentRunRecord, AgentSessionRecord, AgentSpanRecord
 
+from memcanvas_server.memory import read_workspace_memory
 from memcanvas_server.toolsets import build_desktop_acquisition_tools
 
 if TYPE_CHECKING:
@@ -37,10 +41,221 @@ class ActiveRun:
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
     pending_approvals: dict[str, asyncio.Future[HITLDecision]] = field(default_factory=dict)
     pending_approval_meta: dict[str, dict[str, Any]] = field(default_factory=dict)
-    subscribers: set[asyncio.Queue[AgentEvent | None]] = field(default_factory=set)
-    event_log: list[AgentEvent] = field(default_factory=list)
+    pending_questions: dict[str, asyncio.Future[UserQuestionResponse]] = field(
+        default_factory=dict
+    )
+    pending_question_meta: dict[str, dict[str, Any]] = field(default_factory=dict)
+    subscribers: set[asyncio.Queue[tuple[int, AgentEvent] | None]] = field(default_factory=set)
+    event_log: list[tuple[int, AgentEvent]] = field(default_factory=list)
+    next_seq: int = 0
+    auto_approve_rest: bool = False
     done: bool = False
     task: asyncio.Task[None] | None = None
+
+
+def _format_run_action_notes(rec: AgentRunRecord) -> list[str]:
+    notes: list[str] = []
+    for st in rec.traces:
+        for tc in st.get("tool_calls") or []:
+            name = str(tc.get("name") or "")
+            summary = tc.get("summary") or {}
+            if not tc.get("ok"):
+                err = str(tc.get("error") or "")
+                if "HITL rejected" in err:
+                    notes.append(f"Rejected {name}: {err[:140]}")
+                continue
+            if name == "ask_user" and isinstance(summary.get("answers"), list):
+                for ans in summary["answers"]:
+                    if isinstance(ans, dict):
+                        q = str(ans.get("question") or "")
+                        sel = ", ".join(str(x) for x in (ans.get("selected") or []))
+                        other = str(ans.get("other_text") or "").strip()
+                        choice = f"{sel}{' / ' + other if other else ''}".strip(" /")
+                        if q or choice:
+                            notes.append(f"Q: {q} -> User chose: {choice or 'skipped'}")
+            elif name == "create_canvas" and summary.get("canvas_id"):
+                notes.append(
+                    f"Created sub-canvas {summary['canvas_id']} ({summary.get('title', '')})"
+                )
+            elif name == "pack_canvas" and summary.get("capsule_id"):
+                notes.append(
+                    f"Packed canvas {summary.get('canvas_id', '')} -> "
+                    f"capsule {summary['capsule_id']}"
+                )
+            elif name == "import_capsule" and summary.get("capsule_id"):
+                notes.append(
+                    f"Imported capsule {summary['capsule_id']} "
+                    f"as node {summary.get('node_id', '')}"
+                )
+            elif name == "remember_preference":
+                args = tc.get("args") or {}
+                if args.get("note"):
+                    notes.append(f"Saved workspace rule: {str(args['note'])[:120]}")
+    return notes
+
+
+def _compact_runs_deterministically(
+    existing_summary: str,
+    runs_to_compact: list[AgentRunRecord],
+    *,
+    max_chars: int = 2400,
+) -> str:
+    """Codex-style state-preserving compaction retaining options, choices, rejections & IDs."""
+    bullets: list[str] = []
+    if existing_summary.strip():
+        bullets.append(existing_summary.strip())
+
+    for rec in runs_to_compact:
+        lines: list[str] = [
+            f"- Turn ({rec.created_at[:19]}): User asked: {rec.prompt.strip()[:180]}"
+        ]
+        for note in _format_run_action_notes(rec)[:5]:
+            lines.append(f"  - {note}")
+        ans = rec.final_answer.strip()
+        if ans:
+            # Keep structured headings / option bullets first so proposed options survive compaction
+            key_lines = [
+                ln.strip()
+                for ln in ans.splitlines()
+                if ln.strip()
+                and (
+                    ln.lstrip().startswith(("#", "-", "*", "1.", "2.", "3.", "方案"))
+                    or "方案" in ln
+                )
+            ]
+            condensed = " | ".join(key_lines[:5]) if key_lines else ans.splitlines()[0]
+            lines.append(f"  - Agent output: {condensed[:360]}")
+        bullets.append("\n".join(lines))
+
+    merged = "\n".join(bullets)
+    if len(merged) <= max_chars:
+        return merged
+    # Preserve the header/newest turns if total exceeds max_chars
+    return merged[-max_chars:].lstrip()
+
+
+def _resolve_or_create_session(
+    ws: Any,
+    canvas_id: str,
+    *,
+    session_id: str | None,
+    history_since: str | None,
+    prompt: str,
+) -> AgentSessionRecord:
+    if session_id:
+        try:
+            sess = ws.runs.get_session(session_id)
+            if sess.canvas_id == canvas_id:
+                return sess
+        except Exception:
+            pass
+
+    if not history_since:
+        existing = ws.runs.list_sessions(canvas_id, limit=1)
+        if existing:
+            return existing[0]
+
+    new_id = session_id or f"sess_{uuid.uuid4().hex[:10]}"
+    return ws.runs.create_session(new_id, canvas_id, title=prompt.strip()[:60])
+
+
+def _build_session_conversation_history(
+    ws: Any,
+    canvas_id: str,
+    session: AgentSessionRecord | None,
+    *,
+    include_history: bool,
+    history_since: str | None,
+    recent_keep: int = 3,
+    session_token_budget: int = 4200,
+) -> list[ChatMessage]:
+    """Reconstruct compacted summary + recent verbatim turns for Codex/dsh-style continuity."""
+    if not include_history:
+        return []
+
+    raw_runs = (
+        ws.runs.list_runs(canvas_id, limit=25, session_id=session.id)
+        if session is not None
+        else []
+    )
+    # Backward-compatible fallback for legacy runs created before agent_sessions existed
+    if not raw_runs:
+        raw_runs = [
+            r for r in ws.runs.list_runs(canvas_id, limit=12) if r.session_id is None
+        ]
+
+    chronological: list[AgentRunRecord] = []
+    for rec in reversed(raw_runs):
+        if rec.status not in {"completed", "cancelled"}:
+            continue
+        if history_since and rec.created_at < history_since:
+            continue
+        if not rec.final_answer.strip() and not rec.traces:
+            continue
+        chronological.append(rec)
+
+    compacted_summary = session.compacted_summary.strip() if session else ""
+    if session and session.compacted_until_run_id:
+        until_idx = next(
+            (i for i, r in enumerate(chronological) if r.id == session.compacted_until_run_id),
+            -1,
+        )
+        if until_idx >= 0:
+            chronological = chronological[until_idx + 1 :]
+
+    # If uncompacted turns exceed recent_keep or token budget, compact older ones incrementally
+    def _estimate_rec_tokens(rec: AgentRunRecord) -> int:
+        return estimate_tokens(rec.prompt[:1500]) + estimate_tokens(rec.final_answer[:2800]) + 60
+
+    split_idx = max(0, len(chronological) - recent_keep)
+    while (
+        split_idx < len(chronological) - 1
+        and sum(_estimate_rec_tokens(r) for r in chronological[split_idx:]) > session_token_budget
+    ):
+        split_idx += 1
+
+    if split_idx > 0 and session is not None:
+        to_compact = chronological[:split_idx]
+        compacted_summary = _compact_runs_deterministically(compacted_summary, to_compact)
+        ws.runs.update_session(
+            session.id,
+            compacted_summary=compacted_summary,
+            compacted_until_run_id=to_compact[-1].id,
+        )
+        chronological = chronological[split_idx:]
+    elif split_idx > 0:
+        to_compact = chronological[:split_idx]
+        compacted_summary = _compact_runs_deterministically(compacted_summary, to_compact)
+        chronological = chronological[split_idx:]
+
+    messages: list[ChatMessage] = []
+    if compacted_summary:
+        messages.append(
+            ChatMessage(
+                role="system",
+                content=f"## Compacted Earlier Conversation Summary\n{compacted_summary}",
+            )
+        )
+
+    for rec in chronological:
+        prompt_text = rec.prompt.strip()
+        if not prompt_text:
+            continue
+        messages.append(ChatMessage(role="user", content=prompt_text[:1500]))
+
+        parts: list[str] = []
+        action_notes = _format_run_action_notes(rec)
+        if action_notes:
+            parts.append("[Prior Turn Actions]\n" + "\n".join(action_notes[:8]))
+        if rec.final_answer.strip():
+            parts.append(rec.final_answer.strip()[:2800])
+        elif action_notes:
+            parts.append("(Executed tools without additional text response.)")
+        else:
+            parts.append("(Previous turn ended before generating text.)")
+
+        messages.append(ChatMessage(role="assistant", content="\n\n".join(parts)))
+    return messages
 
 
 class RunManager:
@@ -60,20 +275,41 @@ class RunManager:
         provider_name: str = "magpie",
         reasoning_effort: str | None = None,
         working_budget: int = 800,
-        max_steps: int = 6,
+        max_steps: int = 12,
         query: str | None = None,
         permission_mode: str = "auto",
         require_approval_for: list[str] | None = None,
         skill_id: str | None = None,
         json_mode: bool = False,
+        include_history: bool = True,
+        history_since: str | None = None,
+        session_id: str | None = None,
+        focused_node_id: str | None = None,
         provider_override: LLMProvider | None = None,
     ) -> str:
         ws = self._state.workspace
+        ws_dir = self._state.workspace_dir
         ws.store.get_canvas(canvas_id)
         ws.scope.grant(actor_id, canvas_id, "admin")
         for cvs in ws.store.list_canvases():
             if not ws.scope.has_role(actor_id, cvs.id, "read"):
                 ws.scope.grant(actor_id, cvs.id, "read")
+
+        active_session = _resolve_or_create_session(
+            ws,
+            canvas_id,
+            session_id=session_id,
+            history_since=history_since,
+            prompt=prompt,
+        )
+        prior_history = _build_session_conversation_history(
+            ws,
+            canvas_id,
+            active_session,
+            include_history=include_history,
+            history_since=history_since,
+        )
+        workspace_memory = read_workspace_memory(ws_dir)
 
         run_id = f"run_{uuid.uuid4().hex[:12]}"
         created_at = datetime.now(UTC).isoformat()
@@ -81,6 +317,7 @@ class RunManager:
             AgentRunRecord(
                 id=run_id,
                 canvas_id=canvas_id,
+                session_id=active_session.id,
                 actor_id=actor_id,
                 model=model,
                 prompt=prompt,
@@ -93,9 +330,15 @@ class RunManager:
                     "require_approval_for": list(require_approval_for or []),
                     "skill_id": skill_id,
                     "json_mode": json_mode,
+                    "session_id": active_session.id,
+                    "focused_node_id": focused_node_id,
                 },
                 created_at=created_at,
             )
+        )
+        ws.runs.update_session(
+            active_session.id,
+            turn_count=active_session.turn_count + 1,
         )
 
         active = ActiveRun(run_id=run_id, canvas_id=canvas_id)
@@ -121,7 +364,9 @@ class RunManager:
                     base_backend,
                     extra_tools=[
                         *build_epistemic_canvas_tools(ws),
-                        *build_desktop_acquisition_tools(self._state),
+                        *build_desktop_acquisition_tools(
+                            self._state, workspace=ws, workspace_dir=ws_dir
+                        ),
                     ],
                     read_only=(permission_mode == "read-only"),
                 )
@@ -130,7 +375,7 @@ class RunManager:
                     effective_approval_tools |= set(backend.mutating_tool_names())
                 effective_system_prompt = INTERACTIVE_SYSTEM_PROMPT
                 if skill_id:
-                    skill = get_skill(skill_id, workspace_dir=self._state.workspace_dir)
+                    skill = get_skill(skill_id, workspace_dir=ws_dir)
                     if skill is not None:
                         effective_system_prompt = (
                             f"{INTERACTIVE_SYSTEM_PROMPT}\n\n{skill.prompt_guidance}"
@@ -145,6 +390,12 @@ class RunManager:
                 )
 
                 async def _approval_handler(approval_id: str, call: ToolCall) -> HITLDecision:
+                    if active.auto_approve_rest:
+                        return HITLDecision(
+                            approval_id=approval_id,
+                            approved=True,
+                            approve_all_in_run=True,
+                        )
                     loop = asyncio.get_running_loop()
                     fut: asyncio.Future[HITLDecision] = loop.create_future()
                     active.pending_approvals[approval_id] = fut
@@ -160,6 +411,23 @@ class RunManager:
                         active.pending_approvals.pop(approval_id, None)
                         active.pending_approval_meta.pop(approval_id, None)
 
+                async def _question_handler(
+                    question_id: str, call: ToolCall
+                ) -> UserQuestionResponse:
+                    loop = asyncio.get_running_loop()
+                    fut: asyncio.Future[UserQuestionResponse] = loop.create_future()
+                    active.pending_questions[question_id] = fut
+                    active.pending_question_meta[question_id] = {
+                        "question_id": question_id,
+                        "call_id": call.id,
+                        "questions": call.arguments.get("questions") or [],
+                    }
+                    try:
+                        return await fut
+                    finally:
+                        active.pending_questions.pop(question_id, None)
+                        active.pending_question_meta.pop(question_id, None)
+
                 def _record_span(span_dict: dict[str, Any]) -> None:
                     ws.runs.record_span(AgentSpanRecord.model_validate(span_dict))
 
@@ -170,13 +438,17 @@ class RunManager:
                         task_id=run_id,
                         canvas_id=canvas_id,
                         query=query or prompt,
+                        focused_node_id=focused_node_id,
                     ),
                     task_prompt=prompt,
                     working_budget=working_budget,
                     max_steps=max_steps,
+                    conversation_history=prior_history,
+                    workspace_memory_text=workspace_memory,
                     cancel_event=active.cancel_event,
                     require_approval_for=effective_approval_tools,
                     approval_handler=_approval_handler,
+                    question_handler=_question_handler,
                     on_span=_record_span,
                     json_mode=json_mode,
                 ):
@@ -208,23 +480,44 @@ class RunManager:
                     payload={"error": str(exc)},
                 )
                 self._dispatch(active, fail_ev)
-                ws.runs.update_run(
-                    run_id,
-                    status="failed",
-                    terminated_reason=str(exc),
-                )
+                try:
+                    ws.runs.update_run(
+                        run_id,
+                        status="failed",
+                        terminated_reason=str(exc),
+                    )
+                except Exception:
+                    pass
             finally:
                 active.done = True
                 for q in list(active.subscribers):
                     q.put_nowait(None)
+                # Drop raw streaming deltas after completion and cap retained completed runs.
+                active.event_log = [
+                    (seq, ev) for seq, ev in active.event_log if ev.event_type != "llm.delta"
+                ]
+                self._prune_completed_runs()
 
         active.task = asyncio.create_task(_runner(), name=f"memcanvas-agent-{run_id}")
         return run_id
 
+    def _prune_completed_runs(self, max_retained: int = 32) -> None:
+        completed = [
+            rid
+            for rid, run in self._active.items()
+            if run.done and not run.subscribers
+        ]
+        if len(completed) <= max_retained:
+            return
+        for rid in completed[:-max_retained]:
+            self._active.pop(rid, None)
+
     def _dispatch(self, active: ActiveRun, event: AgentEvent) -> None:
-        active.event_log.append(event)
+        active.next_seq += 1
+        entry = (active.next_seq, event)
+        active.event_log.append(entry)
         for q in list(active.subscribers):
-            q.put_nowait(event)
+            q.put_nowait(entry)
         # Mirror high-level agent lifecycle events onto the shared WebSocket hub.
         if event.event_type != "llm.delta":
             self._state.hub.publish_raw(
@@ -239,21 +532,44 @@ class RunManager:
         active = self._active.get(run_id)
         if active is None:
             return
-        queue: asyncio.Queue[AgentEvent | None] = asyncio.Queue()
-        # Replay events already emitted before subscriber attached.
-        for past in list(active.event_log):
-            yield past
-        if active.done:
-            return
-        active.subscribers.add(queue)
+        queue: asyncio.Queue[tuple[int, AgentEvent] | None] = asyncio.Queue()
+        # Subscribe BEFORE replay snapshot so concurrent events during replay are never lost.
+        if not active.done:
+            active.subscribers.add(queue)
+        last_yielded_seq = 0
         try:
+            for seq, past in list(active.event_log):
+                last_yielded_seq = seq
+                yield past
+            if active.done:
+                return
             while True:
-                ev = await queue.get()
-                if ev is None:
+                item = await queue.get()
+                if item is None:
                     break
+                seq, ev = item
+                if seq <= last_yielded_seq:
+                    continue
+                last_yielded_seq = seq
                 yield ev
         finally:
             active.subscribers.discard(queue)
+            if active.done:
+                self._prune_completed_runs()
+
+    def cancel_all_runs(self, *, clear_finished: bool = False) -> int:
+        cancelled = 0
+        for rid, active in list(self._active.items()):
+            if not active.done:
+                if self.cancel_run(rid):
+                    cancelled += 1
+                if active.task is not None and not active.task.done():
+                    active.task.cancel()
+        if clear_finished:
+            for rid, active in list(self._active.items()):
+                if active.done or active.cancel_event.is_set():
+                    self._active.pop(rid, None)
+        return cancelled
 
     def cancel_run(self, run_id: str) -> bool:
         active = self._active.get(run_id)
@@ -263,6 +579,9 @@ class RunManager:
         for fut in list(active.pending_approvals.values()):
             if not fut.done():
                 fut.cancel()
+        for qfut in list(active.pending_questions.values()):
+            if not qfut.done():
+                qfut.cancel()
         return True
 
     def resolve_approval(
@@ -272,6 +591,7 @@ class RunManager:
         *,
         approved: bool,
         reason: str = "",
+        approve_all_in_run: bool = False,
     ) -> bool:
         active = self._active.get(run_id)
         if active is None:
@@ -279,7 +599,16 @@ class RunManager:
         fut = active.pending_approvals.get(approval_id)
         if fut is None or fut.done():
             return False
-        fut.set_result(HITLDecision(approval_id=approval_id, approved=approved, reason=reason))
+        if approved and approve_all_in_run:
+            active.auto_approve_rest = True
+        fut.set_result(
+            HITLDecision(
+                approval_id=approval_id,
+                approved=approved,
+                reason=reason,
+                approve_all_in_run=approve_all_in_run,
+            )
+        )
         return True
 
     def pending_approvals(self, run_id: str) -> list[dict[str, Any]]:
@@ -287,3 +616,26 @@ class RunManager:
         if active is None:
             return []
         return list(active.pending_approval_meta.values())
+
+    def resolve_question(
+        self,
+        run_id: str,
+        question_id: str,
+        *,
+        answers: list[dict[str, Any]],
+        skipped: bool = False,
+    ) -> bool:
+        active = self._active.get(run_id)
+        if active is None:
+            return False
+        fut = active.pending_questions.get(question_id)
+        if fut is None or fut.done():
+            return False
+        fut.set_result(
+            UserQuestionResponse(
+                question_id=question_id,
+                answers=answers,
+                skipped=skipped,
+            )
+        )
+        return True

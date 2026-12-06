@@ -39,8 +39,10 @@ _BUILTIN_SKILLS: tuple[SkillTemplate, ...] = (
             "with line ranges & sha256) as `artifact` nodes linked via `implements`.\n"
             "4. Capture critical trade-offs as `decision` nodes and platform/performance "
             "redlines as `evidence` nodes linked via `qualifies`.\n"
-            "5. Pack completed subsystem canvases into versioned Capsules (`@v1`) and run "
-            "`lint_canvas` + `trace_impact` whenever requirements or mounted code drift."
+            "5. Modularize large subsystems cleanly: use `create_canvas` to spin out a dedicated "
+            "sub-canvas for detailed subsystem design, `mutate_graph` inside it, `pack_canvas` "
+            "to freeze a versioned Capsule (`@v1`), and `import_capsule` back into the root "
+            "architecture canvas. Run `lint_canvas` + `trace_impact` when requirements drift."
         ),
     ),
     SkillTemplate(

@@ -812,16 +812,16 @@ def seed_media_app_demo(
     )
 
     for vs in [
-        NodeViewState(canvas_id="media_app_arch", node_id="art_player_ui", x=40, y=30),
-        NodeViewState(canvas_id="media_app_arch", node_id="art_mini_html", x=410, y=60),
-        NodeViewState(canvas_id="media_app_arch", node_id="m_ui_layer", x=220, y=420),
-        NodeViewState(canvas_id="media_app_arch", node_id="cap_playback", x=220, y=620),
-        NodeViewState(canvas_id="media_app_arch", node_id="m_cache_sync", x=220, y=840),
-        NodeViewState(canvas_id="media_playback_engine", node_id="n_ref_media3", x=40, y=40),
-        NodeViewState(canvas_id="media_playback_engine", node_id="n_ref_just_audio", x=390, y=40),
-        NodeViewState(canvas_id="media_playback_engine", node_id="n_ev_ios_bg", x=740, y=40),
-        NodeViewState(canvas_id="media_playback_engine", node_id="n_dec_unified_fsm", x=280, y=270),
-        NodeViewState(canvas_id="media_playback_engine", node_id="n_code_controller", x=280, y=490),
+        NodeViewState(canvas_id="media_app_arch", node_id="art_player_ui", x=20, y=20),
+        NodeViewState(canvas_id="media_app_arch", node_id="art_mini_html", x=390, y=50),
+        NodeViewState(canvas_id="media_app_arch", node_id="m_ui_layer", x=210, y=365),
+        NodeViewState(canvas_id="media_app_arch", node_id="cap_playback", x=40, y=560),
+        NodeViewState(canvas_id="media_app_arch", node_id="m_cache_sync", x=415, y=615),
+        NodeViewState(canvas_id="media_playback_engine", node_id="n_ref_media3", x=20, y=30),
+        NodeViewState(canvas_id="media_playback_engine", node_id="n_ref_just_audio", x=360, y=30),
+        NodeViewState(canvas_id="media_playback_engine", node_id="n_ev_ios_bg", x=700, y=30),
+        NodeViewState(canvas_id="media_playback_engine", node_id="n_dec_unified_fsm", x=260, y=250),
+        NodeViewState(canvas_id="media_playback_engine", node_id="n_code_controller", x=260, y=460),
     ]:
         ws.store.upsert_view_state(vs)
 

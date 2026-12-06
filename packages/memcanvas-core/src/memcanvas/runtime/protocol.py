@@ -28,6 +28,7 @@ class TaskState(BaseModel):
     canvas_id: str
     query: str
     step: int = 0
+    focused_node_id: str | None = None
     expanded_capsule_ids: list[str] = Field(default_factory=list)
     unexpanded_nested_capsule_ids: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)

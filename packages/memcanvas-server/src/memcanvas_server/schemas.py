@@ -8,6 +8,7 @@ from memcanvas.domain.models import (
     Attachment,
     CapsuleContract,
     EdgeRelation,
+    EdgeStatus,
     NodeKind,
     NodeProgress,
     NodeStatus,
@@ -36,7 +37,7 @@ class UpsertNodeRequest(BaseModel):
     status: NodeStatus = "active"
     progress: NodeProgress | None = None
     attachments: list[Attachment] | None = None
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    metadata: dict[str, Any] | None = None
     actor_id: str = "human"
 
 
@@ -66,6 +67,14 @@ class LinkEdgesRequest(BaseModel):
     actor_id: str = "human"
 
 
+class UpdateEdgeRequest(BaseModel):
+    expected_rev: int
+    relation: EdgeRelation | None = None
+    rationale: str | None = None
+    status: EdgeStatus | None = None
+    actor_id: str = "human"
+
+
 class ViewStateItem(BaseModel):
     node_id: str
     x: float
@@ -74,6 +83,7 @@ class ViewStateItem(BaseModel):
     height: float | None = None
     collapsed: bool = False
     pinned_by_user: bool = True
+    pinned_to_context: bool | None = None
     color: str | None = None
 
 
@@ -86,6 +96,15 @@ class PackCanvasRequest(BaseModel):
     expected_rev: int
     contract: CapsuleContract
     commit_msg: str = "pack_canvas"
+    actor_id: str = "human"
+
+
+class CompactSubcanvasRequest(BaseModel):
+    node_ids: list[str] = Field(min_length=2)
+    subcanvas_title: str | None = None
+    purpose: str | None = None
+    caveats: list[str] | None = None
+    expected_rev: int | None = None
     actor_id: str = "human"
 
 
@@ -126,11 +145,15 @@ class AgentRunRequest(BaseModel):
     model: str = "deepseek-v3.2"
     reasoning_effort: str | None = "none"
     working_budget: int = 800
-    max_steps: int = 6
+    max_steps: int = 12
     permission_mode: Literal["read-only", "ask", "auto"] = "auto"
     require_approval_for: list[str] = Field(default_factory=list)
     skill_id: str | None = None
     json_mode: bool = False
+    include_history: bool = True
+    history_since: str | None = None
+    session_id: str | None = None
+    focused_node_id: str | None = None
     actor_id: str = "human"
 
 
@@ -138,6 +161,13 @@ class ApproveToolRequest(BaseModel):
     approval_id: str = Field(min_length=1)
     approved: bool
     reason: str = ""
+    approve_all_in_run: bool = False
+
+
+class AnswerQuestionRequest(BaseModel):
+    question_id: str = Field(min_length=1)
+    answers: list[dict[str, Any]] = Field(default_factory=list)
+    skipped: bool = False
 
 
 class IngestArxivRequest(BaseModel):

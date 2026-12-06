@@ -29,9 +29,21 @@ class AgentSpanRecord(BaseModel):
     error: str | None = None
 
 
+class AgentSessionRecord(BaseModel):
+    id: str
+    canvas_id: str
+    title: str = ""
+    compacted_summary: str = ""
+    compacted_until_run_id: str | None = None
+    turn_count: int = 0
+    created_at: str
+    updated_at: str
+
+
 class AgentRunRecord(BaseModel):
     id: str
     canvas_id: str
+    session_id: str | None = None
     actor_id: str
     model: str
     prompt: str
@@ -71,19 +83,117 @@ class RunRepository:
     def __init__(self, store: SQLiteStore) -> None:
         self._store = store
 
+    def create_session(
+        self,
+        session_id: str,
+        canvas_id: str,
+        *,
+        title: str = "",
+    ) -> AgentSessionRecord:
+        now_iso = datetime.now(UTC).isoformat()
+        rec = AgentSessionRecord(
+            id=session_id,
+            canvas_id=canvas_id,
+            title=title,
+            compacted_summary="",
+            compacted_until_run_id=None,
+            turn_count=0,
+            created_at=now_iso,
+            updated_at=now_iso,
+        )
+        with self._store.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO agent_sessions (
+                    id, canvas_id, title, compacted_summary, compacted_until_run_id,
+                    turn_count, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rec.id,
+                    rec.canvas_id,
+                    rec.title,
+                    rec.compacted_summary,
+                    rec.compacted_until_run_id,
+                    rec.turn_count,
+                    rec.created_at,
+                    rec.updated_at,
+                ),
+            )
+        return rec
+
+    def get_session(self, session_id: str) -> AgentSessionRecord:
+        with self._store._lock:
+            row = self._store._conn.execute(
+                "SELECT * FROM agent_sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+        if row is None:
+            raise NotFoundError(
+                f"Agent session '{session_id}' not found",
+                details={"session_id": session_id},
+            )
+        return self._row_to_session(row)
+
+    def list_sessions(self, canvas_id: str, limit: int = 20) -> list[AgentSessionRecord]:
+        with self._store._lock:
+            rows = self._store._conn.execute(
+                """
+                SELECT * FROM agent_sessions
+                WHERE canvas_id = ?
+                ORDER BY updated_at DESC
+                LIMIT ?
+                """,
+                (canvas_id, limit),
+            ).fetchall()
+        return [self._row_to_session(r) for r in rows]
+
+    def update_session(
+        self,
+        session_id: str,
+        *,
+        title: str | None = None,
+        compacted_summary: str | None = None,
+        compacted_until_run_id: str | None = None,
+        turn_count: int | None = None,
+    ) -> AgentSessionRecord:
+        existing = self.get_session(session_id)
+        now_iso = datetime.now(UTC).isoformat()
+        next_title = title if title is not None else existing.title
+        next_summary = (
+            compacted_summary if compacted_summary is not None else existing.compacted_summary
+        )
+        next_until = (
+            compacted_until_run_id
+            if compacted_until_run_id is not None
+            else existing.compacted_until_run_id
+        )
+        next_turns = turn_count if turn_count is not None else existing.turn_count
+        with self._store.transaction() as conn:
+            conn.execute(
+                """
+                UPDATE agent_sessions
+                SET title = ?, compacted_summary = ?, compacted_until_run_id = ?,
+                    turn_count = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (next_title, next_summary, next_until, next_turns, now_iso, session_id),
+            )
+        return self.get_session(session_id)
+
     def create_run(self, record: AgentRunRecord) -> AgentRunRecord:
         with self._store.transaction() as conn:
             conn.execute(
                 """
                 INSERT INTO agent_runs (
-                    id, canvas_id, actor_id, model, prompt, status, final_answer,
+                    id, canvas_id, session_id, actor_id, model, prompt, status, final_answer,
                     steps_taken, terminated_reason, cost_json, traces_json, config_json,
                     created_at, finished_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record.id,
                     record.canvas_id,
+                    record.session_id,
                     record.actor_id,
                     record.model,
                     record.prompt,
@@ -132,7 +242,10 @@ class RunRepository:
                 ),
             )
             if cur.rowcount == 0:
-                raise NotFoundError("agent_run", run_id)
+                raise NotFoundError(
+                    f"Agent run '{run_id}' not found",
+                    details={"run_id": run_id},
+                )
         return self.get_run(run_id)
 
     def get_run(self, run_id: str) -> AgentRunRecord:
@@ -141,12 +254,31 @@ class RunRepository:
                 "SELECT * FROM agent_runs WHERE id = ?", (run_id,)
             ).fetchone()
         if row is None:
-            raise NotFoundError("agent_run", run_id)
+            raise NotFoundError(
+                f"Agent run '{run_id}' not found",
+                details={"run_id": run_id},
+            )
         return self._row_to_run(row)
 
-    def list_runs(self, canvas_id: str | None = None, limit: int = 30) -> list[AgentRunRecord]:
+    def list_runs(
+        self,
+        canvas_id: str | None = None,
+        limit: int = 30,
+        *,
+        session_id: str | None = None,
+    ) -> list[AgentRunRecord]:
         with self._store._lock:
-            if canvas_id:
+            if canvas_id and session_id:
+                rows = self._store._conn.execute(
+                    """
+                    SELECT * FROM agent_runs
+                    WHERE canvas_id = ? AND session_id = ?
+                    ORDER BY created_at DESC
+                    LIMIT ?
+                    """,
+                    (canvas_id, session_id, limit),
+                ).fetchall()
+            elif canvas_id:
                 rows = self._store._conn.execute(
                     """
                     SELECT * FROM agent_runs
@@ -309,10 +441,25 @@ class RunRepository:
         }
 
     @staticmethod
+    def _row_to_session(row: Any) -> AgentSessionRecord:
+        return AgentSessionRecord(
+            id=row["id"],
+            canvas_id=row["canvas_id"],
+            title=row["title"],
+            compacted_summary=row["compacted_summary"],
+            compacted_until_run_id=row["compacted_until_run_id"],
+            turn_count=int(row["turn_count"]),
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+    @staticmethod
     def _row_to_run(row: Any) -> AgentRunRecord:
+        keys = row.keys()
         return AgentRunRecord(
             id=row["id"],
             canvas_id=row["canvas_id"],
+            session_id=row["session_id"] if "session_id" in keys else None,
             actor_id=row["actor_id"],
             model=row["model"],
             prompt=row["prompt"],

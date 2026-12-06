@@ -5,6 +5,8 @@ from memcanvas.runtime.async_runtime import (
     ApprovalHandler,
     AsyncAgentRuntime,
     HITLDecision,
+    QuestionHandler,
+    UserQuestionResponse,
 )
 from memcanvas.runtime.cost import CostSummary, CostTracker
 from memcanvas.runtime.gateway import (
@@ -52,12 +54,14 @@ __all__ = [
     "OpenAICompatibleProvider",
     "ProviderConfig",
     "ProviderGateway",
+    "QuestionHandler",
     "RegisteredTool",
     "SkillTemplate",
     "StepTrace",
     "StreamChunk",
     "TaskState",
     "ToolCall",
+    "UserQuestionResponse",
     "ToolResult",
     "ToolSpec",
     "build_epistemic_canvas_tools",

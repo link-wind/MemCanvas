@@ -94,6 +94,19 @@ def _split_paragraphs_into_chunks(
     return chunks
 
 
+def _safe_corpus_filename(filename: str | None, fallback: str) -> str:
+    """Restrict corpus filenames to a single sanitized basename inside corpus/."""
+    if not filename:
+        return fallback
+    leaf = Path(filename.replace("\\", "/")).name
+    if not leaf or leaf in {".", ".."}:
+        return fallback
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", leaf).strip("._")
+    if not cleaned:
+        return fallback
+    return cleaned[:120]
+
+
 def ingest_markdown_text(
     store: SQLiteStore,
     corpus_dir: Path,
@@ -108,9 +121,12 @@ def ingest_markdown_text(
 ) -> tuple[Document, list[DocChunk]]:
     """Save Markdown/plain text into corpus/ and index section chunks into SQLite FTS5."""
     corpus_dir.mkdir(parents=True, exist_ok=True)
+    corpus_root = corpus_dir.resolve()
     did = doc_id or _slug_doc_id("doc", title)
-    fname = filename or f"{did}.md"
-    out_file = corpus_dir / fname
+    fname = _safe_corpus_filename(filename, f"{did}.md")
+    out_file = (corpus_root / fname).resolve()
+    if not out_file.is_relative_to(corpus_root):
+        raise ValueError(f"Unsafe corpus filename rejected: {filename!r}")
     out_file.write_text(text, encoding="utf-8")
 
     chunks = _split_paragraphs_into_chunks(text, doc_id=did, page_no=1, default_section="Overview")
@@ -120,7 +136,7 @@ def ingest_markdown_text(
         authors=authors or [],
         source_type="text" if source_type == "text" else "markdown",
         source_uri=source_uri,
-        file_path=str(out_file.relative_to(corpus_dir.parent)),
+        file_path=str(out_file.relative_to(corpus_root.parent)),
         page_count=1,
     )
     store.save_document(doc, chunks)
@@ -436,9 +452,37 @@ def _validate_public_http_url(url: str) -> urllib.parse.ParseResult:
         raise ValueError(f"Cannot resolve host '{host}': {exc}") from exc
     for info in infos:
         ip = ipaddress.ip_address(info[4][0])
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        if (
+            not ip.is_global
+            or ip.is_multicast
+            or ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_reserved
+            or ip.is_unspecified
+        ):
             raise ValueError(f"Blocked non-public IP target '{ip}' for URL: {url}")
     return parsed
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Re-validate every HTTP redirect hop against public-IP SSRF rules."""
+
+    max_redirections = 5
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        _validate_public_http_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def html_to_markdown(html: str) -> tuple[str, str]:
@@ -466,7 +510,8 @@ def ingest_webpage(
             url.strip(),
             headers={"User-Agent": "MemCanvas/0.1 (+https://github.com/memcanvas)"},
         )
-        with urllib.request.urlopen(req, timeout=timeout_seconds) as res:
+        opener = urllib.request.build_opener(_SafeRedirectHandler())
+        with opener.open(req, timeout=timeout_seconds) as res:
             body_bytes = res.read(max_bytes + 1)[:max_bytes]
             content_type = res.headers.get("Content-Type", "")
         decoded = body_bytes.decode("utf-8", errors="replace")

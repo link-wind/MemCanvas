@@ -135,6 +135,7 @@ CREATE TABLE IF NOT EXISTS canvas_view_state (
     height REAL,
     collapsed INTEGER NOT NULL DEFAULT 0,
     pinned_by_user INTEGER NOT NULL DEFAULT 0,
+    pinned_to_context INTEGER NOT NULL DEFAULT 0,
     color TEXT,
     PRIMARY KEY (canvas_id, node_id),
     FOREIGN KEY (canvas_id) REFERENCES canvases(id) ON DELETE CASCADE
@@ -204,9 +205,24 @@ CREATE VIRTUAL TABLE IF NOT EXISTS fts_chunks USING fts5(
     tokenize='unicode61'
 );
 
+CREATE TABLE IF NOT EXISTS agent_sessions (
+    id TEXT PRIMARY KEY,
+    canvas_id TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    compacted_summary TEXT NOT NULL DEFAULT '',
+    compacted_until_run_id TEXT,
+    turn_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_sessions_canvas_updated
+    ON agent_sessions(canvas_id, updated_at DESC);
+
 CREATE TABLE IF NOT EXISTS agent_runs (
     id TEXT PRIMARY KEY,
     canvas_id TEXT NOT NULL,
+    session_id TEXT,
     actor_id TEXT NOT NULL,
     model TEXT NOT NULL,
     prompt TEXT NOT NULL,

@@ -72,6 +72,9 @@ class MemCanvasBackend:
                 if self.policy.enable_session_aware_hint_suppression
                 else ()
             ),
+            focused_node_ids=(
+                [task_state.focused_node_id] if task_state.focused_node_id else ()
+            ),
         )
 
     def get_tool_specs(self, agent_id: str) -> list[ToolSpec]:
@@ -220,31 +223,80 @@ class MemCanvasBackend:
             ToolSpec(
                 name="pack_canvas",
                 description=(
-                    "Freeze an immutable snapshot of canvas_id and publish a Capsule "
-                    "with an explicit interface contract."
+                    "Freeze an immutable snapshot of canvas_id and publish a versioned Capsule "
+                    "with an interface contract (purpose, exported_node_ids, key_claims, "
+                    "caveats_and_assumptions). Omit expected_rev to use current canvas rev; then "
+                    "call import_capsule to mount the Capsule onto a parent architecture canvas."
                 ),
                 parameters_schema={
                     "type": "object",
                     "properties": {
                         "canvas_id": {"type": "string"},
                         "expected_rev": {"type": "integer"},
-                        "contract": {"type": "object"},
                         "commit_msg": {"type": "string"},
+                        "contract": {
+                            "type": "object",
+                            "properties": {
+                                "purpose": {"type": "string"},
+                                "exported_node_ids": {
+                                    "type": "array",
+                                    "items": {"type": "string"},
+                                },
+                                "key_claims": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "statement": {"type": "string"},
+                                            "evidence_node_ids": {
+                                                "type": "array",
+                                                "items": {"type": "string"},
+                                            },
+                                        },
+                                        "required": ["statement"],
+                                    },
+                                },
+                                "caveats_and_assumptions": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "condition": {"type": "string"},
+                                            "source_node_ids": {
+                                                "type": "array",
+                                                "items": {"type": "string"},
+                                            },
+                                        },
+                                        "required": ["condition"],
+                                    },
+                                },
+                                "open_questions": {
+                                    "type": "array",
+                                    "items": {"type": "string"},
+                                },
+                            },
+                            "required": ["purpose"],
+                        },
                     },
-                    "required": ["canvas_id", "expected_rev", "contract"],
+                    "required": ["canvas_id"],
                 },
             ),
             ToolSpec(
                 name="import_capsule",
-                description="Import an immutable Capsule into target_canvas_id as a capsule node.",
+                description=(
+                    "Import an immutable Capsule into target_canvas_id as a capsule node. "
+                    "Omit expected_rev to use current target_canvas_id rev, then connect the "
+                    "returned node_id to sibling modules via mutate_graph."
+                ),
                 parameters_schema={
                     "type": "object",
                     "properties": {
                         "target_canvas_id": {"type": "string"},
                         "capsule_id": {"type": "string"},
                         "expected_rev": {"type": "integer"},
+                        "node_id": {"type": "string"},
                     },
-                    "required": ["target_canvas_id", "capsule_id", "expected_rev"],
+                    "required": ["target_canvas_id", "capsule_id"],
                 },
             ),
         ]
@@ -461,17 +513,56 @@ class MemCanvasBackend:
             }
 
         if tool_name == "pack_canvas":
-            contract = CapsuleContract.model_validate(args["contract"])
+            cvs = self.workspace.canvas.get_canvas(agent_id, args["canvas_id"])
+            expected_rev = (
+                int(args["expected_rev"])
+                if args.get("expected_rev") is not None
+                else cvs.working_rev
+            )
+            raw_contract = args.get("contract")
+            contract_dict: dict[str, Any] = (
+                dict(raw_contract) if isinstance(raw_contract, dict) else {}
+            )
+            if not str(contract_dict.get("purpose") or "").strip():
+                contract_dict["purpose"] = (
+                    str(args.get("commit_msg") or "").strip() or cvs.title or args["canvas_id"]
+                )
+            if isinstance(contract_dict.get("key_claims"), list):
+                norm_claims = []
+                for item in contract_dict["key_claims"]:
+                    if isinstance(item, str) and item.strip():
+                        norm_claims.append({"statement": item.strip(), "evidence_node_ids": []})
+                    elif isinstance(item, dict):
+                        norm_claims.append(item)
+                contract_dict["key_claims"] = norm_claims
+            if isinstance(contract_dict.get("caveats_and_assumptions"), list):
+                norm_caveats = []
+                for item in contract_dict["caveats_and_assumptions"]:
+                    if isinstance(item, str) and item.strip():
+                        norm_caveats.append({"condition": item.strip(), "source_node_ids": []})
+                    elif isinstance(item, dict):
+                        norm_caveats.append(item)
+                contract_dict["caveats_and_assumptions"] = norm_caveats
+            if not contract_dict.get("exported_node_ids"):
+                active_nodes = [
+                    n.id
+                    for n in self.workspace.canvas.list_working_nodes(agent_id, cvs.id)
+                    if n.status != "archived"
+                ]
+                contract_dict["exported_node_ids"] = active_nodes[:6]
+
+            contract = CapsuleContract.model_validate(contract_dict)
             cap, new_rev = self.workspace.composition.pack_canvas(
                 agent_id,
-                args["canvas_id"],
+                cvs.id,
                 contract,
-                expected_rev=int(args["expected_rev"]),
+                expected_rev=expected_rev,
                 commit_msg=args.get("commit_msg", "pack_canvas"),
                 enable_lint=self.policy.enable_lint,
                 enable_detail_index=self.policy.enable_detail_index,
             )
             return {
+                "canvas_id": cvs.id,
                 "capsule_id": cap.id,
                 "source_version": cap.source_version,
                 "revision": new_rev,
@@ -480,13 +571,25 @@ class MemCanvasBackend:
             }
 
         if tool_name == "import_capsule":
+            target_cvs = self.workspace.canvas.get_canvas(agent_id, args["target_canvas_id"])
+            expected_rev = (
+                int(args["expected_rev"])
+                if args.get("expected_rev") is not None
+                else target_cvs.working_rev
+            )
             node, new_rev = self.workspace.composition.import_capsule(
                 agent_id,
-                args["target_canvas_id"],
+                target_cvs.id,
                 args["capsule_id"],
-                expected_rev=int(args["expected_rev"]),
+                expected_rev=expected_rev,
+                node_id=args.get("node_id"),
             )
-            return {"node_id": node.id, "revision": new_rev}
+            return {
+                "target_canvas_id": target_cvs.id,
+                "capsule_id": args["capsule_id"],
+                "node_id": node.id,
+                "revision": new_rev,
+            }
 
         raise MemCanvasError(f"Unknown tool '{tool_name}'")
 

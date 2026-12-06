@@ -38,3 +38,16 @@ jobs:
         run: npm --prefix apps/desktop run build
       - name: Run Vitest suite
         run: npm --prefix apps/desktop test
+
+  rust-tauri:
+    name: Tauri Native Shell (Rust)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Tauri Linux system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check and test Rust sidecar & commands
+        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml

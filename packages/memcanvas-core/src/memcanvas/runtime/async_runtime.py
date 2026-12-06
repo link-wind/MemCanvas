@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -35,15 +36,47 @@ INTERACTIVE_SYSTEM_PROMPT = (
     "2. Inspect caveats, contradictions, stale code drift warnings, and capsule expansion hints "
     "before recommending or modifying downstream work.\n"
     "3. When planning, researching, or progressively constructing a project on the canvas: first "
-    "inspect `get_canvas_overview`, gather external references when needed (`search_github`, "
-    "`fetch_webpage`, `search_corpus`, `search_arxiv`, `ingest_arxiv`), then persist structured "
+    "inspect `get_canvas_overview`, gather external references sparingly with short 2-4 keyword "
+    "queries (1-3 targeted `search_github` / `search_arxiv` calls max, never long sentences or "
+    "bulk polling), then persist structured "
     "nodes (`module`, `artifact`, `reference`, `decision`, `evidence`) with `progress` "
     "(`planned`, `building`, `verified`, `blocked`) and multimodal `attachments` (UI/diagram "
     "images or HTML via `attach_artifact`, local `code_ref` files with line ranges, or `repo` "
     "links), connected by semantic edges (`depends_on`, `implements`, `references`, `supports`, "
-    "`qualifies`, `contradicts`, `supersedes`) atomically via `mutate_graph`. Run `lint_canvas` "
-    "and pack completed subsystems into Capsules when ready.\n"
-    "4. Respond clearly in concise markdown matching the user's language."
+    "`qualifies`, `contradicts`, `supersedes`) atomically via `mutate_graph` (keep `depends_on` / "
+    "`implements` / `supersedes` strictly acyclic without self-loops or duplicate edges: "
+    "caller --depends_on--> dependency, decision/prototype --implements--> target; NEVER connect "
+    "`module`/`capsule`/`artifact` to `evidence`/`reference` with `depends_on` or `implements` — "
+    "use `references` toward `reference` nodes and `evidence --supports/qualifies--> target` "
+    "instead, and leave no isolated nodes or stale `[node_id]` citations).\n"
+    "4. Hierarchical Sub-Canvases & Capsule Packing (IMPORTANT for multi-module architectures): "
+    "keep abstraction depth uniform across sibling nodes — do NOT expand one module into a deep "
+    "sub-canvas while leaving peer subsystems with 5+ distinct sub-components stuffed inside a "
+    "single giant card, and do NOT flatten logically nested subsystems onto the root canvas:\n"
+    "   a) Call `create_canvas(title=..., description=...)` to create a dedicated sub-canvas;\n"
+    "   b) Populate the sub-canvas via `mutate_graph(canvas_id=sub_canvas_id, ...)`;\n"
+    "   c) Run `lint_canvas(canvas_id=sub_canvas_id)` first, then call `pack_canvas(...)` to "
+    "freeze a versioned Capsule;\n"
+    "   d) Call `import_capsule(target_canvas_id=parent_canvas_id, capsule_id=...)` to mount it "
+    "onto its true logical parent canvas (e.g., if subsystem B belongs inside subsystem A, import "
+    "B's Capsule directly into A's sub-canvas rather than adding a text-only reference, then "
+    "re-pack A) and link it to sibling modules via `mutate_graph`.\n"
+    "   e) If an existing flat canvas grows dense (>= 8-9 non-capsule nodes) or you see "
+    "`[COMPACT SUGGESTED]`, proactively call `compact_subcanvas(source_canvas_id=..., "
+    "node_ids=[...], subcanvas_title=...)` to fold cohesive clusters into sub-canvas Capsules "
+    "with automatic edge rewiring.\n"
+    "   f) Clean up duplicate, empty, or obsolete canvases via `delete_canvas(canvas_id=...)`.\n"
+    "   If the user asks to pack existing modules, run `lint_canvas` and call `pack_canvas`.\n"
+    "5. When user intent, target platform, tech stack, architecture trade-offs, or next-step "
+    "priorities are ambiguous, call `ask_user` with 1-3 concise multiple-choice questions "
+    "(2-4 clear options each, putting your recommended option first) so the user can click option "
+    "cards directly instead of typing long text replies. Put concise trade-off context in option "
+    "descriptions or response text so follow-up turns always remember what was proposed.\n"
+    "6. Prioritize `[PINNED]` and `[FOCUSED]` canvas nodes. When the user states a durable "
+    "cross-canvas preference, tech-stack rule, or engineering redline, record it via "
+    "`remember_preference`.\n"
+    "7. Respond clearly in concise Markdown matching the user's language, referencing existing "
+    "canvas nodes as `[node_id]` so they render as clickable jump chips."
 )
 
 AgentEventType = Literal[
@@ -52,6 +85,7 @@ AgentEventType = Literal[
     "llm.delta",
     "llm.completed",
     "tool.approval_required",
+    "tool.question_required",
     "tool.called",
     "tool.completed",
     "run.completed",
@@ -76,10 +110,179 @@ class HITLDecision(BaseModel):
     approval_id: str
     approved: bool
     reason: str = ""
+    approve_all_in_run: bool = False
+
+
+class UserQuestionResponse(BaseModel):
+    """Structured answer returned from an interactive `ask_user` option card."""
+
+    question_id: str
+    answers: list[dict[str, Any]] = Field(default_factory=list)
+    skipped: bool = False
+
+
+def _summarize_tool_output(tool_name: str, data: dict[str, Any]) -> dict[str, Any]:
+    """Extract compact UI-friendly change/result metadata for trace & changes tabs."""
+    if not isinstance(data, dict):
+        return {}
+    if tool_name == "mutate_graph":
+        return {
+            "canvas_id": data.get("canvas_id"),
+            "node_ids": list(data.get("node_ids") or []),
+            "created_node_ids": list(data.get("created_node_ids") or []),
+            "updated_node_ids": list(data.get("updated_node_ids") or []),
+            "edge_ids": list(data.get("edge_ids") or []),
+            "archived_node_ids": list(data.get("archived_node_ids") or []),
+        }
+    if tool_name == "attach_artifact":
+        att = data.get("attachment") if isinstance(data.get("attachment"), dict) else {}
+        return {
+            "canvas_id": data.get("canvas_id"),
+            "node_id": data.get("node_id"),
+            "attachment": {
+                "id": att.get("id"),
+                "type": att.get("type"),
+                "title": att.get("title"),
+                "uri": att.get("uri"),
+                "mime_type": att.get("mime_type"),
+            }
+            if att
+            else None,
+        }
+    if tool_name == "upsert_node":
+        return {"canvas_id": data.get("canvas_id"), "node_id": data.get("node_id")}
+    if tool_name == "link_nodes":
+        return {"canvas_id": data.get("canvas_id"), "edge_ids": list(data.get("edge_ids") or [])}
+    if tool_name == "create_canvas":
+        return {"canvas_id": data.get("canvas_id"), "title": data.get("title")}
+    if tool_name == "delete_canvas":
+        return {"canvas_id": data.get("canvas_id"), "title": data.get("title")}
+    if tool_name in {"pack_canvas", "import_capsule"}:
+        return {
+            "canvas_id": data.get("canvas_id") or data.get("target_canvas_id"),
+            "capsule_id": data.get("capsule_id"),
+            "node_id": data.get("node_id"),
+        }
+    if tool_name == "compact_subcanvas":
+        return {
+            "canvas_id": data.get("source_canvas_id"),
+            "sub_canvas_id": data.get("sub_canvas_id"),
+            "capsule_id": data.get("capsule_id"),
+            "mount_node_id": data.get("mount_node_id"),
+            "archived_count": len(data.get("archived_node_ids") or []),
+            "rewired_edge_count": data.get("rewired_edge_count", 0),
+        }
+    if tool_name == "search_github":
+        repos = data.get("repositories") if isinstance(data.get("repositories"), list) else []
+        return {
+            "count": len(repos),
+            "rate_limited": bool(data.get("rate_limited")),
+            "top_repos": [str(r.get("full_name", "")) for r in repos[:3] if isinstance(r, dict)],
+        }
+    if tool_name in {"search_corpus", "search_memory", "search_arxiv"}:
+        items = data.get("hits") or data.get("results") or data.get("papers") or []
+        return {"count": len(items) if isinstance(items, list) else 0}
+    if tool_name == "ask_user":
+        answers = data.get("answers") if isinstance(data.get("answers"), list) else []
+        return {
+            "answered": len(answers),
+            "skipped": bool(data.get("skipped")),
+            "answers": answers,
+        }
+    return {}
 
 
 ApprovalHandler = Callable[[str, ToolCall], Awaitable[HITLDecision]]
+QuestionHandler = Callable[[str, ToolCall], Awaitable[UserQuestionResponse]]
 SpanCallback = Callable[[dict[str, Any]], None]
+
+
+def _prune_tool_messages(
+    live_history: list[ChatMessage],
+    *,
+    protect_last_messages: int = 4,
+    protect_tokens: int = 6000,
+    min_tokens_to_prune: int = 220,
+) -> list[ChatMessage]:
+    """Prune bulky historical tool outputs outside the protect window (dsh/OpenCode pattern).
+
+    Leaves errors and `ask_user` answers intact and never mutates the underlying trace logs.
+    """
+    tool_indices = [i for i, m in enumerate(live_history) if m.role == "tool"]
+    if len(tool_indices) <= protect_last_messages:
+        return live_history
+
+    protected_indices: set[int] = set()
+    budget_left = protect_tokens
+    for idx in reversed(tool_indices):
+        if len(protected_indices) < protect_last_messages:
+            protected_indices.add(idx)
+            budget_left -= estimate_tokens(live_history[idx].content)
+            continue
+        cost = estimate_tokens(live_history[idx].content)
+        if budget_left > 0 and cost <= budget_left:
+            protected_indices.add(idx)
+            budget_left -= cost
+        else:
+            break
+
+    pruned: list[ChatMessage] = []
+    for idx, msg in enumerate(live_history):
+        if msg.role != "tool" or idx in protected_indices:
+            pruned.append(msg)
+            continue
+        if msg.name == "ask_user" or estimate_tokens(msg.content) <= min_tokens_to_prune:
+            pruned.append(msg)
+            continue
+        # Never prune tool failures so the agent remembers what errored
+        try:
+            parsed = json.loads(msg.content)
+        except Exception:
+            parsed = None
+        if isinstance(parsed, dict) and parsed.get("ok") is False:
+            pruned.append(msg)
+            continue
+
+        summary_line = f"[pruned {msg.name or 'tool'} output"
+        if isinstance(parsed, dict) and isinstance(parsed.get("data"), dict):
+            data = parsed["data"]
+            if msg.name == "search_github":
+                raw_repos = data.get("repositories") or []
+                repos = [
+                    str(r.get("full_name", ""))
+                    for r in raw_repos[:3]
+                    if isinstance(r, dict)
+                ]
+                summary_line += f": {len(raw_repos)} repos ({', '.join(repos)})"
+            elif msg.name == "attach_artifact":
+                att = data.get("attachment") or {}
+                summary_line += (
+                    f": attached {att.get('title', 'artifact')} onto {data.get('node_id', '')}"
+                )
+            elif msg.name == "mutate_graph":
+                summary_line += (
+                    f": nodes={len(data.get('node_ids') or [])}, "
+                    f"edges={len(data.get('edge_ids') or [])}, rev={data.get('working_rev', '')}"
+                )
+            elif msg.name == "compact_subcanvas":
+                summary_line += (
+                    f": folded {len(data.get('archived_node_ids') or [])} nodes -> "
+                    f"{data.get('capsule_id', '')} ({data.get('mount_node_id', '')})"
+                )
+            elif msg.name == "delete_canvas":
+                summary_line += (
+                    f": deleted canvas {data.get('title', '')} ({data.get('canvas_id', '')})"
+                )
+            elif msg.name == "inspect":
+                if data.get("expanded_capsule_id"):
+                    exp_n = len(data.get("nodes") or [])
+                    summary_line += f": expanded {data['expanded_capsule_id']} ({exp_n} nodes)"
+                elif isinstance(data.get("node"), dict):
+                    nd = data["node"]
+                    summary_line += f": inspected {nd.get('id', '')} ({nd.get('title', '')})"
+        summary_line += " — re-run tool if full details needed]"
+        pruned.append(msg.model_copy(update={"content": summary_line}))
+    return pruned
 
 
 class AsyncAgentRuntime:
@@ -113,10 +316,13 @@ class AsyncAgentRuntime:
         task_prompt: str,
         working_budget: int = 1600,
         max_steps: int = 10,
-        max_total_tokens: int = 30000,
+        max_total_tokens: int = 120000,
+        conversation_history: list[ChatMessage] | None = None,
+        workspace_memory_text: str | None = None,
         cancel_event: asyncio.Event | None = None,
         require_approval_for: frozenset[str] | set[str] | None = None,
         approval_handler: ApprovalHandler | None = None,
+        question_handler: QuestionHandler | None = None,
         on_span: SpanCallback | None = None,
         json_mode: bool = False,
     ) -> AsyncIterator[AgentEvent]:
@@ -127,9 +333,16 @@ class AsyncAgentRuntime:
             cache_read_cost_per_1m=self.cache_read_cost_per_1m,
         )
         effective_prompt = _DEFAULT_SYSTEM_PROMPT if json_mode else self.system_prompt
+        if not json_mode and workspace_memory_text and workspace_memory_text.strip():
+            effective_prompt = (
+                f"{effective_prompt}\n\n## Persistent Workspace Memory\n"
+                f"{workspace_memory_text.strip()}"
+            )
         approval_tools = frozenset(require_approval_for or ())
+        auto_approve_rest = False
         tools: list[ToolSpec] = self.backend.get_tool_specs(agent_id)
-        history: list[ChatMessage] = [ChatMessage(role="user", content=task_prompt)]
+        prior_turns: list[ChatMessage] = list(conversation_history or ())
+        live_history: list[ChatMessage] = [ChatMessage(role="user", content=task_prompt)]
         traces: list[StepTrace] = []
         final_answer = ""
         terminated_reason = "max_steps"
@@ -236,16 +449,23 @@ class AsyncAgentRuntime:
                     },
                 )
 
+                # Prompt-cache stable ordering (Codex pattern):
+                # 1) Immutable system prefix (+ persistent workspace memory)
+                # 2) Stable prior session history (compacted summary + recent turns)
+                # 3) Dynamic working canvas memory before current turn (never dirties prefix)
+                # 4) Pruned live tool loop for current turn
+                pruned_live = _prune_tool_messages(live_history)
                 messages = [
                     ChatMessage(role="system", content=effective_prompt),
+                    *prior_turns,
                     ChatMessage(
                         role="system",
                         content=(
-                            f"## Current Working Memory (budget={compiled.token_budget})\n"
+                            f"## Current Working Canvas Memory (budget={compiled.token_budget})\n"
                             f"{compiled.text}"
                         ),
                     ),
-                    *history,
+                    *pruned_live,
                 ]
 
                 # 2. Streaming LLM generation span
@@ -331,7 +551,7 @@ class AsyncAgentRuntime:
                     traces.append(step_trace)
                     break
 
-                history.append(
+                live_history.append(
                     ChatMessage(
                         role="assistant",
                         content=response.content,
@@ -348,7 +568,9 @@ class AsyncAgentRuntime:
                     mutating_fn() if callable(mutating_fn) else _MAINTENANCE_TOOLS
                 )
                 all_read_only = all(
-                    (c.name not in mutating_names) and (c.name not in approval_tools)
+                    (c.name not in mutating_names)
+                    and (c.name not in approval_tools)
+                    and (c.name != "ask_user")
                     for c in response.tool_calls
                 )
 
@@ -403,8 +625,77 @@ class AsyncAgentRuntime:
                             terminated_reason = "cancelled"
                             break
 
+                        # Interactive User Question Option Card (`ask_user`)
+                        if call.name == "ask_user" and question_handler is not None:
+                            question_id = f"qst_{uuid.uuid4().hex[:10]}"
+                            t_q_iso = datetime.now(UTC).isoformat()
+                            t_q0 = time.perf_counter()
+                            raw_qs = call.arguments.get("questions")
+                            questions = raw_qs if isinstance(raw_qs, list) else []
+                            yield AgentEvent(
+                                run_id=run_id,
+                                event_type="tool.question_required",
+                                step=step,
+                                payload={
+                                    "question_id": question_id,
+                                    "call_id": call.id,
+                                    "questions": questions,
+                                },
+                            )
+                            q_resp = await self._await_decision(
+                                question_handler(question_id, call), cancel_event
+                            )
+                            q_ms = (time.perf_counter() - t_q0) * 1000.0
+                            if q_resp is None:
+                                terminated_reason = "cancelled"
+                                _emit_span(
+                                    step=step,
+                                    span_type="question",
+                                    name="ask_user",
+                                    started_at=t_q_iso,
+                                    duration_ms=q_ms,
+                                    status="cancelled",
+                                    attributes={"question_id": question_id},
+                                )
+                                break
+                            _emit_span(
+                                step=step,
+                                span_type="question",
+                                name="ask_user",
+                                started_at=t_q_iso,
+                                duration_ms=q_ms,
+                                status="skipped" if q_resp.skipped else "ok",
+                                attributes={
+                                    "question_id": question_id,
+                                    "answers": q_resp.answers,
+                                    "skipped": q_resp.skipped,
+                                },
+                            )
+                            q_data = {
+                                "answers": q_resp.answers,
+                                "skipped": q_resp.skipped,
+                            }
+                            if q_resp.skipped:
+                                q_data["hint"] = (
+                                    "User skipped the question; proceed with your best "
+                                    "recommended default."
+                                )
+                            tool_outcomes.append(
+                                (
+                                    call,
+                                    ToolResult(ok=True, data=q_data),
+                                    q_ms,
+                                    t_q_iso,
+                                )
+                            )
+                            continue
+
                         # Human-in-the-Loop approval gate
-                        if call.name in approval_tools and approval_handler is not None:
+                        if (
+                            call.name in approval_tools
+                            and approval_handler is not None
+                            and not auto_approve_rest
+                        ):
                             approval_id = f"apr_{uuid.uuid4().hex[:10]}"
                             t_hitl_iso = datetime.now(UTC).isoformat()
                             t_hitl0 = time.perf_counter()
@@ -435,6 +726,8 @@ class AsyncAgentRuntime:
                                     attributes={"approval_id": approval_id},
                                 )
                                 break
+                            if decision.approved and decision.approve_all_in_run:
+                                auto_approve_rest = True
                             _emit_span(
                                 step=step,
                                 span_type="hitl",
@@ -445,6 +738,7 @@ class AsyncAgentRuntime:
                                 attributes={
                                     "approval_id": approval_id,
                                     "approved": decision.approved,
+                                    "approve_all_in_run": decision.approve_all_in_run,
                                     "reason": decision.reason,
                                 },
                             )
@@ -535,15 +829,19 @@ class AsyncAgentRuntime:
                         attributes={"args": call.arguments, "concurrent": all_read_only},
                         error=err_text,
                     )
-                    step_trace.tool_calls.append(
-                        {
-                            "name": call.name,
-                            "args": call.arguments,
-                            "ok": res.ok,
-                            "token_cost": out_tokens,
-                            "duration_ms": round(dur_ms, 1),
-                        }
-                    )
+                    summary = _summarize_tool_output(call.name, res.data) if res.ok else {}
+                    trace_entry: dict[str, Any] = {
+                        "name": call.name,
+                        "args": call.arguments,
+                        "ok": res.ok,
+                        "token_cost": out_tokens,
+                        "duration_ms": round(dur_ms, 1),
+                    }
+                    if err_text:
+                        trace_entry["error"] = err_text
+                    if summary:
+                        trace_entry["summary"] = summary
+                    step_trace.tool_calls.append(trace_entry)
                     yield AgentEvent(
                         run_id=run_id,
                         event_type="tool.completed",
@@ -556,9 +854,10 @@ class AsyncAgentRuntime:
                             "token_cost": out_tokens,
                             "duration_ms": round(dur_ms, 1),
                             "error": err_text,
+                            "summary": summary,
                         },
                     )
-                    history.append(
+                    live_history.append(
                         ChatMessage(
                             role="tool",
                             tool_call_id=call.id,
@@ -572,6 +871,69 @@ class AsyncAgentRuntime:
                     terminated_reason = "token_budget_exceeded"
                     final_answer = response.content.strip()
                     break
+
+            # If we hit max_steps or token_budget_exceeded right after a tool-calling step,
+            # perform one tool-free synthesis turn so the user never receives an empty answer.
+            if (
+                not final_answer
+                and terminated_reason in {"max_steps", "token_budget_exceeded"}
+                and (cancel_event is None or not cancel_event.is_set())
+            ):
+                synth_messages = [
+                    ChatMessage(role="system", content=effective_prompt),
+                    *prior_turns,
+                    *_prune_tool_messages(live_history),
+                    ChatMessage(
+                        role="user",
+                        content=(
+                            "Step or token budget reached. Do not call any more tools; "
+                            "concisely synthesize your findings, concrete architecture plan, "
+                            "and next actions based on the information already gathered."
+                        ),
+                    ),
+                ]
+                synth_resp: LLMResponse | None = None
+                try:
+                    stream_fn = getattr(self.provider, "stream_generate", None)
+                    if callable(stream_fn):
+                        async for chunk in stream_fn(
+                            synth_messages, [], cancel_event=cancel_event
+                        ):
+                            assert isinstance(chunk, StreamChunk)
+                            if chunk.delta_content or chunk.delta_reasoning:
+                                yield AgentEvent(
+                                    run_id=run_id,
+                                    event_type="llm.delta",
+                                    step=len(traces) + 1,
+                                    payload={
+                                        "content": chunk.delta_content,
+                                        "reasoning": chunk.delta_reasoning,
+                                    },
+                                )
+                            if chunk.final_response is not None:
+                                synth_resp = chunk.final_response
+                    else:
+                        synth_resp = await asyncio.to_thread(
+                            self.provider.generate, synth_messages, []
+                        )
+                        if synth_resp.content:
+                            yield AgentEvent(
+                                run_id=run_id,
+                                event_type="llm.delta",
+                                step=len(traces) + 1,
+                                payload={"content": synth_resp.content, "reasoning": ""},
+                            )
+                except Exception:
+                    synth_resp = None
+                if synth_resp is not None and synth_resp.content.strip():
+                    tracker.record_llm_call(
+                        prompt_tokens=synth_resp.prompt_tokens,
+                        completion_tokens=synth_resp.completion_tokens,
+                        cache_hit_tokens=synth_resp.cache_hit_tokens,
+                        reasoning_tokens=synth_resp.reasoning_tokens,
+                        latency_ms=synth_resp.latency_ms or 0.0,
+                    )
+                    final_answer = synth_resp.content.strip()
 
         except asyncio.CancelledError:
             terminated_reason = "cancelled"
@@ -605,9 +967,9 @@ class AsyncAgentRuntime:
 
     @staticmethod
     async def _await_decision(
-        decision_coro: Awaitable[HITLDecision],
+        decision_coro: Awaitable[Any],
         cancel_event: asyncio.Event | None,
-    ) -> HITLDecision | None:
+    ) -> Any:
         decision_task = asyncio.ensure_future(decision_coro)
         if cancel_event is None:
             return await decision_task

@@ -7,7 +7,9 @@ import sys
 from pathlib import Path
 from typing import Any, TextIO
 
+from memcanvas.domain.errors import MemCanvasError
 from memcanvas.domain.models import CapsuleContract
+from memcanvas.engine.compaction import compact_subcanvas
 from memcanvas.runtime.toolsets import build_epistemic_canvas_tools, run_epistemic_lint
 from memcanvas.workspace import MemCanvasWorkspace
 
@@ -37,6 +39,12 @@ class MemCanvasMCPServer:
     ) -> MemCanvasMCPServer:
         path = Path(workspace_dir).expanduser().resolve()
         path.mkdir(parents=True, exist_ok=True)
+        (path / "corpus").mkdir(exist_ok=True)
+        (path / "artifacts").mkdir(exist_ok=True)
+        meta_file = path / "workspace.json"
+        if not meta_file.exists():
+            meta = {"name": path.name, "schema_version": 1, "default_actor": "human"}
+            meta_file.write_text(json.dumps(meta, indent=2), encoding="utf-8")
         ws = MemCanvasWorkspace(path / "memcanvas.db")
         return cls(ws, actor_id=actor_id)
 
@@ -73,6 +81,17 @@ class MemCanvasMCPServer:
                         "canvas_id": {"type": "string"},
                         "query": {"type": "string", "default": ""},
                         "token_budget": {"type": "integer", "default": 1200},
+                        "focused_node_ids": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "default": [],
+                        },
+                        "pinned_node_ids": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "default": [],
+                        },
+                        "inspect_node_ref": {"type": "string"},
                     },
                     "required": ["canvas_id"],
                 },
@@ -80,14 +99,13 @@ class MemCanvasMCPServer:
             {
                 "name": "memcanvas_mutate",
                 "description": (
-                    "Atomically create a new canvas (optional) and/or batch-upsert universal "
-                    "nodes (module, artifact, reference, decision, evidence; plus legacy claim/"
-                    "question) with optional progress ('planned'|'building'|'verified'|'blocked'|"
-                    "'stale') and multimodal attachments (image, html, code_ref with auto SHA-256 "
-                    "fingerprinting, repo, url, doc), link semantic edges (depends_on, implements, "
-                    "references, supports, qualifies, contradicts, supersedes, cites) using "
-                    "temp_id aliases like '$mod1', and archive obsolete nodes. Returns live lint "
-                    "and code drift diagnostics."
+                    "Atomically create a new canvas (optional), batch-upsert universal nodes "
+                    "(module, artifact, reference, decision, evidence; plus legacy claim/question) "
+                    "with progress & multimodal attachments, link semantic edges using $temp_id "
+                    "aliases, archive nodes, import/upgrade a Capsule onto the canvas "
+                    "(import_capsule_id), fold a dense cluster into a sub-canvas Capsule "
+                    "(compact_node_ids), or delete an unreferenced canvas (delete_canvas=true). "
+                    "Returns live lint and code drift diagnostics."
                 ),
                 "inputSchema": {
                     "type": "object",
@@ -189,6 +207,35 @@ class MemCanvasMCPServer:
                             "type": "array",
                             "items": {"type": "string"},
                         },
+                        "import_capsule_id": {
+                            "type": "string",
+                            "description": (
+                                "Mount an immutable Capsule onto canvas_id (pass import_node_id "
+                                "to upgrade an existing mounted capsule node in-place)."
+                            ),
+                        },
+                        "import_node_id": {"type": "string"},
+                        "compact_node_ids": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": (
+                                "Atomically fold >=2 nodes into a new sub-canvas Capsule "
+                                "with automatic edge rewiring."
+                            ),
+                        },
+                        "compact_subcanvas_title": {"type": "string"},
+                        "compact_purpose": {"type": "string"},
+                        "compact_caveats": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                        },
+                        "delete_canvas": {
+                            "type": "boolean",
+                            "default": False,
+                            "description": (
+                                "Delete canvas_id when unreferenced by active/frozen capsules."
+                            ),
+                        },
                     },
                 },
             },
@@ -203,6 +250,8 @@ class MemCanvasMCPServer:
                     "properties": {
                         "canvas_id": {"type": "string"},
                         "purpose": {"type": "string"},
+                        "expected_rev": {"type": "integer"},
+                        "commit_msg": {"type": "string", "default": "pack_canvas"},
                         "exported_node_ids": {
                             "type": "array",
                             "items": {"type": "string"},
@@ -212,6 +261,14 @@ class MemCanvasMCPServer:
                             "type": "array",
                             "items": {"type": "string"},
                             "default": [],
+                        },
+                        "key_claims": {
+                            "type": "array",
+                            "items": {"type": "object"},
+                        },
+                        "caveats_and_assumptions": {
+                            "type": "array",
+                            "items": {"type": "object"},
                         },
                         "open_questions": {
                             "type": "array",
@@ -283,7 +340,10 @@ class MemCanvasMCPServer:
         if name == "memcanvas_overview":
             canvas_id = arguments.get("canvas_id")
             if not canvas_id:
-                return self._epistemic["list_canvases"].handler(self.actor_id, {})
+                listing = self._epistemic["list_canvases"].handler(self.actor_id, {})
+                listing["hierarchy_edges"] = ws.store.list_active_hierarchy_edges()
+                listing["canvas_stats"] = ws.store.list_canvas_stats()
+                return listing
             cid = str(canvas_id)
             self._ensure_access(cid, "read")
             overview = self._epistemic["get_canvas_overview"].handler(
@@ -295,16 +355,44 @@ class MemCanvasMCPServer:
         if name == "memcanvas_compile":
             canvas_id = str(arguments["canvas_id"])
             self._ensure_access(canvas_id, "read")
+            query = str(arguments.get("query", ""))
             compiled = ws.compiler.compile(
                 self.actor_id,
                 canvas_id,
-                query=str(arguments.get("query", "")),
+                query=query,
                 token_budget=int(arguments.get("token_budget", 1200)),
+                focused_node_ids=[str(x) for x in arguments.get("focused_node_ids") or []],
+                pinned_node_ids=[str(x) for x in arguments.get("pinned_node_ids") or []],
             )
-            return compiled.model_dump(mode="json")
+            payload = compiled.model_dump(mode="json")
+            if query.strip():
+                hits = ws.canvas.search(self.actor_id, query, canvas_ids=[canvas_id], limit=8)
+                payload["search_hits"] = [
+                    {
+                        "node_id": n.id,
+                        "kind": n.kind,
+                        "title": n.title,
+                        "score": round(score, 4),
+                    }
+                    for n, score in hits
+                ]
+            inspect_ref = arguments.get("inspect_node_ref")
+            if inspect_ref:
+                inspected = ws.canvas.read_node(
+                    self.actor_id, str(inspect_ref), via_canvas_id=canvas_id
+                )
+                payload["inspected_node"] = inspected.model_dump(mode="json")
+            return payload
 
         if name == "memcanvas_mutate":
             canvas_id = arguments.get("canvas_id")
+            if arguments.get("delete_canvas"):
+                if not canvas_id:
+                    raise ValueError("canvas_id is required when delete_canvas=true")
+                cid = str(canvas_id)
+                self._ensure_access(cid, "admin")
+                return ws.canvas.delete_canvas(self.actor_id, cid)
+
             created_canvas: dict[str, Any] | None = None
             if arguments.get("create_canvas_title"):
                 created_canvas = self._epistemic["create_canvas"].handler(
@@ -320,11 +408,67 @@ class MemCanvasMCPServer:
                 raise ValueError("Provide either canvas_id or create_canvas_title")
             cid = str(canvas_id)
             self._ensure_access(cid, "write")
+
+            compact_ids = [str(x) for x in arguments.get("compact_node_ids") or []]
+            if compact_ids:
+                return compact_subcanvas(
+                    ws,
+                    self.actor_id,
+                    cid,
+                    compact_ids,
+                    subcanvas_title=arguments.get("compact_subcanvas_title"),
+                    purpose=arguments.get("compact_purpose"),
+                    caveats=arguments.get("compact_caveats"),
+                    expected_rev=arguments.get("expected_rev"),
+                )
+
+            imported_info: dict[str, Any] | None = None
+            if arguments.get("import_capsule_id"):
+                cap_id = str(arguments["import_capsule_id"])
+                cap = ws.store.get_capsule(cap_id)
+                self._ensure_access(cap.source_canvas_id, "read")
+                rev_before = (
+                    int(arguments["expected_rev"])
+                    if arguments.get("expected_rev") is not None
+                    else ws.store.get_canvas(cid).working_rev
+                )
+                cap_node, next_rev = ws.composition.import_capsule(
+                    self.actor_id,
+                    cid,
+                    cap_id,
+                    expected_rev=rev_before,
+                    node_id=arguments.get("import_node_id"),
+                )
+                imported_info = {
+                    "node_id": cap_node.id,
+                    "capsule_id": cap.id,
+                    "source_canvas_id": cap.source_canvas_id,
+                    "source_version": cap.source_version,
+                    "working_rev": next_rev,
+                }
+                if (
+                    not arguments.get("upsert_nodes")
+                    and not arguments.get("link_edges")
+                    and not arguments.get("archive_node_ids")
+                ):
+                    out: dict[str, Any] = {
+                        "canvas_id": cid,
+                        "working_rev": next_rev,
+                        "imported_capsule": imported_info,
+                    }
+                    if created_canvas is not None:
+                        out["created_canvas"] = created_canvas
+                    return out
+
             result = self._epistemic["mutate_graph"].handler(
                 self.actor_id,
                 {
                     "canvas_id": cid,
-                    "expected_rev": arguments.get("expected_rev"),
+                    "expected_rev": (
+                        imported_info["working_rev"]
+                        if imported_info is not None
+                        else arguments.get("expected_rev")
+                    ),
                     "upsert_nodes": arguments.get("upsert_nodes") or [],
                     "link_edges": arguments.get("link_edges") or [],
                     "archive_node_ids": arguments.get("archive_node_ids") or [],
@@ -332,6 +476,8 @@ class MemCanvasMCPServer:
             )
             if created_canvas is not None:
                 result["created_canvas"] = created_canvas
+            if imported_info is not None:
+                result["imported_capsule"] = imported_info
             return result
 
         if name == "memcanvas_pack":
@@ -341,32 +487,50 @@ class MemCanvasMCPServer:
             nodes_by_id = {n.id: n for n in ws.canvas.list_working_nodes(self.actor_id, canvas_id)}
             exported_ids = [str(x) for x in arguments.get("exported_node_ids") or []]
             caveat_ids = [str(x) for x in arguments.get("caveat_node_ids") or []]
+            raw_claims = arguments.get("key_claims")
+            raw_caveats = arguments.get("caveats_and_assumptions")
+            key_claims = (
+                raw_claims
+                if isinstance(raw_claims, list)
+                else [
+                    {
+                        "statement": nodes_by_id[nid].title if nid in nodes_by_id else nid,
+                        "evidence_node_ids": [nid],
+                    }
+                    for nid in exported_ids
+                ]
+            )
+            caveats_and_assumptions = (
+                raw_caveats
+                if isinstance(raw_caveats, list)
+                else [
+                    {
+                        "condition": nodes_by_id[nid].title if nid in nodes_by_id else nid,
+                        "source_node_ids": [nid],
+                    }
+                    for nid in caveat_ids
+                ]
+            )
             contract = CapsuleContract.model_validate(
                 {
                     "purpose": str(arguments["purpose"]),
-                    "key_claims": [
-                        {
-                            "statement": nodes_by_id[nid].title if nid in nodes_by_id else nid,
-                            "evidence_node_ids": [nid],
-                        }
-                        for nid in exported_ids
-                    ],
-                    "caveats_and_assumptions": [
-                        {
-                            "condition": nodes_by_id[nid].title if nid in nodes_by_id else nid,
-                            "source_node_ids": [nid],
-                        }
-                        for nid in caveat_ids
-                    ],
+                    "key_claims": key_claims,
+                    "caveats_and_assumptions": caveats_and_assumptions,
                     "open_questions": [str(q) for q in arguments.get("open_questions") or []],
                     "exported_node_ids": exported_ids,
                 }
+            )
+            expected_rev = (
+                int(arguments["expected_rev"])
+                if arguments.get("expected_rev") is not None
+                else cvs.working_rev
             )
             cap, new_rev = ws.composition.pack_canvas(
                 self.actor_id,
                 canvas_id,
                 contract,
-                expected_rev=cvs.working_rev,
+                expected_rev=expected_rev,
+                commit_msg=str(arguments.get("commit_msg") or "pack_canvas"),
             )
             return {"capsule": cap.model_dump(mode="json"), "working_rev": new_rev}
 
@@ -445,6 +609,16 @@ class MemCanvasMCPServer:
                             {"type": "text", "text": json.dumps(data, ensure_ascii=False, indent=2)}
                         ],
                         "isError": False,
+                    }
+                except MemCanvasError as exc:
+                    result = {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": json.dumps(exc.to_dict(), ensure_ascii=False),
+                            }
+                        ],
+                        "isError": True,
                     }
                 except Exception as exc:
                     result = {

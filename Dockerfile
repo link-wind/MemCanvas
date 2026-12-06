@@ -19,6 +19,12 @@ RUN uv sync --no-dev --no-group research --package memcanvas-server --package me
 
 COPY --from=web-builder /build/apps/desktop/dist /app/web-dist
 
+RUN useradd --create-home --uid 1000 memcanvas \
+    && mkdir -p /data/workspace \
+    && chown -R memcanvas:memcanvas /app /data
+
+USER memcanvas
+
 ENV MEMCANVAS_WEB_DIST=/app/web-dist
 ENV PYTHONUNBUFFERED=1
 

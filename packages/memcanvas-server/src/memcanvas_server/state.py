@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import threading
 from pathlib import Path
 from typing import Any
 
 from fastapi import WebSocket
 from memcanvas.domain.models import EventRecord
+from memcanvas.engine.artifacts import default_allowed_code_roots
 from memcanvas.runtime.gateway import ProviderGateway
 from memcanvas.workspace import MemCanvasWorkspace
 
@@ -70,10 +73,18 @@ class ServerState:
     ) -> None:
         self.auth_token = auth_token
         self.hub = WebSocketEventHub()
+        self._switch_lock = threading.RLock()
+        self._hybrid_embedder: Any | None = None
+        env_providers = os.environ.get("MEMCANVAS_PROVIDERS_TOML")
+        home_providers = Path.home() / ".memcanvas" / "providers.toml"
         if providers_toml and Path(providers_toml).exists():
             self.gateway = ProviderGateway.from_toml(providers_toml)
+        elif env_providers and Path(env_providers).expanduser().exists():
+            self.gateway = ProviderGateway.from_toml(Path(env_providers).expanduser())
         elif Path("providers.local.toml").exists():
             self.gateway = ProviderGateway.from_toml("providers.local.toml")
+        elif home_providers.exists():
+            self.gateway = ProviderGateway.from_toml(home_providers)
         else:
             self.gateway = ProviderGateway()
         self.workspace_dir: Path = Path(workspace_dir).expanduser().resolve()
@@ -95,11 +106,43 @@ class ServerState:
 
     def switch_workspace(self, new_dir: str | Path) -> dict[str, Any]:
         target = Path(new_dir).expanduser().resolve()
-        old = self.workspace
-        self.workspace = self._open_workspace(target)
-        self.workspace_dir = target
-        old.close()
-        return self.workspace_info()
+        with self._switch_lock:
+            self.run_manager.cancel_all_runs(clear_finished=True)
+            self._hybrid_embedder = None
+            old = self.workspace
+            self.workspace = self._open_workspace(target)
+            self.workspace_dir = target
+            try:
+                old.close()
+            except Exception:
+                pass
+            if not self.workspace.store.list_canvases():
+                starter = self.workspace.canvas.create_canvas(
+                    "human",
+                    "主架构画布",
+                    description="新项目工作区初始架构画布",
+                )
+                self.workspace.scope.grant("human", starter.id, "admin")
+            info = self.workspace_info()
+        self.hub.publish_raw({"event_type": "workspace.switched", "payload": info})
+        return info
+
+    def _discover_known_workspaces(self) -> list[dict[str, str]]:
+        parent = self.workspace_dir.parent
+        discovered: dict[str, dict[str, str]] = {}
+        if parent.exists():
+            try:
+                for child in sorted(parent.iterdir()):
+                    if not child.is_dir():
+                        continue
+                    if (child / "memcanvas.db").exists() or (child / "workspace.json").exists():
+                        resolved = str(child.resolve())
+                        discovered[resolved] = {"name": child.name, "workspace_dir": resolved}
+            except OSError:
+                pass
+        cur = str(self.workspace_dir)
+        discovered.setdefault(cur, {"name": self.workspace_dir.name, "workspace_dir": cur})
+        return sorted(discovered.values(), key=lambda item: item["name"].lower())
 
     def workspace_info(self) -> dict[str, Any]:
         canvases = self.workspace.store.list_canvases()
@@ -109,7 +152,17 @@ class ServerState:
             "name": self.workspace_dir.name,
             "canvas_count": len(canvases),
             "capsule_count": len(capsules),
+            "hierarchy_edges": self.workspace.store.list_active_hierarchy_edges(),
+            "canvas_stats": self.workspace.store.list_canvas_stats(),
+            "workspaces_root": str(self.workspace_dir.parent),
+            "known_workspaces": self._discover_known_workspaces(),
         }
 
+    def allowed_code_roots(self) -> list[Path]:
+        return default_allowed_code_roots(self.workspace_dir) or [self.workspace_dir]
+
     def close(self) -> None:
-        self.workspace.close()
+        with self._switch_lock:
+            self.run_manager.cancel_all_runs(clear_finished=True)
+            self._hybrid_embedder = None
+            self.workspace.close()

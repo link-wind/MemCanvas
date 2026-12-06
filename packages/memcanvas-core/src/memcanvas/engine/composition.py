@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import re
 import uuid
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 
 import networkx as nx
 
@@ -25,6 +25,7 @@ from memcanvas.domain.models import (
     Node,
     NodeRef,
 )
+from memcanvas.engine.canvas_engine import _DAG_EDGE_RELATIONS
 from memcanvas.engine.scope import ScopeManager
 from memcanvas.storage.sqlite_store import SQLiteStore
 
@@ -147,34 +148,36 @@ class CompositionEngine:
         """Freeze an immutable snapshot, validate/lint the agent's contract, and emit a Capsule."""
         self._scope.require(actor_id, canvas_id, "write")
 
-        # Validate contract references against working tree before mutating/snapshotting.
-        working_node_ids = {n.id for n in self._store.list_working_nodes(canvas_id)}
-        self._validate_contract_refs(contract, working_node_ids)
+        # Validate, freeze snapshot, and persist capsule atomically inside one transaction.
+        with self._store.transaction():
+            working_node_ids = {n.id for n in self._store.list_working_nodes(canvas_id)}
+            self._validate_contract_refs(contract, working_node_ids)
+            self._validate_packable_graph_health(canvas_id)
 
-        snapshot, new_rev = self._store.commit_snapshot(
-            canvas_id, expected_rev, commit_msg=commit_msg
-        )
+            snapshot, new_rev = self._store.commit_snapshot(
+                canvas_id, expected_rev, commit_msg=commit_msg
+            )
 
-        lint_warnings: list[LintWarning] = []
-        system_caveat_refs: list[str] = []
-        if enable_lint:
-            lint_warnings, system_caveat_refs = self._lint_contract(snapshot, contract)
-            system_caveat_refs = self._propagate_nested_caveats(snapshot, system_caveat_refs)
+            lint_warnings: list[LintWarning] = []
+            system_caveat_refs: list[str] = []
+            if enable_lint:
+                lint_warnings, system_caveat_refs = self._lint_contract(snapshot, contract)
+                system_caveat_refs = self._propagate_nested_caveats(snapshot, system_caveat_refs)
 
-        detail_index = self._build_detail_index(snapshot) if enable_detail_index else {}
-        node_stats = dict(Counter(n.kind for n in snapshot.nodes if n.status != "archived"))
+            detail_index = self._build_detail_index(snapshot) if enable_detail_index else {}
+            node_stats = dict(Counter(n.kind for n in snapshot.nodes if n.status != "archived"))
 
-        cap = Capsule(
-            id=capsule_id or f"cap_{uuid.uuid4().hex[:10]}",
-            source_canvas_id=canvas_id,
-            source_version=snapshot.version,
-            contract=contract,
-            lint_warnings=lint_warnings,
-            system_caveat_refs=system_caveat_refs,
-            detail_index=detail_index,
-            node_stats=node_stats,
-        )
-        self._store.save_capsule(cap)
+            cap = Capsule(
+                id=capsule_id or f"cap_{uuid.uuid4().hex[:10]}",
+                source_canvas_id=canvas_id,
+                source_version=snapshot.version,
+                contract=contract,
+                lint_warnings=lint_warnings,
+                system_caveat_refs=system_caveat_refs,
+                detail_index=detail_index,
+                node_stats=node_stats,
+            )
+            self._store.save_capsule(cap)
         self._store.append_event(
             EventRecord(
                 run_id=run_id,
@@ -205,8 +208,6 @@ class CompositionEngine:
         self._scope.require(actor_id, target_canvas_id, "write")
         self._scope.require_capsule_read(actor_id, capsule_id)
         capsule = self._store.get_capsule(capsule_id)
-
-        self._reject_containment_cycle(target_canvas_id, capsule)
 
         cid_node = node_id or f"capnode_{uuid.uuid4().hex[:8]}"
         source_canvas = self._store.get_canvas(capsule.source_canvas_id)
@@ -240,6 +241,7 @@ class CompositionEngine:
             },
         )
         with self._store.transaction():
+            self._reject_containment_cycle(target_canvas_id, capsule)
             saved_node, new_rev = self._store.upsert_working_node(capsule_node, expected_rev)
             self._store.record_capsule_import(
                 CapsuleImport(
@@ -316,6 +318,8 @@ class CompositionEngine:
             critical_neighbors: dict[str, set[str]] = defaultdict(set)
             edge_by_node: dict[str, list[Edge]] = defaultdict(list)
             for edge in snap.edges:
+                if edge.status != "active":
+                    continue
                 src = NodeRef.parse(edge.src_ref)
                 dst = NodeRef.parse(edge.dst_ref)
                 if src.canvas_id == cap.source_canvas_id and dst.canvas_id == cap.source_canvas_id:
@@ -504,6 +508,42 @@ class CompositionEngine:
     # ------------------------------------------------------------------
     # Internal Helpers: Contract Validation, Linting, Indexing, DAG Check
     # ------------------------------------------------------------------
+
+    def _validate_packable_graph_health(self, canvas_id: str) -> None:
+        """Reject packing on self-loops, duplicate edges, or DAG cycles."""
+        active_edges = [
+            e for e in self._store.list_working_edges(canvas_id) if e.status == "active"
+        ]
+        seen_keys: set[tuple[str, str, str]] = set()
+        dag = nx.DiGraph()
+        for edge in active_edges:
+            src = NodeRef.parse(edge.src_ref)
+            dst = NodeRef.parse(edge.dst_ref)
+            if src.to_uri() == dst.to_uri():
+                raise ContractValidationError(
+                    f"Cannot pack canvas '{canvas_id}': active self-loop edge "
+                    f"'{edge.id}' ({edge.relation}) on '{src.node_id}'. Fix or archive it first.",
+                    details={"canvas_id": canvas_id, "edge_id": edge.id, "node_id": src.node_id},
+                )
+            key = (edge.src_ref, edge.dst_ref, str(edge.relation))
+            if key in seen_keys:
+                raise ContractValidationError(
+                    f"Cannot pack canvas '{canvas_id}': duplicate active edge "
+                    f"'{edge.relation}' from '{edge.src_ref}' to '{edge.dst_ref}'.",
+                    details={"canvas_id": canvas_id, "edge_id": edge.id},
+                )
+            seen_keys.add(key)
+            if str(edge.relation) in _DAG_EDGE_RELATIONS:
+                dag.add_edge(edge.src_ref, edge.dst_ref)
+
+        if dag.number_of_edges() > 0 and not nx.is_directed_acyclic_graph(dag):
+            cycle = nx.find_cycle(dag, orientation="original")
+            cycle_ids = [u.split(":")[-1] for u, _, _ in cycle] + [cycle[0][0].split(":")[-1]]
+            raise ContractValidationError(
+                f"Cannot pack canvas '{canvas_id}': dependency cycle detected "
+                f"({' -> '.join(cycle_ids)}). Break the cycle before packing.",
+                details={"canvas_id": canvas_id, "cycle": cycle_ids},
+            )
 
     @staticmethod
     def _validate_contract_refs(contract: CapsuleContract, valid_node_ids: set[str]) -> None:
@@ -728,3 +768,60 @@ class CompositionEngine:
         if include_source:
             return [source_canvas_id, *ordered]
         return ordered
+
+
+_REVERSE_IMPACT_RELATIONS = frozenset({"depends_on", "implements", "references", "cites"})
+
+
+def trace_canvas_node_impact(
+    nodes: list[Node],
+    edges: list[Edge],
+    canvas_id: str,
+    node_id: str | None,
+) -> tuple[list[str], list[str], int, float]:
+    """Compute intra-canvas downstream impact following semantic edge direction.
+
+    - Dependency/implementation/reference edges (`A --depends_on/implements/references/cites--> B`):
+      changing `B` propagates upstream to `A` (reverse traversal `dst -> src`).
+    - Epistemic modifier edges (`A --supports/qualifies/contradicts/supersedes--> B`):
+      changing `A` propagates forward to `B` (`src -> dst`).
+    """
+    valid_ids = {n.id for n in nodes if n.status != "archived"}
+    affected_nodes: list[str] = []
+    affected_edges: list[str] = []
+
+    if node_id and node_id in valid_ids:
+        adjacency: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        for edge in edges:
+            if edge.status != "active":
+                continue
+            src = NodeRef.parse(edge.src_ref)
+            dst = NodeRef.parse(edge.dst_ref)
+            if src.canvas_id != canvas_id or dst.canvas_id != canvas_id:
+                continue
+            if src.node_id not in valid_ids or dst.node_id not in valid_ids:
+                continue
+            if str(edge.relation) in _REVERSE_IMPACT_RELATIONS:
+                adjacency[dst.node_id].append((src.node_id, edge.id))
+            else:
+                adjacency[src.node_id].append((dst.node_id, edge.id))
+
+        visited: set[str] = {node_id}
+        edge_seen: set[str] = set()
+        queue: deque[str] = deque([node_id])
+        while queue:
+            current = queue.popleft()
+            for neighbor_id, edge_id in adjacency.get(current, ()):
+                if edge_id not in edge_seen:
+                    edge_seen.add(edge_id)
+                    affected_edges.append(edge_id)
+                if neighbor_id not in visited:
+                    visited.add(neighbor_id)
+                    affected_nodes.append(neighbor_id)
+                    queue.append(neighbor_id)
+
+    total_nodes = len(valid_ids)
+    source_count = 1 if (node_id and node_id in valid_ids) else 0
+    dormant = max(0, total_nodes - source_count - len(affected_nodes))
+    dormant_ratio = round(dormant / total_nodes, 4) if total_nodes > 0 else 0.0
+    return affected_nodes, affected_edges, total_nodes, dormant_ratio
