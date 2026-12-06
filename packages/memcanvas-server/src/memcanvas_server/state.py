@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import WebSocket
+from memcanvas.domain.errors import PermissionDeniedError
 from memcanvas.domain.models import EventRecord
 from memcanvas.engine.artifacts import default_allowed_code_roots
 from memcanvas.runtime.gateway import ProviderGateway
@@ -34,6 +35,10 @@ class WebSocketEventHub:
 
     def disconnect(self, ws: WebSocket) -> None:
         self._clients.discard(ws)
+
+    @property
+    def has_clients(self) -> bool:
+        return bool(self._clients)
 
     def publish_sync(self, event: EventRecord) -> None:
         if not self._clients or self._loop is None or self._loop.is_closed():
@@ -70,10 +75,13 @@ class ServerState:
         *,
         auth_token: str | None = None,
         providers_toml: str | Path | None = None,
+        workspaces_root: str | Path | None = None,
+        allow_any_workspace: bool = False,
     ) -> None:
         self.auth_token = auth_token
         self.hub = WebSocketEventHub()
         self._switch_lock = threading.RLock()
+        self._closed = False
         self._hybrid_embedder: Any | None = None
         env_providers = os.environ.get("MEMCANVAS_PROVIDERS_TOML")
         home_providers = Path.home() / ".memcanvas" / "providers.toml"
@@ -88,6 +96,13 @@ class ServerState:
         else:
             self.gateway = ProviderGateway()
         self.workspace_dir: Path = Path(workspace_dir).expanduser().resolve()
+        if workspaces_root is None:
+            workspaces_root = (
+                os.environ.get("MEMCANVAS_WORKSPACES_ROOT") or self.workspace_dir.parent
+            )
+        self.workspaces_root = Path(workspaces_root).expanduser().resolve()
+        self.allow_any_workspace = allow_any_workspace
+        self._last_synced_seq: int
         self.workspace: MemCanvasWorkspace = self._open_workspace(self.workspace_dir)
         self.run_manager = RunManager(self)
 
@@ -101,11 +116,46 @@ class ServerState:
             meta_file.write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
         ws = MemCanvasWorkspace(directory / "memcanvas.db")
-        ws.store.subscribe_events(self.hub.publish_sync)
+        try:
+            ws.runs.recover_orphaned_runs()
+            self._last_synced_seq = ws.store.latest_event_seq()
+        except Exception:
+            ws.close()
+            raise
+        ws.store.subscribe_events(lambda event: self._publish_workspace_event(ws, event))
         return ws
+
+    def _publish_workspace_event(self, ws: MemCanvasWorkspace, event: EventRecord) -> None:
+        with self._switch_lock:
+            if self._closed or ws is not self.workspace:
+                return
+            # Only send the next contiguous event. The poller fills gaps in order,
+            # so the shared cursor also deduplicates callbacks that arrive after it.
+            if event.seq == self._last_synced_seq + 1:
+                self._last_synced_seq += 1
+                self.hub.publish_sync(event)
+
+    def poll_external_events(self, limit: int = 200) -> list[EventRecord]:
+        """Forward committed events not already published by the local callback."""
+        with self._switch_lock:
+            if self._closed:
+                return []
+            events = self.workspace.store.list_events(since_seq=self._last_synced_seq, limit=limit)
+            for event in events:
+                self.hub.publish_sync(event)
+            if events:
+                assert events[-1].seq is not None
+                self._last_synced_seq = events[-1].seq
+            return events
 
     def switch_workspace(self, new_dir: str | Path) -> dict[str, Any]:
         target = Path(new_dir).expanduser().resolve()
+        if target == target.parent:
+            raise PermissionDeniedError(message="Cannot open the filesystem root as a workspace")
+        if not self.allow_any_workspace and not target.is_relative_to(self.workspaces_root):
+            raise PermissionDeniedError(
+                message=f"Workspace must be inside workspaces_root: {self.workspaces_root}"
+            )
         with self._switch_lock:
             self.run_manager.cancel_all_runs(clear_finished=True)
             self._hybrid_embedder = None
@@ -124,22 +174,23 @@ class ServerState:
                 )
                 self.workspace.scope.grant("human", starter.id, "admin")
             info = self.workspace_info()
-        self.hub.publish_raw({"event_type": "workspace.switched", "payload": info})
-        return info
+            self.hub.publish_raw({"event_type": "workspace.switched", "payload": info})
+            return info
 
     def _discover_known_workspaces(self) -> list[dict[str, str]]:
-        parent = self.workspace_dir.parent
         discovered: dict[str, dict[str, str]] = {}
-        if parent.exists():
-            try:
-                for child in sorted(parent.iterdir()):
-                    if not child.is_dir():
-                        continue
-                    if (child / "memcanvas.db").exists() or (child / "workspace.json").exists():
-                        resolved = str(child.resolve())
-                        discovered[resolved] = {"name": child.name, "workspace_dir": resolved}
-            except OSError:
-                pass
+        try:
+            for child in sorted(self.workspaces_root.iterdir()):
+                if not child.is_dir():
+                    continue
+                resolved = child.resolve()
+                if not resolved.is_relative_to(self.workspaces_root) or resolved == resolved.parent:
+                    continue
+                if (resolved / "memcanvas.db").exists() or (resolved / "workspace.json").exists():
+                    key = str(resolved)
+                    discovered[key] = {"name": resolved.name, "workspace_dir": key}
+        except OSError:
+            pass
         cur = str(self.workspace_dir)
         discovered.setdefault(cur, {"name": self.workspace_dir.name, "workspace_dir": cur})
         return sorted(discovered.values(), key=lambda item: item["name"].lower())
@@ -154,7 +205,7 @@ class ServerState:
             "capsule_count": len(capsules),
             "hierarchy_edges": self.workspace.store.list_active_hierarchy_edges(),
             "canvas_stats": self.workspace.store.list_canvas_stats(),
-            "workspaces_root": str(self.workspace_dir.parent),
+            "workspaces_root": str(self.workspaces_root),
             "known_workspaces": self._discover_known_workspaces(),
         }
 
@@ -163,6 +214,7 @@ class ServerState:
 
     def close(self) -> None:
         with self._switch_lock:
+            self._closed = True
             self.run_manager.cancel_all_runs(clear_finished=True)
             self._hybrid_embedder = None
             self.workspace.close()

@@ -4,11 +4,17 @@ services:
       context: .
       dockerfile: Dockerfile
     ports:
-      - "8765:8765"
+      # To expose the service beyond localhost, configure MEMCANVAS_AUTH_TOKEN
+      # and set MEMCANVAS_ALLOW_INSECURE_NO_AUTH=0 before widening this binding.
+      - "127.0.0.1:8765:8765"
     environment:
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - OPENAI_BASE_URL=${OPENAI_BASE_URL:-https://api.openai.com/v1}
       - MEMCANVAS_AUTH_TOKEN=${MEMCANVAS_AUTH_TOKEN:-}
+      - MEMCANVAS_SEED_DEMO=${MEMCANVAS_SEED_DEMO:-1}
+      - MEMCANVAS_WORKSPACES_ROOT=/data
+      # This unauthenticated default is for the loopback-only published port.
+      - MEMCANVAS_ALLOW_INSECURE_NO_AUTH=${MEMCANVAS_ALLOW_INSECURE_NO_AUTH:-1}
     volumes:
       - memcanvas_workspace:/data/workspace
     restart: unless-stopped

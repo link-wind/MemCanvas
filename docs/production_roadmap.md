@@ -196,12 +196,12 @@ flowchart TB
 ## 5. 分阶段实施清单与验收标准
 
 ### Phase 0：基线收口、安全护栏与跨进程同步（2–3 天）
-- [ ] **Git & CI 卫生**：按功能拆分提交当前工作区积压改动；对齐 `.github/workflows/ci.yml` 分支规则（`master` / `main`）。
-- [ ] **工作区路径白名单**：为 `POST /api/workspace/open` 增加 `MEMCANVAS_WORKSPACES_ROOT` 校验（Tauri 本地会话模式支持显式放行用户原生目录选择器路径），补单测。
-- [ ] **安全默认启动**：`memcanvas-server` 绑定非 loopback 且无 `MEMCANVAS_AUTH_TOKEN` 时拒绝启动；`Dockerfile` 将 `--seed-demo` 改为环境变量 `MEMCANVAS_SEED_DEMO=1` 控制。
+- [x] **CI 分支对齐**：`.github/workflows/ci.yml` 的推送和拉取请求均覆盖 `main` 与 `master`。
+- [x] **工作区路径白名单**：`POST /api/workspace/open` 校验解析后的路径是否位于 `MEMCANVAS_WORKSPACES_ROOT` 下。Tauri Sidecar 支持原生目录选择器选取的工作区，所有模式均拒绝文件系统根目录，已有回归测试。
+- [x] **安全默认启动**：`memcanvas-server` 绑定非 loopback 且无 `MEMCANVAS_AUTH_TOKEN` 时默认拒绝启动。Docker 镜像由 `MEMCANVAS_SEED_DEMO` 控制演示数据，Compose 默认只将端口发布到本机回环地址。
 - [x] **Tauri CSP 收紧**：`apps/desktop/src-tauri/tauri.conf.json` 的 `security.csp` 已配置严格策略（Wave 2 完成）。
-- [ ] **启动状态自愈**：`lifespan` 启动时将遗留 `agent_runs.status = 'running'` 标记为 `interrupted`。
-- [ ] **跨进程事件监听**：实现 `events.seq` 增量轮询桥接 `WebSocketEventHub`，补齐“外部 MCP 写入 → WS 客户端收到事件”集成测试。
+- [x] **工作区状态自愈**：服务启动和切换工作区时，将遗留 `agent_runs.status = 'running'` 标记为 `interrupted`。
+- [x] **跨进程事件监听**：按 `events.seq` 增量轮询并转发至 `WebSocketEventHub`，集成测试覆盖外部 MCP 写入和本地 REST 事件去重。
 
 > **验收标准**：`uv run ruff check`、`uv run pytest`、`npm run build`、`npm test` 全部通过；外部进程执行 `memcanvas_mutate` 后桌面端 2 秒内自动更新画布。
 

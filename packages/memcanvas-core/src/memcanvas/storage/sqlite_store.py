@@ -171,6 +171,7 @@ class SQLiteStore:
         raw_conn.row_factory = sqlite3.Row
         self._conn = _LockedConnection(raw_conn, self._lock)
         self._subscribers: list[EventSubscriber] = []
+        self._pending_events: list[EventRecord] = []
         self._in_tx = False
         self._init_db()
 
@@ -221,8 +222,9 @@ class SQLiteStore:
         self._conn.close()
 
     def subscribe_events(self, callback: EventSubscriber) -> None:
-        """Register an in-process listener (used by FastAPI WebSocket bridge in Phase 2)."""
-        self._subscribers.append(callback)
+        """Register an in-process listener for committed events."""
+        with self._lock:
+            self._subscribers.append(callback)
 
     @contextmanager
     def transaction(self) -> Iterator[_LockedConnection]:
@@ -235,11 +237,19 @@ class SQLiteStore:
                 self._conn.execute("BEGIN IMMEDIATE;")
                 yield self._conn
                 self._conn.commit()
+                events = self._pending_events
+                subscribers = tuple(self._subscribers) if events else ()
             except Exception:
                 self._conn.rollback()
                 raise
             finally:
+                self._pending_events = []
                 self._in_tx = False
+
+        # Callbacks may acquire application locks or query the committed rows.
+        for event in events:
+            for callback in subscribers:
+                callback(event)
 
     # ------------------------------------------------------------------
     # Canvases & Optimistic Concurrency
@@ -1163,9 +1173,14 @@ class SQLiteStore:
                 ),
             )
             saved = event.model_copy(update={"seq": cur.lastrowid})
-        for sub in self._subscribers:
-            sub(saved)
+            if self._subscribers:
+                self._pending_events.append(saved)
         return saved
+
+    def latest_event_seq(self) -> int:
+        row = self._conn.execute("SELECT COALESCE(MAX(seq), 0) AS seq FROM events").fetchone()
+        assert row is not None
+        return int(row["seq"])
 
     def list_events(
         self,
@@ -1173,6 +1188,7 @@ class SQLiteStore:
         canvas_id: str | None = None,
         run_id: str | None = None,
         since_seq: int = 0,
+        limit: int | None = None,
     ) -> list[EventRecord]:
         clauses = ["seq > ?"]
         params: list[Any] = [since_seq]
@@ -1183,6 +1199,9 @@ class SQLiteStore:
             clauses.append("run_id = ?")
             params.append(run_id)
         sql = f"SELECT * FROM events WHERE {' AND '.join(clauses)} ORDER BY seq ASC"
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit)
         rows = self._conn.execute(sql, params).fetchall()
         return [
             EventRecord(

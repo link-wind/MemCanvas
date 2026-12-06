@@ -52,7 +52,19 @@ class RevisionConflictError(MemCanvasError):
 class PermissionDeniedError(MemCanvasError):
     code = "PERMISSION_DENIED"
 
-    def __init__(self, agent_id: str, canvas_id: str, required_role: str) -> None:
+    def __init__(
+        self,
+        agent_id: str | None = None,
+        canvas_id: str | None = None,
+        required_role: str | None = None,
+        *,
+        message: str | None = None,
+    ) -> None:
+        if message is not None:
+            super().__init__(message)
+            return
+        if agent_id is None or canvas_id is None or required_role is None:
+            raise TypeError("Provide a message or an agent_id, canvas_id, and required_role")
         super().__init__(
             f"Agent '{agent_id}' lacks '{required_role}' permission on canvas '{canvas_id}'",
             details={

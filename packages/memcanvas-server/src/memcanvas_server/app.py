@@ -6,12 +6,14 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import mimetypes
 import os
+import sqlite3
 import urllib.parse
 import uuid
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -76,6 +78,7 @@ from memcanvas_server.schemas import (
 from memcanvas_server.state import ServerState
 from memcanvas_server.toolsets import sanitize_artifact_filename
 
+_LOGGER = logging.getLogger(__name__)
 _HYBRID_EMBEDDER: Any | None = None
 _MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 _IMAGE_QUERY_TOKEN_SUFFIXES = frozenset(
@@ -186,19 +189,46 @@ def create_app(
     auto_seed_demo: bool = False,
     demo_template: Literal["scientific", "media_app"] = "scientific",
     web_dist_dir: str | Path | None = None,
+    workspaces_root: str | Path | None = None,
+    allow_any_workspace: bool = False,
+    event_poll_interval: float = 0.5,
 ) -> FastAPI:
-    state = ServerState(workspace_dir, auth_token=auth_token, providers_toml=providers_toml)
+    state = ServerState(
+        workspace_dir,
+        auth_token=auth_token,
+        providers_toml=providers_toml,
+        workspaces_root=workspaces_root,
+        allow_any_workspace=allow_any_workspace,
+    )
     if auto_seed_demo and not state.workspace.store.list_canvases():
         if demo_template == "media_app":
             seed_media_app_demo(state.workspace, state.workspace_dir)
         else:
             seed_scientific_demo(state.workspace)
 
+    async def poll_workspace_events() -> None:
+        while True:
+            await asyncio.sleep(event_poll_interval)
+            # Preserve events written before the first client connects.
+            if state.hub.has_clients:
+                try:
+                    await asyncio.to_thread(state.poll_external_events)
+                except sqlite3.Error:
+                    _LOGGER.exception("Failed to poll workspace events")
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         state.hub.bind_loop(asyncio.get_running_loop())
-        yield
-        state.close()
+        poll_task = asyncio.create_task(poll_workspace_events())
+        try:
+            yield
+        finally:
+            poll_task.cancel()
+            try:
+                with suppress(asyncio.CancelledError):
+                    await poll_task
+            finally:
+                state.close()
 
     app = FastAPI(title="MemCanvas Local Server", version="0.1.0", lifespan=lifespan)
     app.state.memcanvas = state

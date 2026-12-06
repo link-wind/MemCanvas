@@ -16,6 +16,24 @@ import uvicorn
 
 from memcanvas_server.app import create_app
 
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def validate_server_security(
+    host: str, auth_token: str | None, *, allow_insecure_no_auth: bool = False
+) -> None:
+    """Require bearer auth for non-loopback binds unless explicitly opted out."""
+    if host not in _LOOPBACK_HOSTS and not auth_token and not allow_insecure_no_auth:
+        raise ValueError(
+            f"Binding to {host!r} requires MEMCANVAS_AUTH_TOKEN. "
+            "Use --allow-insecure-no-auth or MEMCANVAS_ALLOW_INSECURE_NO_AUTH=1 "
+            "only on an isolated network."
+        )
+
 
 def _start_orphan_watchdog(parent_pid: int | None, watch_stdin: bool) -> None:
     """Exit cleanly if the parent Tauri process dies or closes the stdin pipe."""
@@ -59,6 +77,21 @@ def main() -> None:
     parser.add_argument("--dev", action="store_true", help="Disable bearer auth & auto-seed demo.")
     parser.add_argument("--seed-demo", action="store_true", help="Auto-seed demo canvas if empty.")
     parser.add_argument(
+        "--allow-insecure-no-auth",
+        action="store_true",
+        help="Allow non-loopback binds without bearer auth on an isolated network.",
+    )
+    parser.add_argument(
+        "--allow-any-workspace",
+        action="store_true",
+        help="Allow switching outside the workspace root (enabled in sidecar mode).",
+    )
+    parser.add_argument(
+        "--workspaces-root",
+        default=os.environ.get("MEMCANVAS_WORKSPACES_ROOT") or None,
+        help="Root directory for workspace switching. Defaults to the initial workspace's parent.",
+    )
+    parser.add_argument(
         "--seed-template",
         choices=["scientific", "media_app"],
         default="scientific",
@@ -72,25 +105,34 @@ def main() -> None:
     args = parser.parse_args()
 
     auth_token = None if args.dev else os.environ.get("MEMCANVAS_AUTH_TOKEN")
-    if auth_token is None and args.host not in {"127.0.0.1", "localhost", "::1"}:
-        print(
-            "[MemCanvas WARNING] Binding non-loopback host without MEMCANVAS_AUTH_TOKEN. "
-            "Set MEMCANVAS_AUTH_TOKEN before exposing this port beyond localhost.",
-            file=sys.stderr,
-            flush=True,
+    try:
+        validate_server_security(
+            args.host,
+            auth_token,
+            allow_insecure_no_auth=(
+                args.allow_insecure_no_auth or _env_flag("MEMCANVAS_ALLOW_INSECURE_NO_AUTH")
+            ),
         )
+    except ValueError as exc:
+        parser.exit(2, f"{parser.prog}: error: {exc}\n")
     if args.sidecar or args.parent_pid is not None:
         _start_orphan_watchdog(args.parent_pid, watch_stdin=args.sidecar)
 
+    allow_any_workspace = (
+        args.sidecar or args.allow_any_workspace or _env_flag("MEMCANVAS_ALLOW_ANY_WORKSPACE")
+    )
     app = create_app(
         args.workspace,
         auth_token=auth_token,
-        auto_seed_demo=args.dev or args.seed_demo,
+        auto_seed_demo=args.dev or args.seed_demo or _env_flag("MEMCANVAS_SEED_DEMO"),
         demo_template=args.seed_template,
         web_dist_dir=args.web_dist,
+        workspaces_root=args.workspaces_root,
+        allow_any_workspace=allow_any_workspace,
     )
 
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    family = socket.AF_INET6 if ":" in args.host else socket.AF_INET
+    sock = socket.socket(family, socket.SOCK_STREAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind((args.host, args.port))
     bound_port = int(sock.getsockname()[1])

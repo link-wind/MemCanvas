@@ -83,6 +83,21 @@ class RunRepository:
     def __init__(self, store: SQLiteStore) -> None:
         self._store = store
 
+    def recover_orphaned_runs(self, *, reason: str = "server_restarted") -> int:
+        """Mark runs left active by a prior server as interrupted."""
+        now_iso = datetime.now(UTC).isoformat()
+        with self._store.transaction() as conn:
+            cur = conn.execute(
+                """
+                UPDATE agent_runs
+                SET status = 'interrupted', terminated_reason = ?,
+                    finished_at = COALESCE(finished_at, ?)
+                WHERE status = 'running'
+                """,
+                (reason, now_iso),
+            )
+            return cur.rowcount
+
     def create_session(
         self,
         session_id: str,
