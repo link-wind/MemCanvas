@@ -8,9 +8,9 @@
   --color-surface-active: #eef2ff;
 
   /* Borders (2 primary tiers + hover strong) */
-  --color-border-subtle: #eaecef;
-  --color-border-default: #d8dde6;
-  --color-border-strong: #9ca3af;
+  --color-border-subtle: #ebedf0;
+  --color-border-default: #dcdfe6;
+  --color-border-strong: #b4bcc8;
 
   /* Ink */
   --color-ink-primary: #111827;
@@ -24,7 +24,7 @@
   --color-accent-link: #2563eb;
   --color-accent-link-hover: #1d4ed8;
 
-  /* Node Kind Semantics */
+  /* Node Kind Semantics (refined quiet pastel tints) */
   --color-module-bg: #eff6ff;
   --color-module-ink: #1d4ed8;
   --color-module-accent: #3b82f6;
@@ -33,9 +33,9 @@
   --color-artifact-ink: #047857;
   --color-artifact-accent: #10b981;
 
-  --color-reference-bg: #f1f5f9;
-  --color-reference-ink: #334155;
-  --color-reference-accent: #64748b;
+  --color-reference-bg: #f3f4f6;
+  --color-reference-ink: #374151;
+  --color-reference-accent: #6b7280;
 
   --color-evidence-bg: #f0f9ff;
   --color-evidence-ink: #0369a1;
@@ -56,7 +56,7 @@
   --color-capsule-bg: #eef2ff;
   --color-capsule-ink: #4338ca;
   --color-capsule-accent: #6366f1;
-  --color-capsule-border: #c7d2fe;
+  --color-capsule-border: #d8dffb;
 
   /* Status Semantics */
   --color-danger-bg: #fef2f2;
@@ -76,10 +76,10 @@
   --radius-md: 10px;
   --radius-lg: 12px;
 
-  /* Locked Shadows (3 tiers) */
-  --shadow-xs: 0 1px 2px rgba(17, 24, 39, 0.04);
-  --shadow-sm: 0 4px 12px rgba(17, 24, 39, 0.06);
-  --shadow-md: 0 16px 40px rgba(17, 24, 39, 0.12);
+  /* Locked Shadows (Linear/Figma multi-layered hairline elevation) */
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04), 0 0 0 0.5px rgba(15, 23, 42, 0.03);
+  --shadow-sm: 0 4px 14px rgba(15, 23, 42, 0.07), 0 1px 3px rgba(15, 23, 42, 0.04);
+  --shadow-md: 0 14px 36px rgba(15, 23, 42, 0.12), 0 2px 8px rgba(15, 23, 42, 0.05);
 
   /* Typography */
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Text", sans-serif;
@@ -97,7 +97,7 @@
     background-color: var(--color-surface);
     color: var(--color-ink-primary);
     font-family: var(--font-sans);
-    font-size: 13px;
+    font-size: 14px;
     -webkit-font-smoothing: antialiased;
     color-scheme: light;
   }
@@ -174,8 +174,8 @@ dialog.mc-dialog::backdrop {
   border-bottom: 1px solid var(--color-border-subtle) !important;
   color: var(--color-ink-secondary) !important;
   fill: var(--color-ink-secondary) !important;
-  width: 28px !important;
-  height: 28px !important;
+  width: 32px !important;
+  height: 32px !important;
 }
 
 .react-flow__controls-button:hover {
@@ -222,4 +222,33 @@ details.mc-disclosure > summary .mc-chevron {
 }
 details.mc-disclosure[open] > summary .mc-chevron {
   transform: rotate(90deg);
+}
+/* Native Popover Menu Surface (Modern Web Guidance) */
+.mc-popover-menu {
+  position: fixed;
+  margin: 0;
+  padding: 4px;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-ink-primary);
+  box-shadow: var(--shadow-md);
+  overflow-y: auto;
+  max-height: min(320px, 60dvh);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .mc-popover-menu {
+    animation: mc-menu-in 110ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  @keyframes mc-menu-in {
+    from {
+      opacity: 0;
+      transform: translateY(-3px) scale(0.985);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
 }

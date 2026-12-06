@@ -28,21 +28,21 @@ export function CanvasBottomDock({
     <div
       role="toolbar"
       aria-label="Canvas actions"
-      className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-md border border-border-default bg-surface p-1 shadow-sm"
+      className="absolute bottom-5 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-full border border-border-default bg-surface p-1.5 shadow-sm"
     >
-      <Button variant="primary" size="sm" onClick={onAddNode}>
-        <Plus size={14} aria-hidden="true" />
-        <span>{t.newNode}</span>
+      <Button variant="primary" size="sm" onClick={onAddNode} className="rounded-full px-3.5">
+        <Plus size={15} aria-hidden="true" />
+        <span>{locale === "zh" ? "新建" : "Add"}</span>
       </Button>
 
-      <Button variant="ghost" size="sm" disabled={!hasNodes} onClick={onStartLink}>
-        <Link2 size={14} aria-hidden="true" />
+      <Button variant="ghost" size="sm" disabled={!hasNodes} onClick={onStartLink} className="rounded-full">
+        <Link2 size={15} aria-hidden="true" />
         <span>{t.linkMode}</span>
       </Button>
 
-      <Button variant="ghost" size="sm" disabled={!hasNodes} onClick={onAutoLayout}>
-        <LayoutGrid size={14} aria-hidden="true" />
-        <span className="hidden sm:inline">{t.autoLayout}</span>
+      <Button variant="ghost" size="sm" disabled={!hasNodes} onClick={onAutoLayout} className="rounded-full">
+        <LayoutGrid size={15} aria-hidden="true" />
+        <span className="hidden sm:inline">{locale === "zh" ? "整理" : "Layout"}</span>
       </Button>
 
       <div className="mx-0.5 h-4 w-px bg-border-subtle" aria-hidden="true" />
@@ -52,10 +52,10 @@ export function CanvasBottomDock({
         size="sm"
         disabled={!hasNodes}
         onClick={onOpenPack}
-        className="text-capsule-ink hover:bg-capsule-bg hover:text-capsule-ink"
+        className="rounded-full text-capsule-ink hover:bg-capsule-bg hover:text-capsule-ink"
       >
-        <PackagePlus size={14} aria-hidden="true" />
-        <span>{t.packCurrentLinter}</span>
+        <PackagePlus size={15} aria-hidden="true" />
+        <span>{locale === "zh" ? "打包" : "Pack"}</span>
       </Button>
 
       <Button
@@ -63,10 +63,10 @@ export function CanvasBottomDock({
         size="sm"
         disabled={!hasNodes}
         onClick={onTraceImpact}
-        className="text-danger-ink hover:bg-danger-bg hover:text-danger-ink"
+        className="rounded-full text-danger-ink hover:bg-danger-bg hover:text-danger-ink"
       >
-        <Zap size={14} aria-hidden="true" />
-        <span>{t.traceImpact}</span>
+        <Zap size={15} aria-hidden="true" />
+        <span>{locale === "zh" ? "波及" : "Impact"}</span>
       </Button>
     </div>
   );

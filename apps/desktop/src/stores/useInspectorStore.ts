@@ -1,18 +1,21 @@
 import { create } from "zustand";
 
 import type {
+  AgentQuestionItem,
   AgentRunRecord,
   AgentRunResult,
+  AgentTraceToolCall,
   CompiledContext,
   CorpusSearchHit,
   PendingApprovalItem,
+  PendingQuestionItem,
   ResolvedSourceRef,
 } from "../api/types";
 import { TRANSLATIONS } from "../i18n/translations";
 import { useCanvasStore } from "./useCanvasStore";
 import { useWorkspaceStore } from "./useWorkspaceStore";
 
-export type InspectorTab = "agent" | "inspector" | "assets";
+export type RightPanelMode = "auto" | "agent";
 export type AgentPermissionMode = "read-only" | "ask" | "auto";
 
 const MUTATING_TOOLS = [
@@ -22,19 +25,24 @@ const MUTATING_TOOLS = [
   "link_nodes",
   "pack_canvas",
   "import_capsule",
+  "compact_subcanvas",
+  "delete_canvas",
   "attach_artifact",
 ];
 
-interface LiveStep {
+let activeStreamAbort: AbortController | null = null;
+
+export interface LiveStep {
   step: number;
   compiled_tokens: number;
   expansion_hint_count: number;
-  tool_calls: Array<{ name: string; ok: boolean; token_cost: number; args: Record<string, unknown> }>;
+  assistant_content: string;
+  tool_calls: AgentTraceToolCall[];
 }
 
 interface InspectorState {
-  activeTab: InspectorTab;
-  // Compiler (nested inside Agent collapsible lens)
+  rightPanelMode: RightPanelMode;
+  // Compiler (on-demand collapsible lens inside Agent)
   compilerLensOpen: boolean;
   compileQuery: string;
   compileBudget: number;
@@ -49,16 +57,23 @@ interface InspectorState {
   selectedModel: string;
   selectedSkillId: string;
   agentPrompt: string;
+  activeRunPrompt: string;
   agentRunning: boolean;
   activeRunId: string | null;
   permissionMode: AgentPermissionMode;
   streamingText: string;
+  streamingReasoning: string;
   liveSteps: LiveStep[];
   pendingApproval: PendingApprovalItem | null;
+  pendingQuestion: PendingQuestionItem | null;
+  draftMode: boolean;
+  historySinceByCanvas: Record<string, string>;
   runHistory: AgentRunRecord[];
   activeRunIndex: number;
 
-  setActiveTab: (tab: InspectorTab) => void;
+  setRightPanelMode: (mode: RightPanelMode) => void;
+  askAgentAboutNode: (nodeTitle: string, nodeId: string) => void;
+  startNewAgentDraft: () => void;
   setCompilerLensOpen: (open: boolean) => void;
   setCompileQuery: (query: string) => void;
   setCompileBudget: (budget: number) => void;
@@ -69,6 +84,7 @@ interface InspectorState {
   setPermissionMode: (mode: AgentPermissionMode) => void;
   setActiveRunIndex: (index: number) => void;
   clearCompiled: () => void;
+  resetForContextSwitch: (opts?: { clearCorpus?: boolean }) => void;
 
   compileContext: () => Promise<void>;
   resolveSourceRef: (sourceRef: string) => Promise<void>;
@@ -85,12 +101,20 @@ interface InspectorState {
   loadCanvasRuns: (canvasId: string) => Promise<void>;
   runAgent: () => Promise<void>;
   cancelActiveRun: () => Promise<void>;
-  respondApproval: (approved: boolean, reason?: string) => Promise<void>;
+  respondApproval: (
+    approved: boolean,
+    reason?: string,
+    approveAllInRun?: boolean
+  ) => Promise<void>;
+  answerQuestion: (
+    answers: Array<{ question: string; selected: string[]; other_text?: string }>,
+    skipped?: boolean
+  ) => Promise<void>;
   exportActiveRunOtlp: () => Promise<void>;
 }
 
 export const useInspectorStore = create<InspectorState>((set, get) => ({
-  activeTab: "agent",
+  rightPanelMode: "auto",
   compilerLensOpen: false,
   compileQuery: TRANSLATIONS.zh.defaultQuery,
   compileBudget: 650,
@@ -104,31 +128,61 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
 
   selectedModel: "",
   selectedSkillId: "",
-  agentPrompt: TRANSLATIONS.zh.defaultAgentPrompt,
+  agentPrompt: "",
+  activeRunPrompt: "",
   agentRunning: false,
   activeRunId: null,
   permissionMode: "ask",
   streamingText: "",
+  streamingReasoning: "",
   liveSteps: [],
   pendingApproval: null,
+  pendingQuestion: null,
+  draftMode: false,
+  historySinceByCanvas: {},
   runHistory: [],
   activeRunIndex: 0,
 
-  setActiveTab: (activeTab) => {
-    set({ activeTab });
-    if (activeTab !== "agent" || !get().compilerLensOpen) {
+  setRightPanelMode: (rightPanelMode) => {
+    set({ rightPanelMode });
+    if (rightPanelMode !== "agent" || !get().compilerLensOpen) {
       useCanvasStore.getState().setHighlightedNodeIds(new Set());
-    } else {
-      const compiled = get().compiled;
-      if (compiled) {
-        const includedIds = new Set(compiled.included_refs.map((r) => r.split(":")[1]));
-        useCanvasStore.getState().setHighlightedNodeIds(includedIds);
-      }
     }
   },
 
+  askAgentAboutNode: (nodeTitle, nodeId) => {
+    const { locale, setRightSidebarOpen } = useWorkspaceStore.getState();
+    const prefix =
+      locale === "zh"
+        ? `请围绕「${nodeTitle}」(${nodeId}) `
+        : `Focusing on "${nodeTitle}" (${nodeId}), `;
+    set((state) => ({
+      rightPanelMode: "agent",
+      draftMode: true,
+      agentPrompt: state.agentPrompt.trim() ? state.agentPrompt : prefix,
+    }));
+    setRightSidebarOpen(true);
+  },
+
+  startNewAgentDraft: () => {
+    const activeCanvasId = useCanvasStore.getState().activeCanvasId;
+    const { pushToast, locale } = useWorkspaceStore.getState();
+    const nowIso = new Date().toISOString();
+    set((state) => ({
+      draftMode: true,
+      agentPrompt: "",
+      historySinceByCanvas: activeCanvasId
+        ? { ...state.historySinceByCanvas, [activeCanvasId]: nowIso }
+        : state.historySinceByCanvas,
+    }));
+    pushToast(locale === "zh" ? "已开启新对话" : "Started fresh conversation", "info");
+  },
+
   setCompilerLensOpen: (compilerLensOpen) => {
-    set({ compilerLensOpen });
+    set((state) => ({
+      compilerLensOpen,
+      rightPanelMode: compilerLensOpen ? "agent" : state.rightPanelMode,
+    }));
     if (!compilerLensOpen) {
       useCanvasStore.getState().setHighlightedNodeIds(new Set());
     } else {
@@ -147,8 +201,36 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
   setSelectedSkillId: (selectedSkillId) => set({ selectedSkillId }),
   setAgentPrompt: (agentPrompt) => set({ agentPrompt }),
   setPermissionMode: (permissionMode) => set({ permissionMode }),
-  setActiveRunIndex: (activeRunIndex) => set({ activeRunIndex }),
+  setActiveRunIndex: (activeRunIndex) => set({ activeRunIndex, draftMode: false }),
   clearCompiled: () => set({ compiled: null }),
+
+  resetForContextSwitch: (opts) => {
+    if (activeStreamAbort) {
+      activeStreamAbort.abort();
+      activeStreamAbort = null;
+    }
+    set((state) => ({
+      compiled: null,
+      resolvedSource: null,
+      agentRunning: false,
+      activeRunId: null,
+      streamingText: "",
+      streamingReasoning: "",
+      liveSteps: [],
+      pendingApproval: null,
+      pendingQuestion: null,
+      ...(opts?.clearCorpus
+        ? {
+            corpusHits: [],
+            corpusQuery: "",
+            runHistory: [],
+            activeRunIndex: 0,
+            historySinceByCanvas: {},
+          }
+        : {}),
+      rightPanelMode: state.rightPanelMode,
+    }));
+  },
 
   compileContext: async () => {
     const { client, pushToast } = useWorkspaceStore.getState();
@@ -171,12 +253,13 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
   },
 
   resolveSourceRef: async (sourceRef) => {
-    const { client, pushToast, setRightSidebarOpen } = useWorkspaceStore.getState();
+    const { client, pushToast, setLeftSidebarOpen, setLeftTab } = useWorkspaceStore.getState();
     if (!client) return;
     try {
       const resolved = await client.resolveSourceRef(sourceRef);
-      set({ resolvedSource: resolved, activeTab: "assets" });
-      setRightSidebarOpen(true);
+      set({ resolvedSource: resolved });
+      setLeftTab("assets");
+      setLeftSidebarOpen(true);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : String(err), "error");
     }
@@ -273,52 +356,96 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
   },
 
   runAgent: async () => {
-    const { client, models, pushToast, refreshWorkspaceLists } = useWorkspaceStore.getState();
+    const { client, models, selectedProvider, pushToast, refreshWorkspaceLists } =
+      useWorkspaceStore.getState();
     const activeCanvasId = useCanvasStore.getState().activeCanvasId;
     const prompt = get().agentPrompt.trim();
     if (!client || !activeCanvasId || !prompt) return;
 
+    const focusedNodeId = useCanvasStore.getState().selectedNodeId;
+    const defaultModelForProvider =
+      selectedProvider === "openai"
+        ? "gpt-4o-mini"
+        : selectedProvider === "deepseek"
+          ? "deepseek-chat"
+          : "deepseek-v3.2";
     const fallbackModel =
-      models.find((m) => m.tool_call)?.id || models[0]?.id || "deepseek-v3.2";
+      models.find((m) => m.tool_call)?.id || models[0]?.id || defaultModelForProvider;
     const model = get().selectedModel.trim() || fallbackModel;
 
     set({
       agentRunning: true,
       activeRunId: null,
+      activeRunPrompt: prompt,
+      agentPrompt: "",
+      draftMode: false,
       streamingText: "",
+      streamingReasoning: "",
       liveSteps: [],
       pendingApproval: null,
+      pendingQuestion: null,
     });
+
+    if (activeStreamAbort) {
+      activeStreamAbort.abort();
+    }
+    const streamAbort = new AbortController();
+    activeStreamAbort = streamAbort;
 
     try {
       await client.streamAgent(
         activeCanvasId,
         {
           prompt,
+          provider: selectedProvider,
           model,
           working_budget: get().compileBudget,
           permission_mode: get().permissionMode,
           skill_id: get().selectedSkillId || null,
+          include_history: true,
+          history_since: get().historySinceByCanvas[activeCanvasId] ?? null,
+          focused_node_id: focusedNodeId,
         },
         (ev) => {
+          if (streamAbort.signal.aborted) return;
           if (ev.event_type === "run.started") {
             set({ activeRunId: ev.run_id });
           } else if (ev.event_type === "step.started") {
             set((state) => ({
+              // Reset per-step streaming text so prior tool steps' intro text stays in step logs
+              streamingText: "",
               liveSteps: [
                 ...state.liveSteps,
                 {
                   step: ev.step,
                   compiled_tokens: Number(ev.payload.compiled_tokens ?? 0),
                   expansion_hint_count: Number(ev.payload.expansion_hint_count ?? 0),
+                  assistant_content: "",
                   tool_calls: [],
                 },
               ],
             }));
           } else if (ev.event_type === "llm.delta") {
             const delta = String(ev.payload.content ?? "");
-            if (delta) {
-              set((state) => ({ streamingText: state.streamingText + delta }));
+            const reasoning = String(ev.payload.reasoning ?? "");
+            if (delta || reasoning) {
+              set((state) => {
+                const nextSteps =
+                  delta && state.liveSteps.length > 0
+                    ? state.liveSteps.map((s) =>
+                        s.step === ev.step
+                          ? { ...s, assistant_content: s.assistant_content + delta }
+                          : s
+                      )
+                    : state.liveSteps;
+                return {
+                  streamingText: delta ? state.streamingText + delta : state.streamingText,
+                  streamingReasoning: reasoning
+                    ? state.streamingReasoning + reasoning
+                    : state.streamingReasoning,
+                  liveSteps: nextSteps,
+                };
+              });
             }
           } else if (ev.event_type === "tool.approval_required") {
             set({
@@ -330,27 +457,87 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
                 args: (ev.payload.args as Record<string, unknown>) || {},
               },
             });
-          } else if (ev.event_type === "tool.completed") {
+          } else if (ev.event_type === "tool.question_required") {
+            const rawQuestions = Array.isArray(ev.payload.questions)
+              ? (ev.payload.questions as AgentQuestionItem[])
+              : [];
+            set({
+              pendingQuestion: {
+                run_id: ev.run_id,
+                question_id: String(ev.payload.question_id ?? ""),
+                call_id: String(ev.payload.call_id ?? ""),
+                questions: rawQuestions,
+              },
+            });
+          } else if (ev.event_type === "tool.called") {
+            const callId = String(ev.payload.call_id ?? "");
             const toolName = String(ev.payload.name ?? "");
-            const toolOk = Boolean(ev.payload.ok);
-            set((state) => {
-              const nextSteps = state.liveSteps.map((s) =>
+            const args = (ev.payload.args as Record<string, unknown>) || {};
+            set((state) => ({
+              liveSteps: state.liveSteps.map((s) =>
                 s.step === ev.step
                   ? {
                       ...s,
                       tool_calls: [
                         ...s.tool_calls,
                         {
+                          call_id: callId,
                           name: toolName,
-                          ok: toolOk,
-                          token_cost: Number(ev.payload.token_cost ?? 0),
-                          args: (ev.payload.args as Record<string, unknown>) || {},
+                          ok: true,
+                          status: "running",
+                          token_cost: 0,
+                          args,
                         },
                       ],
                     }
                   : s
-              );
-              return { liveSteps: nextSteps, pendingApproval: null };
+              ),
+            }));
+          } else if (ev.event_type === "tool.completed") {
+            const callId = String(ev.payload.call_id ?? "");
+            const toolName = String(ev.payload.name ?? "");
+            const toolOk = Boolean(ev.payload.ok);
+            const errorText =
+              typeof ev.payload.error === "string" && ev.payload.error
+                ? ev.payload.error
+                : undefined;
+            const summary =
+              ev.payload.summary && typeof ev.payload.summary === "object"
+                ? (ev.payload.summary as Record<string, unknown>)
+                : undefined;
+            const durationMs =
+              typeof ev.payload.duration_ms === "number" ? ev.payload.duration_ms : undefined;
+            set((state) => {
+              const nextSteps = state.liveSteps.map((s) => {
+                if (s.step !== ev.step) return s;
+                const existingIdx = callId
+                  ? s.tool_calls.findIndex((tc) => tc.call_id === callId)
+                  : -1;
+                const updatedCall: AgentTraceToolCall = {
+                  call_id: callId || undefined,
+                  name: toolName,
+                  ok: toolOk,
+                  status: toolOk ? "ok" : "error",
+                  token_cost: Number(ev.payload.token_cost ?? 0),
+                  duration_ms: durationMs,
+                  args: (ev.payload.args as Record<string, unknown>) || {},
+                  error: errorText,
+                  summary,
+                };
+                if (existingIdx >= 0) {
+                  const copy = [...s.tool_calls];
+                  copy[existingIdx] = updatedCall;
+                  return { ...s, tool_calls: copy };
+                }
+                return { ...s, tool_calls: [...s.tool_calls, updatedCall] };
+              });
+              return {
+                liveSteps: nextSteps,
+                pendingApproval:
+                  state.pendingApproval?.call_id === callId ? null : state.pendingApproval,
+                pendingQuestion:
+                  state.pendingQuestion?.call_id === callId ? null : state.pendingQuestion,
+              };
             });
             // Immediately refresh the live canvas as the agent builds nodes/edges or ingests docs.
             if (toolOk && (MUTATING_TOOLS.includes(toolName) || toolName === "ingest_arxiv" || toolName === "fetch_webpage")) {
@@ -376,6 +563,7 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
                   15
                 ),
                 activeRunIndex: 0,
+                draftMode: false,
               }));
               pushToast(
                 ev.event_type === "run.cancelled"
@@ -387,13 +575,29 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
           } else if (ev.event_type === "run.failed") {
             pushToast(String(ev.payload.error ?? "Agent run failed"), "error");
           }
-        }
+        },
+        streamAbort.signal
       );
-      await Promise.all([refreshWorkspaceLists(), useCanvasStore.getState().refreshActiveCanvas()]);
+      if (!streamAbort.signal.aborted) {
+        await Promise.all([
+          refreshWorkspaceLists(),
+          useCanvasStore.getState().refreshActiveCanvas(),
+        ]);
+      }
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : String(err), "error");
+      if (!(err instanceof DOMException && err.name === "AbortError")) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
     } finally {
-      set({ agentRunning: false, activeRunId: null, pendingApproval: null });
+      if (activeStreamAbort === streamAbort) {
+        activeStreamAbort = null;
+      }
+      set({
+        agentRunning: false,
+        activeRunId: null,
+        pendingApproval: null,
+        pendingQuestion: null,
+      });
     }
   },
 
@@ -409,8 +613,8 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
     }
   },
 
-  respondApproval: async (approved, reason = "") => {
-    const { client, pushToast } = useWorkspaceStore.getState();
+  respondApproval: async (approved, reason = "", approveAllInRun = false) => {
+    const { client, pushToast, locale } = useWorkspaceStore.getState();
     const pending = get().pendingApproval;
     if (!client || !pending) return;
     try {
@@ -418,9 +622,49 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
         approval_id: pending.approval_id,
         approved,
         reason,
+        approve_all_in_run: approveAllInRun,
       });
       set({ pendingApproval: null });
-      pushToast(approved ? `Approved ${pending.name}` : `Rejected ${pending.name}`, "info");
+      pushToast(
+        approved
+          ? approveAllInRun
+            ? locale === "zh"
+              ? "已批准本轮剩余写入"
+              : "Approved all remaining writes"
+            : locale === "zh"
+              ? `已批准 ${pending.name}`
+              : `Approved ${pending.name}`
+          : locale === "zh"
+            ? `已拒绝 ${pending.name}`
+            : `Rejected ${pending.name}`,
+        "info"
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), "error");
+    }
+  },
+
+  answerQuestion: async (answers, skipped = false) => {
+    const { client, pushToast, locale } = useWorkspaceStore.getState();
+    const pending = get().pendingQuestion;
+    if (!client || !pending) return;
+    try {
+      await client.answerAgentQuestion(pending.run_id, {
+        question_id: pending.question_id,
+        answers,
+        skipped,
+      });
+      set({ pendingQuestion: null });
+      pushToast(
+        skipped
+          ? locale === "zh"
+            ? "已跳过，交由 Agent 按推荐项继续"
+            : "Skipped — Agent will use recommended default"
+          : locale === "zh"
+            ? "已提交选择，Agent 继续执行"
+            : "Selection submitted",
+        "info"
+      );
     } catch (err) {
       pushToast(err instanceof Error ? err.message : String(err), "error");
     }

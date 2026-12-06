@@ -71,3 +71,13 @@ export async function setSecret(key: string, value: string): Promise<void> {
   const { invoke } = await import("@tauri-apps/api/core");
   await invoke("set_secret", { key, value });
 }
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!/^https?:\/\//i.test(url.trim())) return;
+  if (isTauriRuntime()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("open_external_url", { url: url.trim() });
+    return;
+  }
+  window.open(url.trim(), "_blank", "noopener,noreferrer");
+}

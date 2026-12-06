@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   BookOpen,
   Box,
-  Check,
   CheckCircle2,
   Code2,
   FileCode2,
@@ -15,9 +14,10 @@ import {
   Maximize2,
   Paperclip,
 } from "lucide-react";
+import { memo, useState } from "react";
 
 import type { CapsuleModel, NodeModel, NodeProgress } from "../../api/types";
-import { Badge, Button, cn } from "../../components/ui";
+import { Badge, cn } from "../../components/ui";
 import { TRANSLATIONS, type Locale } from "../../i18n/translations";
 
 export type NodeImpactRole = "none" | "source" | "hit" | "dimmed";
@@ -26,6 +26,7 @@ export interface CanvasFlowNodeData extends Record<string, unknown> {
   node: NodeModel;
   capsule?: CapsuleModel;
   highlighted?: boolean;
+  isApprovalTarget?: boolean;
   impactRole?: NodeImpactRole;
   isStale?: boolean;
   isLinkSource?: boolean;
@@ -35,18 +36,8 @@ export interface CanvasFlowNodeData extends Record<string, unknown> {
   onExpandCapsule?: (capsuleId: string) => void;
   onOpenSourceRef?: (sourceRef: string) => void;
   onInspectNode?: (nodeId: string) => void;
+  onDropFileOnNode?: (nodeId: string, file: File) => void;
 }
-
-const TOP_BAR_CLASSES: Record<NodeModel["kind"], string> = {
-  module: "border-t-[2.5px] border-t-module-accent",
-  artifact: "border-t-[2.5px] border-t-artifact-accent",
-  reference: "border-t-[2.5px] border-t-reference-accent",
-  decision: "border-t-[2.5px] border-t-decision-accent",
-  evidence: "border-t-[2.5px] border-t-evidence-accent",
-  claim: "border-t-[2.5px] border-t-claim-accent",
-  question: "border-t-[2.5px] border-t-question-accent",
-  capsule: "border-capsule-border bg-gradient-to-b from-[#fafbff] to-surface",
-};
 
 const PROGRESS_DOT_CLASSES: Record<NodeProgress, string> = {
   planned: "bg-ink-faint",
@@ -59,29 +50,30 @@ const PROGRESS_DOT_CLASSES: Record<NodeProgress, string> = {
 function KindIcon({ kind }: { kind: NodeModel["kind"] }) {
   switch (kind) {
     case "module":
-      return <Layers size={12} aria-hidden="true" />;
+      return <Layers size={13} aria-hidden="true" />;
     case "artifact":
-      return <FileCode2 size={12} aria-hidden="true" />;
+      return <FileCode2 size={13} aria-hidden="true" />;
     case "reference":
-      return <GitBranch size={12} aria-hidden="true" />;
+      return <GitBranch size={13} aria-hidden="true" />;
     case "decision":
-      return <CheckCircle2 size={12} aria-hidden="true" />;
+      return <CheckCircle2 size={13} aria-hidden="true" />;
     case "evidence":
-      return <BookOpen size={12} aria-hidden="true" />;
+      return <BookOpen size={13} aria-hidden="true" />;
     case "claim":
-      return <Lightbulb size={12} aria-hidden="true" />;
+      return <Lightbulb size={13} aria-hidden="true" />;
     case "question":
-      return <HelpCircle size={12} aria-hidden="true" />;
+      return <HelpCircle size={13} aria-hidden="true" />;
     case "capsule":
-      return <Box size={12} aria-hidden="true" />;
+      return <Box size={13} aria-hidden="true" />;
   }
 }
 
-export function CanvasNodeCard({ data, selected }: NodeProps) {
+export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected }: NodeProps) {
   const {
     node,
     capsule,
     highlighted,
+    isApprovalTarget = false,
     impactRole = "none",
     isStale = false,
     isLinkSource,
@@ -89,9 +81,11 @@ export function CanvasNodeCard({ data, selected }: NodeProps) {
     locale,
     resolveArtifactUrl,
     onExpandCapsule,
-    onOpenSourceRef,
     onInspectNode,
+    onDropFileOnNode,
   } = data as CanvasFlowNodeData;
+
+  const [dragOver, setDragOver] = useState(false);
   const t = TRANSLATIONS[locale || "zh"];
   const caveatCount = capsule ? capsule.system_caveat_refs.length : 0;
   const capsuleId =
@@ -104,28 +98,53 @@ export function CanvasNodeCard({ data, selected }: NodeProps) {
   const codeAtt = attachments.find((a) => a.type === "code_ref");
   const repoAtt = attachments.find((a) => a.type === "repo" || a.type === "url");
   const effectiveProgress: NodeProgress | null = isStale ? "stale" : node.progress ?? null;
+  const displayTitle = isCapsule ? node.title.replace(/^\[Capsule\]\s*/i, "") : node.title;
+  const displayContent = isCapsule ? node.content.replace(/^Purpose:\s*/i, "") : node.content;
 
   return (
     <div
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes("Files")) {
+          e.preventDefault();
+          e.stopPropagation();
+          setDragOver(true);
+        }
+      }}
+      onDragLeave={() => setDragOver(false)}
+      onDrop={(e) => {
+        const file = e.dataTransfer.files?.[0];
+        if (file && onDropFileOnNode) {
+          e.preventDefault();
+          e.stopPropagation();
+          setDragOver(false);
+          onDropFileOnNode(node.id, file);
+        }
+      }}
       className={cn(
-        "rounded-md border bg-surface p-3 text-ink-primary shadow-xs transition-[border-color,box-shadow,opacity] duration-150",
-        isCapsule || imageAtt ? "w-[292px]" : "w-[264px]",
-        isCapsule ? TOP_BAR_CLASSES.capsule : cn("border-border-default", TOP_BAR_CLASSES[node.kind]),
+        "group rounded-md border bg-surface p-4 text-ink-primary shadow-xs transition-[border-color,box-shadow,opacity,transform] duration-150 hover:shadow-sm",
+        isCapsule || imageAtt ? "w-[316px]" : "w-[288px]",
+        isCapsule
+          ? "border-capsule-border bg-gradient-to-b from-[#fafbff] to-surface"
+          : "border-border-default/85 hover:border-border-strong",
+        dragOver && "border-accent-link bg-surface-active shadow-[0_0_0_3px_rgba(37,99,235,0.16)]",
         isStale && impactRole === "none" && "border-danger-border",
         selected &&
           impactRole === "none" &&
-          "border-accent-link shadow-[0_0_0_3px_rgba(37,99,235,0.12),0_4px_12px_rgba(17,24,39,0.06)]",
+          "border-accent-link shadow-[0_0_0_2.5px_rgba(37,99,235,0.14),0_6px_16px_rgba(15,23,42,0.07)]",
         highlighted &&
           !selected &&
           impactRole === "none" &&
-          "border-accent-link shadow-[0_0_0_2px_rgba(37,99,235,0.16)]",
+          "border-accent-link shadow-[0_0_0_2px_rgba(37,99,235,0.14)]",
+        isApprovalTarget &&
+          impactRole === "none" &&
+          "border-question-accent border-dashed bg-[#fffdf7] shadow-[0_0_0_3px_rgba(217,119,6,0.22),0_6px_18px_rgba(217,119,6,0.12)]",
         isLinkSource && "border-accent-primary shadow-[0_0_0_3px_rgba(17,24,39,0.14)]",
         isLinkTarget && "cursor-crosshair hover:border-accent-link",
         impactRole === "source" &&
-          "border-danger-ink shadow-[0_0_0_3px_rgba(220,38,38,0.16),0_4px_12px_rgba(220,38,38,0.08)]",
+          "border-danger-ink shadow-[0_0_0_3px_rgba(220,38,38,0.15),0_6px_16px_rgba(220,38,38,0.08)]",
         impactRole === "hit" &&
-          "border-question-accent shadow-[0_0_0_3px_rgba(217,119,6,0.18),0_4px_12px_rgba(217,119,6,0.08)]",
-        impactRole === "dimmed" && "opacity-30"
+          "border-question-accent shadow-[0_0_0_3px_rgba(217,119,6,0.16),0_6px_16px_rgba(217,119,6,0.08)]",
+        impactRole === "dimmed" && "opacity-25"
       )}
     >
       <Handle id="top-tgt" type="target" position={Position.Top} className="mc-flow-handle" />
@@ -136,62 +155,110 @@ export function CanvasNodeCard({ data, selected }: NodeProps) {
         className="mc-flow-handle opacity-0"
       />
 
-      {/* Header: Universal Kind Badge + Progress Indicator / Source Pill */}
+      {/* Minimal Header: quiet role pill + functional status dot only */}
       <div className="mb-2 flex items-center justify-between gap-2">
-        <Badge tone={node.kind}>
+        <Badge tone={node.kind} className="px-2 py-0.5 text-xs font-medium">
           <KindIcon kind={node.kind} />
           <span>
-            {isCapsule && capsule
-              ? `${t.nodeKinds.capsule} · v${capsule.source_version}`
-              : t.nodeKinds[node.kind]}
+            {isCapsule && capsule ? `v${capsule.source_version}` : t.nodeKinds[node.kind]}
           </span>
         </Badge>
 
-        <div className="flex min-w-0 items-center gap-1.5">
-          {effectiveProgress && (
+        <div className="flex items-center gap-1.5">
+          {isApprovalTarget && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-warning-border bg-warning-bg px-2 py-0.5 text-xs font-semibold text-warning-ink">
+              {locale === "zh" ? "待审批" : "Pending"}
+            </span>
+          )}
+          {isCapsule && caveatCount > 0 && (
+            <span
+              title={t.caveatTooltip}
+              className="inline-flex items-center gap-1 rounded-full bg-warning-bg px-2 py-0.5 text-xs font-semibold text-warning-ink"
+            >
+              <AlertTriangle size={11} aria-hidden="true" />
+              {caveatCount}
+            </span>
+          )}
+
+          {isCapsule && capsuleId && (
+            <button
+              type="button"
+              title={t.expandBtn}
+              onClick={(e) => {
+                e.stopPropagation();
+                onExpandCapsule?.(capsuleId);
+              }}
+              className="nodrag inline-flex h-6 w-6 items-center justify-center rounded-sm text-ink-muted transition-colors hover:bg-capsule-bg hover:text-capsule-ink cursor-pointer"
+            >
+              <Maximize2 size={13} aria-hidden="true" />
+            </button>
+          )}
+
+          {!isCapsule && effectiveProgress && (
             <span
               title={t.nodeProgress[effectiveProgress]}
               className={cn(
-                "inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-medium",
-                effectiveProgress === "stale"
-                  ? "border-danger-border bg-danger-bg text-danger-ink"
-                  : "border-border-subtle bg-surface-subtle text-ink-secondary"
+                "inline-flex items-center gap-1.5 text-xs font-medium",
+                effectiveProgress === "stale" ? "text-danger-ink" : "text-ink-muted"
               )}
             >
               <span
-                className={cn("h-1.5 w-1.5 rounded-full", PROGRESS_DOT_CLASSES[effectiveProgress])}
+                className={cn("h-2 w-2 rounded-full", PROGRESS_DOT_CLASSES[effectiveProgress])}
                 aria-hidden="true"
               />
               <span>{t.nodeProgress[effectiveProgress]}</span>
             </span>
           )}
-
-          {!effectiveProgress && node.source_ref && (
-            <button
-              type="button"
-              className="nodrag max-w-[128px] truncate rounded-sm bg-surface-muted px-1.5 py-0.5 font-mono text-[11px] text-ink-secondary transition-colors hover:bg-evidence-bg hover:text-accent-link cursor-pointer"
-              title={node.source_ref}
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenSourceRef?.(node.source_ref!);
-              }}
-            >
-              {node.source_ref}
-            </button>
-          )}
         </div>
       </div>
 
-      {/* Node Title & Content */}
-      <div className="text-[13px] font-semibold leading-snug text-ink-primary">{node.title}</div>
+      {/* Title & Optional Concise Body */}
+      <div className="text-[15px] font-semibold leading-snug text-ink-primary">{displayTitle}</div>
 
-      {node.content && (
-        <p className="m-0 mt-1 line-clamp-2 whitespace-pre-line text-xs leading-relaxed text-ink-secondary">
-          {node.content}
+      {displayContent && !imageAtt && (
+        <p className="m-0 mt-1.5 line-clamp-2 whitespace-pre-line text-[13px] leading-relaxed text-ink-secondary">
+          {displayContent}
         </p>
       )}
 
-      {/* Multimodal Attachment Micro-Previews */}
+      {/* Capsule Translucent Micro-Overview */}
+      {isCapsule && capsule && (
+        <div className="mt-2.5 space-y-1.5 rounded-sm border border-capsule-border/60 bg-capsule-bg/35 px-2.5 py-2">
+          {Object.keys(capsule.node_stats ?? {}).length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {Object.entries(capsule.node_stats)
+                .filter(([, count]) => count > 0)
+                .slice(0, 4)
+                .map(([kindKey, count]) => (
+                  <span
+                    key={kindKey}
+                    className="mc-tabular rounded-sm border border-border-subtle bg-surface px-1.5 py-0.5 text-xs font-medium text-ink-secondary"
+                  >
+                    {t.nodeKinds[kindKey as NodeModel["kind"]] || kindKey} {count}
+                  </span>
+                ))}
+            </div>
+          )}
+          {capsule.contract.key_claims.length > 0 && (
+            <div className="truncate text-xs text-ink-secondary">
+              • {capsule.contract.key_claims[0].statement}
+            </div>
+          )}
+          <div className="flex items-center justify-between text-xs text-ink-muted">
+            <span>
+              {locale === "zh" ? "双击钻入子画布" : "Double-click to drill in"}
+            </span>
+            {capsule.contract.exported_node_ids.length > 0 && (
+              <span className="mc-tabular font-mono text-capsule-ink">
+                {capsule.contract.exported_node_ids.length}{" "}
+                {locale === "zh" ? "导出项" : "exports"}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Clean Multimodal Preview */}
       {imageAtt && resolveArtifactUrl && (
         <button
           type="button"
@@ -199,26 +266,18 @@ export function CanvasNodeCard({ data, selected }: NodeProps) {
             e.stopPropagation();
             onInspectNode?.(node.id);
           }}
-          className="nodrag mt-2 block w-full overflow-hidden rounded-sm border border-border-subtle bg-surface-subtle text-left transition-colors hover:border-border-strong cursor-pointer"
+          className="nodrag mt-2.5 block w-full overflow-hidden rounded-sm border border-border-subtle bg-surface-subtle transition-colors hover:border-border-strong cursor-pointer"
           title={imageAtt.title}
         >
-          <div className="aspect-[16/10] w-full overflow-hidden bg-surface-subtle">
+          <div className="aspect-[16/10] w-full overflow-hidden">
             <img
               src={resolveArtifactUrl(imageAtt.uri)}
               alt={imageAtt.title}
               loading="lazy"
-              width={266}
-              height={166}
+              width={284}
+              height={178}
               className="h-full w-full object-cover"
             />
-          </div>
-          <div className="flex items-center justify-between gap-2 border-t border-border-subtle bg-surface px-2 py-1 text-[11px] text-ink-muted">
-            <span className="truncate font-mono">{imageAtt.title}</span>
-            {attachments.length > 1 && (
-              <span className="shrink-0 font-mono text-[10px] text-ink-faint">
-                +{attachments.length - 1}
-              </span>
-            )}
           </div>
         </button>
       )}
@@ -230,15 +289,13 @@ export function CanvasNodeCard({ data, selected }: NodeProps) {
             e.stopPropagation();
             onInspectNode?.(node.id);
           }}
-          className="nodrag mt-2 flex w-full items-center justify-between gap-2 rounded-sm border border-border-subtle bg-surface-subtle px-2 py-1.5 text-left text-[11px] text-ink-secondary transition-colors hover:border-accent-link hover:text-accent-link cursor-pointer"
+          className="nodrag mt-2.5 flex w-full items-center justify-between gap-2 rounded-sm border border-border-subtle bg-surface-subtle px-2.5 py-1.5 text-left text-xs text-ink-secondary transition-colors hover:border-accent-link hover:text-accent-link cursor-pointer"
         >
           <span className="inline-flex min-w-0 items-center gap-1.5">
-            <Globe size={12} className="shrink-0 text-accent-link" aria-hidden="true" />
+            <Globe size={13} className="shrink-0 text-accent-link" aria-hidden="true" />
             <span className="truncate font-mono">{htmlAtt.title}</span>
           </span>
-          <span className="shrink-0 rounded-sm bg-module-bg px-1.5 py-0.5 text-[10px] font-semibold text-module-ink">
-            HTML
-          </span>
+          <span className="shrink-0 font-mono text-xs font-medium text-module-ink">HTML</span>
         </button>
       )}
 
@@ -250,27 +307,23 @@ export function CanvasNodeCard({ data, selected }: NodeProps) {
             onInspectNode?.(node.id);
           }}
           className={cn(
-            "nodrag mt-2 flex w-full items-center justify-between gap-2 rounded-sm border px-2 py-1.5 text-left font-mono text-[11px] transition-colors cursor-pointer",
+            "nodrag mt-2.5 flex w-full items-center justify-between gap-2 rounded-sm border px-2.5 py-1.5 text-left font-mono text-xs transition-colors cursor-pointer",
             isStale
-              ? "border-danger-border bg-danger-bg text-danger-ink hover:border-danger-ink"
+              ? "border-danger-border bg-danger-bg text-danger-ink"
               : "border-border-subtle bg-surface-subtle text-ink-secondary hover:border-border-strong hover:text-ink-primary"
           )}
           title={codeAtt.uri}
         >
           <span className="inline-flex min-w-0 items-center gap-1.5">
-            <Code2 size={12} className="shrink-0" aria-hidden="true" />
+            <Code2 size={13} className="shrink-0" aria-hidden="true" />
             <span className="truncate">
               {codeAtt.title}
               {codeAtt.line_start && codeAtt.line_end
-                ? ` · L${codeAtt.line_start}-${codeAtt.line_end}`
+                ? `:${codeAtt.line_start}-${codeAtt.line_end}`
                 : ""}
             </span>
           </span>
-          {isStale ? (
-            <AlertTriangle size={12} className="shrink-0 text-danger-ink" aria-hidden="true" />
-          ) : (
-            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-artifact-accent" aria-hidden="true" />
-          )}
+          {isStale && <AlertTriangle size={13} className="shrink-0" aria-hidden="true" />}
         </button>
       )}
 
@@ -281,53 +334,19 @@ export function CanvasNodeCard({ data, selected }: NodeProps) {
             e.stopPropagation();
             onInspectNode?.(node.id);
           }}
-          className="nodrag mt-2 flex w-full items-center justify-between gap-2 rounded-sm border border-border-subtle bg-surface-subtle px-2 py-1 text-left font-mono text-[11px] text-ink-secondary transition-colors hover:border-border-strong hover:text-ink-primary cursor-pointer"
+          className="nodrag mt-2.5 flex w-full items-center gap-1.5 rounded-sm border border-border-subtle bg-surface-subtle px-2.5 py-1.5 text-left font-mono text-xs text-ink-secondary transition-colors hover:border-border-strong hover:text-ink-primary cursor-pointer"
           title={repoAtt.uri}
         >
-          <span className="inline-flex min-w-0 items-center gap-1.5">
-            <GitBranch size={11} className="shrink-0 text-ink-muted" aria-hidden="true" />
-            <span className="truncate">{repoAtt.title}</span>
-          </span>
-          <span className="shrink-0 text-[10px] text-ink-faint">
-            {repoAtt.type === "repo" ? "repo" : "url"}
-          </span>
+          <GitBranch size={13} className="shrink-0 text-ink-muted" aria-hidden="true" />
+          <span className="truncate">{repoAtt.title}</span>
         </button>
       )}
 
       {!imageAtt && !htmlAtt && !codeAtt && !repoAtt && attachments.length > 0 && (
-        <div className="mt-2 inline-flex items-center gap-1 rounded-sm bg-surface-subtle px-1.5 py-0.5 font-mono text-[11px] text-ink-muted">
-          <Paperclip size={11} aria-hidden="true" />
-          <span>{attachments[0].title}</span>
+        <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-sm bg-surface-subtle px-2 py-1 font-mono text-xs text-ink-muted">
+          <Paperclip size={12} aria-hidden="true" />
+          <span className="truncate">{attachments[0].title}</span>
           {attachments.length > 1 && <span>+{attachments.length - 1}</span>}
-        </div>
-      )}
-
-      {/* Capsule Footer */}
-      {isCapsule && capsuleId && (
-        <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-border-subtle pt-2">
-          {caveatCount > 0 ? (
-            <Badge tone="warning" pill title={t.caveatTooltip} className="mc-tabular">
-              <AlertTriangle size={11} aria-hidden="true" />
-              {t.caveatCount(caveatCount)}
-            </Badge>
-          ) : (
-            <Badge tone="success" pill>
-              <Check size={11} aria-hidden="true" />
-              {t.contractClean}
-            </Badge>
-          )}
-          <Button
-            variant="primary"
-            size="sm"
-            className="nodrag h-6 min-h-6 px-2 text-[11px]"
-            onClick={(e) => {
-              e.stopPropagation();
-              onExpandCapsule?.(capsuleId);
-            }}
-          >
-            <Maximize2 size={11} aria-hidden="true" />
-            {t.expandBtn}
-          </Button>
         </div>
       )}
 
@@ -340,4 +359,4 @@ export function CanvasNodeCard({ data, selected }: NodeProps) {
       />
     </div>
   );
-}
+});

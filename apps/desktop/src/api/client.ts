@@ -20,12 +20,14 @@ import type {
   NodeModel,
   NodeProgress,
   PersistedAgentRun,
+  ProvidersResponse,
   ResolvedSourceRef,
   ServerEvent,
   SkillTemplateModel,
   TraceImpactResult,
   WorkspaceArtifactItem,
   WorkspaceInfo,
+  WorkspaceTreeResponse,
 } from "./types";
 
 export class MemCanvasApiClient {
@@ -66,6 +68,10 @@ export class MemCanvasApiClient {
     return this.request("/api/workspace");
   }
 
+  getWorkspaceTree(): Promise<WorkspaceTreeResponse> {
+    return this.request("/api/workspace/tree");
+  }
+
   openWorkspace(workspaceDir: string): Promise<WorkspaceInfo> {
     return this.request("/api/workspace/open", {
       method: "POST",
@@ -75,8 +81,24 @@ export class MemCanvasApiClient {
 
   artifactRawUrl(uri: string): string {
     const cleaned = uri.replace(/^artifacts\//, "");
-    const q = this.conn.token ? `?token=${encodeURIComponent(this.conn.token)}` : "";
+    const isImage = /\.(png|jpe?g|webp|gif|bmp|ico|svg)$/i.test(cleaned);
+    const q = isImage && this.conn.token ? `?token=${encodeURIComponent(this.conn.token)}` : "";
     return `${this.conn.baseUrl}/api/artifacts/raw/${encodeURI(cleaned)}${q}`;
+  }
+
+  async fetchArtifactText(uri: string): Promise<string> {
+    const cleaned = uri.replace(/^artifacts\//, "");
+    const headers: Record<string, string> = {};
+    if (this.conn.token) {
+      headers.Authorization = `Bearer ${this.conn.token}`;
+    }
+    const res = await fetch(`${this.conn.baseUrl}/api/artifacts/raw/${encodeURI(cleaned)}`, {
+      headers,
+    });
+    if (!res.ok) {
+      throw new Error(`Artifact load failed (HTTP ${res.status})`);
+    }
+    return await res.text();
   }
 
   seedDemo(template: "scientific" | "media_app" = "media_app"): Promise<{ status: string; default_canvas_id: string }> {
@@ -167,6 +189,14 @@ export class MemCanvasApiClient {
     });
   }
 
+  deleteCanvas(
+    canvasId: string
+  ): Promise<{ deleted: boolean; canvas_id: string; title: string }> {
+    return this.request(`/api/canvases/${encodeURIComponent(canvasId)}`, {
+      method: "DELETE",
+    });
+  }
+
   getCanvasDetail(canvasId: string): Promise<CanvasDetailResponse> {
     return this.request(`/api/canvases/${encodeURIComponent(canvasId)}`);
   }
@@ -188,6 +218,7 @@ export class MemCanvasApiClient {
       title: string;
       content: string;
       source_ref?: string | null;
+      status?: "active" | "proposed" | "archived";
       progress?: NodeProgress | null;
       attachments?: AttachmentModel[];
     }
@@ -209,9 +240,45 @@ export class MemCanvasApiClient {
     });
   }
 
+  updateEdge(
+    canvasId: string,
+    edgeId: string,
+    payload: {
+      expected_rev: number;
+      relation?: EdgeRelation;
+      rationale?: string;
+      status?: "active" | "proposed" | "archived";
+    }
+  ): Promise<{ edge: EdgeModel; working_rev: number }> {
+    return this.request(
+      `/api/canvases/${encodeURIComponent(canvasId)}/edges/${encodeURIComponent(edgeId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      }
+    );
+  }
+
+  deleteEdge(
+    canvasId: string,
+    edgeId: string,
+    expectedRev: number
+  ): Promise<{ edge: EdgeModel; working_rev: number }> {
+    return this.request(
+      `/api/canvases/${encodeURIComponent(canvasId)}/edges/${encodeURIComponent(edgeId)}?expected_rev=${encodeURIComponent(String(expectedRev))}`,
+      { method: "DELETE" }
+    );
+  }
+
   saveViewStates(
     canvasId: string,
-    items: Array<{ node_id: string; x: number; y: number; pinned_by_user: boolean }>
+    items: Array<{
+      node_id: string;
+      x: number;
+      y: number;
+      pinned_by_user: boolean;
+      pinned_to_context?: boolean;
+    }>
   ): Promise<{ saved: number }> {
     return this.request(`/api/canvases/${encodeURIComponent(canvasId)}/view-state`, {
       method: "PUT",
@@ -234,14 +301,46 @@ export class MemCanvasApiClient {
     });
   }
 
+  compactSubcanvas(
+    canvasId: string,
+    payload: {
+      node_ids: string[];
+      subcanvas_title?: string;
+      purpose?: string;
+      caveats?: string[];
+      expected_rev?: number;
+    }
+  ): Promise<{
+    source_canvas_id: string;
+    working_rev: number;
+    sub_canvas_id: string;
+    sub_canvas_title: string;
+    capsule_id: string;
+    mount_node_id: string;
+    mount_node_title: string;
+    archived_node_ids: string[];
+    internal_edge_count: number;
+    rewired_edge_count: number;
+  }> {
+    return this.request(`/api/canvases/${encodeURIComponent(canvasId)}/compact`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
   importCapsule(
     canvasId: string,
     expectedRev: number,
-    capsuleId: string
+    capsuleId: string,
+    nodeId?: string
   ): Promise<{ node: NodeModel; working_rev: number }> {
     return this.request(`/api/canvases/${encodeURIComponent(canvasId)}/import`, {
       method: "POST",
-      body: JSON.stringify({ expected_rev: expectedRev, capsule_id: capsuleId }),
+      body: JSON.stringify({
+        expected_rev: expectedRev,
+        capsule_id: capsuleId,
+        ...(nodeId ? { node_id: nodeId } : {}),
+      }),
     });
   }
 
@@ -273,8 +372,13 @@ export class MemCanvasApiClient {
     });
   }
 
-  listModels(provider = "magpie"): Promise<{ provider: string; models: DiscoveredModel[] }> {
-    return this.request(`/api/models?provider=${encodeURIComponent(provider)}`);
+  listProviders(): Promise<ProvidersResponse> {
+    return this.request("/api/providers");
+  }
+
+  listModels(provider?: string): Promise<{ provider: string; models: DiscoveredModel[] }> {
+    const query = provider ? `?provider=${encodeURIComponent(provider)}` : "";
+    return this.request(`/api/models${query}`);
   }
 
   listDocuments(): Promise<DocumentModel[]> {
@@ -346,6 +450,10 @@ export class MemCanvasApiClient {
       permission_mode?: "read-only" | "ask" | "auto";
       require_approval_for?: string[];
       skill_id?: string | null;
+      include_history?: boolean;
+      history_since?: string | null;
+      session_id?: string | null;
+      focused_node_id?: string | null;
     },
     onEvent: (ev: AgentStreamEvent) => void,
     signal?: AbortSignal
@@ -406,9 +514,33 @@ export class MemCanvasApiClient {
 
   approveAgentTool(
     runId: string,
-    payload: { approval_id: string; approved: boolean; reason?: string }
-  ): Promise<{ run_id: string; approval_id: string; approved: boolean }> {
+    payload: {
+      approval_id: string;
+      approved: boolean;
+      reason?: string;
+      approve_all_in_run?: boolean;
+    }
+  ): Promise<{
+    run_id: string;
+    approval_id: string;
+    approved: boolean;
+    approve_all_in_run?: boolean;
+  }> {
     return this.request(`/api/agent/runs/${encodeURIComponent(runId)}/approve`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  answerAgentQuestion(
+    runId: string,
+    payload: {
+      question_id: string;
+      answers: Array<{ question: string; selected: string[]; other_text?: string }>;
+      skipped?: boolean;
+    }
+  ): Promise<{ run_id: string; question_id: string; skipped: boolean }> {
+    return this.request(`/api/agent/runs/${encodeURIComponent(runId)}/answer`, {
       method: "POST",
       body: JSON.stringify(payload),
     });

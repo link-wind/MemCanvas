@@ -5,6 +5,8 @@ import {
   MarkerType,
   MiniMap,
   ReactFlow,
+  ReactFlowProvider,
+  useReactFlow,
   type Connection,
   type Edge,
   type Node,
@@ -12,11 +14,10 @@ import {
   applyNodeChanges,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { Link2, Maximize2, Pencil, Zap } from "lucide-react";
+import { Layers, Upload } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { EdgeRelation } from "../../api/types";
-import { Button } from "../../components/ui";
 import { TRANSLATIONS } from "../../i18n/translations";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import { useInspectorStore } from "../../stores/useInspectorStore";
@@ -31,7 +32,8 @@ import {
 import { EdgeRelationPopover } from "./EdgeRelationPopover";
 import { ExpandCapsuleDrawer } from "./ExpandCapsuleDrawer";
 import { ImpactRippleBanner } from "./ImpactRippleBanner";
-import { computeAutoLayout } from "./layout";
+import { SmartAvoidEdge } from "./SmartAvoidEdge";
+import { computeAutoLayout, type NodeDimensions } from "./layout";
 
 const EDGE_STYLE_MAP: Record<
   EdgeRelation,
@@ -72,9 +74,9 @@ const EDGE_STYLE_MAP: Record<
     labelBg: "#ecfdf5",
   },
   references: {
-    stroke: "#64748b",
-    labelInk: "#334155",
-    labelBg: "#f1f5f9",
+    stroke: "#94a3b8",
+    labelInk: "#475569",
+    labelBg: "#f8fafc",
   },
   cites: {
     stroke: "#94a3b8",
@@ -84,10 +86,14 @@ const EDGE_STYLE_MAP: Record<
 };
 
 const nodeTypes = { memNode: CanvasNodeCard };
+const edgeTypes = { smartAvoid: SmartAvoidEdge };
 
-export function CanvasBoard() {
+function CanvasBoardInner() {
+  const { screenToFlowPosition, fitView } = useReactFlow();
+
   const locale = useWorkspaceStore((s) => s.locale);
   const client = useWorkspaceStore((s) => s.client);
+  const showMiniMap = useWorkspaceStore((s) => s.showMiniMap);
   const pushToast = useWorkspaceStore((s) => s.pushToast);
   const setRightSidebarOpen = useWorkspaceStore((s) => s.setRightSidebarOpen);
 
@@ -101,6 +107,9 @@ export function CanvasBoard() {
 
   const setSelectedNodeId = useCanvasStore((s) => s.setSelectedNodeId);
   const saveViewStates = useCanvasStore((s) => s.saveViewStates);
+  const createNodeAt = useCanvasStore((s) => s.createNodeAt);
+  const attachNodeArtifact = useCanvasStore((s) => s.attachNodeArtifact);
+  const drillIntoCanvas = useCanvasStore((s) => s.drillIntoCanvas);
   const expandCapsule = useCanvasStore((s) => s.expandCapsule);
   const clearExpandedResult = useCanvasStore((s) => s.clearExpandedResult);
   const runTraceImpact = useCanvasStore((s) => s.runTraceImpact);
@@ -108,30 +117,107 @@ export function CanvasBoard() {
   const startLinkMode = useCanvasStore((s) => s.startLinkMode);
   const cancelLinkMode = useCanvasStore((s) => s.cancelLinkMode);
   const linkEdge = useCanvasStore((s) => s.linkEdge);
+  const updateEdge = useCanvasStore((s) => s.updateEdge);
+  const deleteEdge = useCanvasStore((s) => s.deleteEdge);
+  const compactSubcanvas = useCanvasStore((s) => s.compactSubcanvas);
 
   const resolveSourceRef = useInspectorStore((s) => s.resolveSourceRef);
-  const setActiveTab = useInspectorStore((s) => s.setActiveTab);
+  const setRightPanelMode = useInspectorStore((s) => s.setRightPanelMode);
+  const uploadWorkspaceArtifact = useInspectorStore((s) => s.uploadWorkspaceArtifact);
+  const pendingApproval = useInspectorStore((s) => s.pendingApproval);
 
   const openQuickAddNodeModal = useModalStore((s) => s.openQuickAddNodeModal);
   const openPackModal = useModalStore((s) => s.openPackModal);
 
+  const activeNodes = useMemo(
+    () => (detail ? detail.nodes.filter((n) => n.status !== "archived") : []),
+    [detail]
+  );
+
+  const approvalTargetIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (!pendingApproval || !detail) return ids;
+    const args = pendingApproval.args || {};
+    const addMaybeId = (raw: unknown) => {
+      if (typeof raw !== "string" || !raw.trim()) return;
+      const trimmed = raw.trim();
+      const id = trimmed.includes(":") ? trimmed.split(":")[1] : trimmed;
+      if (id && !id.startsWith("$")) ids.add(id);
+    };
+    addMaybeId(args.node_id);
+    if (Array.isArray(args.upsert_nodes)) {
+      for (const item of args.upsert_nodes) {
+        if (item && typeof item === "object") {
+          addMaybeId((item as Record<string, unknown>).node_id);
+        }
+      }
+    }
+    if (Array.isArray(args.archive_node_ids)) {
+      for (const aid of args.archive_node_ids) addMaybeId(aid);
+    }
+    if (Array.isArray(args.link_edges)) {
+      for (const e of args.link_edges) {
+        if (e && typeof e === "object") {
+          addMaybeId((e as Record<string, unknown>).src);
+          addMaybeId((e as Record<string, unknown>).dst);
+        }
+      }
+    }
+    if (Array.isArray(args.edges)) {
+      for (const e of args.edges) {
+        if (e && typeof e === "object") {
+          addMaybeId((e as Record<string, unknown>).src_ref);
+          addMaybeId((e as Record<string, unknown>).dst_ref);
+        }
+      }
+    }
+    return ids;
+  }, [pendingApproval, detail]);
+
   const t = TRANSLATIONS[locale];
   const [flowNodes, setFlowNodes] = useState<Node<CanvasFlowNodeData>[]>([]);
   const [pendingLink, setPendingLink] = useState<{ src: string; dst: string } | null>(null);
+  const [editingEdgeId, setEditingEdgeId] = useState<string | null>(null);
+  const [canvasDragOver, setCanvasDragOver] = useState(false);
+  const [dismissedCompactRev, setDismissedCompactRev] = useState<string | null>(null);
+  const [compacting, setCompacting] = useState(false);
   const saveTimerRef = useRef<number | null>(null);
   const pendingMovesRef = useRef<Map<string, { x: number; y: number }>>(new Map());
+  const autoPosCacheRef = useRef<Map<string, { x: number; y: number }>>(new Map());
+  const lastPaneClickRef = useRef<{ time: number; x: number; y: number }>({ time: 0, x: 0, y: 0 });
 
-  const selectedNode = useMemo(
-    () => detail?.nodes.find((n) => n.id === selectedNodeId) ?? null,
-    [detail, selectedNodeId]
+  // Cancel any pending drag-save timer & auto-layout cache on canvas switch or unmount.
+  useEffect(() => {
+    setEditingEdgeId(null);
+    autoPosCacheRef.current.clear();
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      pendingMovesRef.current.clear();
+    };
+  }, [detail?.canvas.id]);
+
+  const handleDropFileOnNode = useCallback(
+    async (nodeId: string, file: File) => {
+      const uploaded = await uploadWorkspaceArtifact(file);
+      if (!uploaded) return;
+      const attached = await attachNodeArtifact(nodeId, {
+        type: uploaded.type,
+        title: uploaded.title,
+        uri: uploaded.uri,
+        mime_type: uploaded.mime_type,
+        sha256: uploaded.sha256,
+      });
+      if (attached) {
+        setSelectedNodeId(nodeId);
+        setRightPanelMode("auto");
+        setRightSidebarOpen(true);
+      }
+    },
+    [uploadWorkspaceArtifact, attachNodeArtifact, setSelectedNodeId, setRightPanelMode, setRightSidebarOpen]
   );
-
-  const selectedCapsuleId = useMemo(() => {
-    if (!selectedNode || selectedNode.kind !== "capsule") return null;
-    return typeof selectedNode.metadata.capsule_id === "string"
-      ? selectedNode.metadata.capsule_id
-      : null;
-  }, [selectedNode]);
 
   useEffect(() => {
     if (!detail) {
@@ -140,28 +226,54 @@ export function CanvasBoard() {
     }
     let cancelled = false;
     const viewMap = new Map(detail.view_states.map((v) => [v.node_id, v]));
-    const missingAny = detail.nodes.some((n) => !viewMap.has(n.id));
+    const missingNodes = activeNodes.filter(
+      (n) => !viewMap.has(n.id) && !autoPosCacheRef.current.has(n.id)
+    );
     const impactHits = new Set(impactResult?.affected_node_ids ?? []);
     const staleSet = new Set(lintResult?.stale_artifact_node_ids ?? []);
 
     const buildNodes = async () => {
       let autoPos: Record<string, { x: number; y: number }> = {};
-      if (missingAny && detail.nodes.length > 0) {
+      if (missingNodes.length > 0 && activeNodes.length > 0) {
         autoPos = await computeAutoLayout(
           detail.canvas.id,
-          detail.nodes,
+          activeNodes,
           detail.edges,
           detail.view_states,
           false
         );
+        if (cancelled) return;
+        const toPersist: Array<{
+          node_id: string;
+          x: number;
+          y: number;
+          pinned_by_user: boolean;
+        }> = [];
+        for (const mn of missingNodes) {
+          const pt = autoPos[mn.id];
+          if (pt) {
+            autoPosCacheRef.current.set(mn.id, pt);
+            toPersist.push({
+              node_id: mn.id,
+              x: pt.x,
+              y: pt.y,
+              pinned_by_user: false,
+            });
+          }
+        }
+        if (toPersist.length > 0) {
+          void saveViewStates(toPersist);
+        }
       }
       if (cancelled) return;
 
-      const built: Node<CanvasFlowNodeData>[] = detail.nodes.map((n, idx) => {
+      const built: Node<CanvasFlowNodeData>[] = activeNodes.map((n, idx) => {
         const vs = viewMap.get(n.id);
+        const cached = autoPosCacheRef.current.get(n.id);
         const pos = vs
           ? { x: vs.x, y: vs.y }
-          : autoPos[n.id] || { x: 60 + (idx % 3) * 320, y: 60 + Math.floor(idx / 3) * 210 };
+          : cached ||
+            autoPos[n.id] || { x: 60 + (idx % 3) * 320, y: 60 + Math.floor(idx / 3) * 220 };
         const capId =
           typeof n.metadata.capsule_id === "string" ? n.metadata.capsule_id : undefined;
 
@@ -181,6 +293,7 @@ export function CanvasBoard() {
             node: n,
             capsule: capId ? detail.imported_capsules[capId] : undefined,
             highlighted: highlightedNodeIds.has(n.id),
+            isApprovalTarget: approvalTargetIds.has(n.id),
             impactRole,
             isStale: staleSet.has(n.id),
             isLinkSource: linkSourceNodeId === n.id,
@@ -191,9 +304,10 @@ export function CanvasBoard() {
             onOpenSourceRef: (ref) => void resolveSourceRef(ref),
             onInspectNode: (nid) => {
               setSelectedNodeId(nid);
-              setActiveTab("inspector");
+              setRightPanelMode("auto");
               setRightSidebarOpen(true);
             },
+            onDropFileOnNode: (nid, file) => void handleDropFileOnNode(nid, file),
           },
         };
       });
@@ -205,6 +319,8 @@ export function CanvasBoard() {
     };
   }, [
     detail,
+    activeNodes,
+    approvalTargetIds,
     lintResult,
     client,
     locale,
@@ -215,22 +331,30 @@ export function CanvasBoard() {
     expandCapsule,
     resolveSourceRef,
     setSelectedNodeId,
-    setActiveTab,
+    setRightPanelMode,
     setRightSidebarOpen,
+    handleDropFileOnNode,
+    saveViewStates,
   ]);
 
   const flowEdges: Edge[] = useMemo(() => {
     if (!detail) return [];
-    const validIds = new Set(detail.nodes.map((n) => n.id));
+    const validIds = new Set(activeNodes.map((n) => n.id));
     const posById = new Map<string, { x: number; y: number }>();
     for (const fn of flowNodes) {
       posById.set(fn.id, fn.position);
     }
     const impactEdgeIds = new Set(impactResult?.affected_edge_ids ?? []);
     const hasImpact = Boolean(impactResult);
-    const result: Edge[] = [];
+    const seenEdgeKeys = new Set<string>();
+    const validEdges: Array<{
+      e: (typeof detail.edges)[number];
+      srcId: string;
+      dstId: string;
+    }> = [];
 
     for (const e of detail.edges) {
+      if (e.status === "archived") continue;
       const srcParts = e.src_ref.split(":");
       const dstParts = e.dst_ref.split(":");
       const srcCanvas = srcParts[0]?.split("@")[0];
@@ -240,50 +364,84 @@ export function CanvasBoard() {
       if (
         srcCanvas === detail.canvas.id &&
         dstCanvas === detail.canvas.id &&
+        srcId !== dstId &&
         validIds.has(srcId) &&
         validIds.has(dstId)
       ) {
-        const cfg = EDGE_STYLE_MAP[e.relation] || EDGE_STYLE_MAP.cites;
-        const isImpactEdge = hasImpact && impactEdgeIds.has(e.id);
-        const dimEdge = hasImpact && !isImpactEdge;
-        const srcPos = posById.get(srcId);
-        const dstPos = posById.get(dstId);
-        const goingUp = Boolean(srcPos && dstPos && srcPos.y > dstPos.y + 20);
-
-        result.push({
-          id: e.id,
-          source: srcId,
-          target: dstId,
-          sourceHandle: goingUp ? "top-src" : "bottom-src",
-          targetHandle: goingUp ? "bottom-tgt" : "top-tgt",
-          label: t.edgeRelations[e.relation] || e.relation,
-          animated: Boolean(cfg.animated) || isImpactEdge,
-          markerEnd: { type: MarkerType.ArrowClosed, color: cfg.stroke },
-          style: {
-            stroke: cfg.stroke,
-            strokeWidth: e.relation === "contradicts" || isImpactEdge ? 2.1 : 1.5,
-            strokeDasharray: cfg.dashed ? "5 4" : undefined,
-            opacity: dimEdge ? 0.16 : 1,
-          },
-          labelStyle: {
-            fill: cfg.labelInk,
-            fontSize: 11,
-            fontWeight: 600,
-            opacity: dimEdge ? 0.2 : 1,
-          },
-          labelBgStyle: {
-            fill: cfg.labelBg,
-            fillOpacity: dimEdge ? 0.2 : 0.96,
-            stroke: "#e5e7eb",
-            strokeWidth: 0.75,
-          },
-          labelBgPadding: [6, 3],
-          labelBgBorderRadius: 999,
-        });
+        const dedupeKey = `${srcId}->${dstId}:${e.relation}`;
+        if (seenEdgeKeys.has(dedupeKey)) continue;
+        seenEdgeKeys.add(dedupeKey);
+        validEdges.push({ e, srcId, dstId });
       }
     }
+
+    // Group outgoing & incoming edges so both fan-out and fan-in lanes stagger cleanly.
+    const outgoingGroups = new Map<string, Array<{ eId: string; peerX: number }>>();
+    const incomingGroups = new Map<string, Array<{ eId: string; peerX: number }>>();
+    for (const item of validEdges) {
+      const outList = outgoingGroups.get(item.srcId) ?? [];
+      outList.push({ eId: item.e.id, peerX: posById.get(item.dstId)?.x ?? 0 });
+      outgoingGroups.set(item.srcId, outList);
+
+      const inList = incomingGroups.get(item.dstId) ?? [];
+      inList.push({ eId: item.e.id, peerX: posById.get(item.srcId)?.x ?? 0 });
+      incomingGroups.set(item.dstId, inList);
+    }
+    const laneMeta = new Map<string, { laneIndex: number; laneCount: number }>();
+    for (const group of outgoingGroups.values()) {
+      group.sort((a, b) => a.peerX - b.peerX);
+      group.forEach((item, idx) => {
+        laneMeta.set(item.eId, { laneIndex: idx, laneCount: group.length });
+      });
+    }
+    for (const group of incomingGroups.values()) {
+      if (group.length <= 1) continue;
+      group.sort((a, b) => a.peerX - b.peerX);
+      group.forEach((item, idx) => {
+        const cur = laneMeta.get(item.eId);
+        if (!cur || group.length > cur.laneCount) {
+          laneMeta.set(item.eId, { laneIndex: idx, laneCount: group.length });
+        }
+      });
+    }
+
+    const result: Edge[] = [];
+    for (const { e, srcId, dstId } of validEdges) {
+      const cfg = EDGE_STYLE_MAP[e.relation] || EDGE_STYLE_MAP.cites;
+      const isImpactEdge = hasImpact && impactEdgeIds.has(e.id);
+      const dimEdge = hasImpact && !isImpactEdge;
+      const srcPos = posById.get(srcId);
+      const dstPos = posById.get(dstId);
+      const goingUp = Boolean(srcPos && dstPos && srcPos.y > dstPos.y + 20);
+      const lane = laneMeta.get(e.id) ?? { laneIndex: 0, laneCount: 1 };
+
+      result.push({
+        id: e.id,
+        type: "smartAvoid",
+        source: srcId,
+        target: dstId,
+        sourceHandle: goingUp ? "top-src" : "bottom-src",
+        targetHandle: goingUp ? "bottom-tgt" : "top-tgt",
+        animated: Boolean(cfg.animated) || isImpactEdge,
+        markerEnd: { type: MarkerType.ArrowClosed, color: cfg.stroke },
+        style: {
+          stroke: cfg.stroke,
+          strokeWidth: e.relation === "contradicts" || isImpactEdge ? 2 : 1.5,
+          strokeDasharray: cfg.dashed ? "5 4" : undefined,
+          opacity: dimEdge ? 0.14 : 0.9,
+        },
+        data: {
+          labelText: t.edgeRelations[e.relation] || e.relation,
+          labelInk: cfg.labelInk,
+          labelBg: cfg.labelBg,
+          dimmed: dimEdge,
+          laneIndex: lane.laneIndex,
+          laneCount: lane.laneCount,
+        },
+      });
+    }
     return result;
-  }, [detail, flowNodes, impactResult, t]);
+  }, [detail, activeNodes, flowNodes, impactResult, t]);
 
   const handleNodesChange = useCallback(
     (changes: NodeChange<Node<CanvasFlowNodeData>>[]) => {
@@ -321,12 +479,22 @@ export function CanvasBoard() {
 
   const handleAutoLayout = async () => {
     if (!detail) return;
+    const measuredDims: Record<string, Partial<NodeDimensions>> = {};
+    for (const fn of flowNodes) {
+      if (fn.measured?.width || fn.measured?.height) {
+        measuredDims[fn.id] = {
+          width: fn.measured.width,
+          height: fn.measured.height,
+        };
+      }
+    }
     const positions = await computeAutoLayout(
       detail.canvas.id,
-      detail.nodes,
+      activeNodes,
       detail.edges,
       detail.view_states,
-      true
+      true,
+      measuredDims
     );
     setFlowNodes((curr) =>
       curr.map((n) => (positions[n.id] ? { ...n, position: positions[n.id] } : n))
@@ -339,17 +507,95 @@ export function CanvasBoard() {
         pinned_by_user: false,
       }))
     );
-    pushToast(t.autoLayout, "info");
+    window.requestAnimationFrame(() => {
+      void fitView({
+        padding: { top: "44px", right: "48px", bottom: "96px", left: "48px" },
+        maxZoom: 1,
+        duration: 220,
+      });
+    });
+  };
+
+  const handleCanvasDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    const file = e.dataTransfer.files?.[0];
+    if (!file) return;
+    e.preventDefault();
+    setCanvasDragOver(false);
+    const pos = screenToFlowPosition({ x: e.clientX, y: e.clientY });
+    const uploaded = await uploadWorkspaceArtifact(file);
+    if (!uploaded) return;
+    const created = await createNodeAt(
+      { x: pos.x - 130, y: pos.y - 60 },
+      {
+        kind: "artifact",
+        title: uploaded.title,
+        progress: "verified",
+        attachments: [
+          {
+            id: `att_${Date.now().toString(36)}`,
+            type: uploaded.type,
+            title: uploaded.title,
+            uri: uploaded.uri,
+            mime_type: uploaded.mime_type,
+            sha256: uploaded.sha256,
+          },
+        ],
+      }
+    );
+    if (created) {
+      setRightPanelMode("auto");
+      setRightSidebarOpen(true);
+    }
   };
 
   if (!detail) return null;
 
+  const nodeTitleById = new Map(activeNodes.map((n) => [n.id, n.title]));
+  const compactKey = `${detail.canvas.id}:${detail.canvas.working_rev}`;
+  const topCompaction = lintResult?.compaction_suggestions?.[0];
+  const showCompactionPill = Boolean(
+    !linkSourceNodeId &&
+      lintResult?.compact_recommended &&
+      topCompaction &&
+      dismissedCompactRev !== compactKey
+  );
+
   return (
-    <div className="relative h-full w-full bg-surface-subtle">
-      {/* Contextual Top Bar: Link Mode Banner OR Selected Node Quick Actions */}
-      {linkSourceNodeId ? (
+    <div
+      className="relative h-full w-full bg-surface-subtle"
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes("Files")) {
+          e.preventDefault();
+          setCanvasDragOver(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as globalThis.Node | null)) {
+          setCanvasDragOver(false);
+        }
+      }}
+      onDrop={(e) => void handleCanvasDrop(e)}
+    >
+      {/* File Drag-and-Drop Overlay */}
+      {canvasDragOver && (
+        <div className="pointer-events-none absolute inset-3 z-40 flex items-center justify-center rounded-lg border-2 border-dashed border-accent-link bg-surface-active/55">
+          <div className="inline-flex items-center gap-2 rounded-full bg-surface px-4 py-2 text-xs font-semibold text-accent-link shadow-sm">
+            <Upload size={14} aria-hidden="true" />
+            <span>
+              {locale === "zh" ? "松开以创建产物节点或挂载到卡片" : "Drop file to create or attach artifact"}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Link Mode Banner (shown ONLY while actively linking) */}
+      {linkSourceNodeId && (
         <div className="absolute left-1/2 top-3.5 z-30 flex -translate-x-1/2 items-center gap-2.5 rounded-full bg-accent-primary px-3.5 py-1.5 text-xs text-white shadow-sm">
-          <span>{t.linkModeBanner(linkSourceNodeId)}</span>
+          <span>
+            {locale === "zh"
+              ? `选择目标节点，从「${nodeTitleById.get(linkSourceNodeId) || linkSourceNodeId}」建立关系`
+              : `Click target node to link from "${nodeTitleById.get(linkSourceNodeId) || linkSourceNodeId}"`}
+          </span>
           <button
             type="button"
             onClick={() => {
@@ -358,88 +604,60 @@ export function CanvasBoard() {
             }}
             className="font-medium text-ink-faint hover:text-white cursor-pointer"
           >
-            {t.cancel} (Esc)
+            Esc
           </button>
         </div>
-      ) : (
-        selectedNode && (
-          <div className="absolute left-4 top-3.5 z-20 flex items-center gap-1 rounded-md border border-border-default bg-surface p-1 shadow-sm">
-            <span className="px-2 font-mono text-[11px] font-medium text-ink-muted">
-              {selectedNode.id}
-            </span>
-            <div className="h-3.5 w-px bg-border-subtle" aria-hidden="true" />
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-6 min-h-6 px-2"
-              onClick={() => startLinkMode(selectedNode.id)}
-            >
-              <Link2 size={12} aria-hidden="true" />
-              {t.linkMode}
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-6 min-h-6 px-2 text-danger-ink hover:bg-danger-bg hover:text-danger-ink"
-              onClick={() => void runTraceImpact(selectedNode.id)}
-            >
-              <Zap size={12} aria-hidden="true" />
-              {t.traceImpact}
-            </Button>
-            {selectedCapsuleId && (
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-6 min-h-6 px-2 text-capsule-ink hover:bg-capsule-bg hover:text-capsule-ink"
-                onClick={() => void expandCapsule(selectedCapsuleId)}
-              >
-                <Maximize2 size={12} aria-hidden="true" />
-                {t.expandBtn}
-              </Button>
-            )}
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-6 min-h-6 px-2"
-              onClick={() => {
-                setActiveTab("inspector");
-                setRightSidebarOpen(true);
-              }}
-            >
-              <Pencil size={12} aria-hidden="true" />
-              {t.tabInspector}
-            </Button>
-          </div>
-        )
       )}
 
-      {/* Compact Canvas Counter + Live Code Drift Alert (Top-Right) */}
-      <div className="absolute right-4 top-3.5 z-10 flex items-center gap-2">
-        {lintResult && lintResult.stale_artifact_node_ids.length > 0 && (
+      {/* Subtle Canvas Compaction Advisory Pill when canvas grows dense */}
+      {showCompactionPill && topCompaction && (
+        <div className="absolute left-1/2 top-3.5 z-30 flex max-w-[92%] -translate-x-1/2 items-center gap-2.5 rounded-full border border-capsule-border bg-surface/95 px-3.5 py-1.5 text-xs text-ink-primary shadow-sm backdrop-blur-xs">
+          <Layers size={14} className="shrink-0 text-capsule-ink" aria-hidden="true" />
+          <span className="truncate">
+            {locale === "zh"
+              ? `画布较拥挤（${activeNodes.length} 节点）· 建议将「${topCompaction.suggested_title}」等 ${topCompaction.node_ids.length} 个节点分层打包`
+              : `Dense canvas (${activeNodes.length} nodes) · Fold "${topCompaction.suggested_title}" (${topCompaction.node_ids.length} nodes) into a Capsule`}
+          </span>
           <button
             type="button"
-            onClick={() => void runTraceImpact(lintResult.stale_artifact_node_ids[0])}
-            className="inline-flex items-center gap-1.5 rounded-md border border-danger-border bg-danger-bg px-2.5 py-1 text-[11px] font-semibold text-danger-ink shadow-xs transition-colors hover:border-danger-ink cursor-pointer"
+            disabled={compacting}
+            onClick={async () => {
+              if (compacting) return;
+              setCompacting(true);
+              try {
+                await compactSubcanvas({
+                  node_ids: topCompaction.node_ids,
+                  subcanvas_title: topCompaction.suggested_title,
+                });
+              } finally {
+                setCompacting(false);
+              }
+            }}
+            className="shrink-0 rounded-full bg-capsule-ink px-2.5 py-0.5 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
           >
-            <Zap size={12} aria-hidden="true" />
-            <span>
-              {locale === "zh"
-                ? `代码漂移 (${lintResult.stale_artifact_node_ids.length}) · 查波及`
-                : `Code drift (${lintResult.stale_artifact_node_ids.length}) · Trace`}
-            </span>
+            {compacting
+              ? locale === "zh"
+                ? "打包中…"
+                : "Packing…"
+              : locale === "zh"
+                ? "一键分层"
+                : "Compact"}
           </button>
-        )}
-        <div className="pointer-events-none mc-tabular hidden rounded-md border border-border-subtle bg-surface px-2.5 py-1 text-[11px] text-ink-muted shadow-xs md:block">
-          {detail.nodes.length} {locale === "zh" ? "节点" : "nodes"} · {detail.edges.length}{" "}
-          {locale === "zh" ? "边" : "edges"}
+          <button
+            type="button"
+            onClick={() => setDismissedCompactRev(compactKey)}
+            className="shrink-0 rounded-full px-1.5 py-0.5 text-xs text-ink-muted hover:bg-surface-hover hover:text-ink-primary cursor-pointer"
+          >
+            {locale === "zh" ? "忽略" : "Dismiss"}
+          </button>
         </div>
-      </div>
+      )}
 
-      {/* Edge Relation Picker Popover */}
+      {/* Edge Relation Picker / Editor Popover */}
       {pendingLink && (
         <EdgeRelationPopover
-          srcNodeId={pendingLink.src}
-          dstNodeId={pendingLink.dst}
+          srcNodeId={nodeTitleById.get(pendingLink.src) || pendingLink.src}
+          dstNodeId={nodeTitleById.get(pendingLink.dst) || pendingLink.dst}
           locale={locale}
           onCancel={() => {
             setPendingLink(null);
@@ -454,23 +672,62 @@ export function CanvasBoard() {
             });
             setPendingLink(null);
             if (created) {
-              pushToast(
-                `${pendingLink.src} --[${t.edgeRelations[relation]}]--> ${pendingLink.dst}`,
-                "success"
-              );
+              pushToast(t.edgeRelations[relation], "success");
             }
           }}
         />
       )}
+
+      {!pendingLink && editingEdgeId && (() => {
+        const targetEdge = detail.edges.find(
+          (e) => e.id === editingEdgeId && e.status === "active"
+        );
+        if (!targetEdge) return null;
+        const srcId = targetEdge.src_ref.split(":")[1] || targetEdge.src_ref;
+        const dstId = targetEdge.dst_ref.split(":")[1] || targetEdge.dst_ref;
+        return (
+          <EdgeRelationPopover
+            key={targetEdge.id}
+            mode="edit"
+            srcNodeId={nodeTitleById.get(srcId) || srcId}
+            dstNodeId={nodeTitleById.get(dstId) || dstId}
+            initialRelation={targetEdge.relation}
+            initialRationale={targetEdge.rationale}
+            locale={locale}
+            onCancel={() => setEditingEdgeId(null)}
+            onSelect={async (relation, rationale) => {
+              const updated = await updateEdge(targetEdge.id, { relation, rationale });
+              if (updated) {
+                setEditingEdgeId(null);
+                pushToast(t.edgeRelations[relation], "success");
+              }
+            }}
+            onDelete={async () => {
+              const ok = await deleteEdge(targetEdge.id);
+              if (ok) {
+                setEditingEdgeId(null);
+              }
+            }}
+          />
+        );
+      })()}
 
       <ReactFlow
         key={detail.canvas.id}
         nodes={flowNodes}
         edges={flowEdges}
         nodeTypes={nodeTypes}
+        edgeTypes={edgeTypes}
+        zoomOnDoubleClick={false}
         onNodesChange={handleNodesChange}
         onConnect={handleConnect}
+        onEdgeClick={(_, edge) => {
+          setPendingLink(null);
+          cancelLinkMode();
+          setEditingEdgeId(edge.id);
+        }}
         onNodeClick={(_, node) => {
+          setEditingEdgeId(null);
           if (linkSourceNodeId) {
             if (linkSourceNodeId !== node.id) {
               setPendingLink({ src: linkSourceNodeId, dst: node.id });
@@ -478,37 +735,75 @@ export function CanvasBoard() {
             return;
           }
           setSelectedNodeId(node.id);
+          setRightPanelMode("auto");
         }}
-        onPaneClick={() => {
+        onNodeDoubleClick={(_, node) => {
+          const nd = node.data as CanvasFlowNodeData;
+          if (nd.node.kind === "capsule" && nd.capsule?.source_canvas_id) {
+            void drillIntoCanvas(nd.capsule.source_canvas_id);
+          } else {
+            setSelectedNodeId(node.id);
+            setRightPanelMode("auto");
+            setRightSidebarOpen(true);
+          }
+        }}
+        onPaneClick={(e) => {
+          const now = Date.now();
+          const prev = lastPaneClickRef.current;
+          const dist = Math.hypot(e.clientX - prev.x, e.clientY - prev.y);
+          if (now - prev.time < 320 && dist < 12 && !linkSourceNodeId) {
+            lastPaneClickRef.current = { time: 0, x: 0, y: 0 };
+            const pos = screenToFlowPosition({ x: e.clientX, y: e.clientY });
+            void createNodeAt(
+              { x: pos.x - 130, y: pos.y - 45 },
+              {
+                kind: "module",
+                title: locale === "zh" ? "未命名模块" : "Untitled Module",
+                progress: "planned",
+              }
+            ).then((created) => {
+              if (created) {
+                setRightPanelMode("auto");
+                setRightSidebarOpen(true);
+              }
+            });
+            return;
+          }
+          lastPaneClickRef.current = { time: now, x: e.clientX, y: e.clientY };
           setSelectedNodeId(null);
           setPendingLink(null);
+          setEditingEdgeId(null);
           cancelLinkMode();
         }}
         fitView
-        fitViewOptions={{ padding: 0.18 }}
+        fitViewOptions={{
+          padding: { top: "44px", right: "48px", bottom: "96px", left: "48px" },
+          maxZoom: 1,
+        }}
         minZoom={0.25}
         maxZoom={1.8}
         proOptions={{ hideAttribution: true }}
       >
-        <Background variant={BackgroundVariant.Dots} gap={20} size={1.15} color="#d5dae2" />
-        <Controls position="bottom-left" />
-        <MiniMap
-          pannable
-          zoomable
-          position="bottom-right"
-          nodeColor={(n) => {
-            const k = (n.data as CanvasFlowNodeData)?.node?.kind;
-            if (k === "capsule") return "#818cf8";
-            if (k === "module") return "#3b82f6";
-            if (k === "artifact") return "#10b981";
-            if (k === "reference") return "#64748b";
-            if (k === "evidence") return "#38bdf8";
-            if (k === "decision") return "#a78bfa";
-            if (k === "question") return "#fbbf24";
-            return "#34d399";
-          }}
-          maskColor="rgba(248, 249, 251, 0.72)"
-        />
+        <Background variant={BackgroundVariant.Dots} gap={22} size={1} color="#dce1e8" />
+        <Controls position="bottom-left" showInteractive={false} />
+        {showMiniMap && (
+          <MiniMap
+            pannable
+            zoomable
+            position="bottom-right"
+            nodeColor={(n) => {
+              const k = (n.data as CanvasFlowNodeData)?.node?.kind;
+              if (k === "capsule") return "#818cf8";
+              if (k === "module") return "#3b82f6";
+              if (k === "artifact") return "#10b981";
+              if (k === "reference") return "#64748b";
+              if (k === "evidence") return "#38bdf8";
+              if (k === "decision") return "#a78bfa";
+              return "#94a3b8";
+            }}
+            maskColor="rgba(248, 249, 251, 0.72)"
+          />
+        )}
       </ReactFlow>
 
       {/* Bottom Dock OR Impact Banner OR Expand Drawer */}
@@ -524,10 +819,10 @@ export function CanvasBoard() {
       ) : (
         <CanvasBottomDock
           locale={locale}
-          hasNodes={detail.nodes.length > 0}
+          hasNodes={activeNodes.length > 0}
           onAddNode={openQuickAddNodeModal}
           onStartLink={() => {
-            const src = selectedNodeId || detail.nodes[0]?.id;
+            const src = selectedNodeId || activeNodes[0]?.id;
             if (src) startLinkMode(src);
           }}
           onAutoLayout={() => void handleAutoLayout()}
@@ -536,5 +831,13 @@ export function CanvasBoard() {
         />
       )}
     </div>
+  );
+}
+
+export function CanvasBoard() {
+  return (
+    <ReactFlowProvider>
+      <CanvasBoardInner />
+    </ReactFlowProvider>
   );
 }

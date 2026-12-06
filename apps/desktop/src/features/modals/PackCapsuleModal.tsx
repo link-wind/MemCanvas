@@ -1,5 +1,5 @@
 import { AlertTriangle, CheckCircle2, Plus } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { CapsuleContract } from "../../api/types";
 import { Badge, Button, Dialog, Input, Textarea } from "../../components/ui";
@@ -32,18 +32,25 @@ export function PackCapsuleModal() {
     [detail]
   );
 
-  // Initialize sensible defaults whenever the modal opens for a canvas.
+  const initializedForOpenRef = useRef<string | null>(null);
+
+  // Initialize defaults once per modal open/canvas so background WS refreshes never wipe user edits.
   useEffect(() => {
-    if (open && detail) {
-      setPurpose(`${detail.canvas.title}`);
-      const defaultExported = detail.nodes
-        .filter((n) => n.status !== "archived" && (n.kind === "claim" || n.kind === "decision"))
-        .slice(0, 4)
-        .map((n) => n.id);
-      setExportedIds(defaultExported);
-      setCaveatNodeIds([]);
-      setOpenQuestionsText("");
+    if (!open) {
+      initializedForOpenRef.current = null;
+      return;
     }
+    if (!detail) return;
+    if (initializedForOpenRef.current === detail.canvas.id) return;
+    initializedForOpenRef.current = detail.canvas.id;
+    setPurpose(`${detail.canvas.title}`);
+    const defaultExported = detail.nodes
+      .filter((n) => n.status !== "archived" && (n.kind === "claim" || n.kind === "decision"))
+      .slice(0, 4)
+      .map((n) => n.id);
+    setExportedIds(defaultExported);
+    setCaveatNodeIds([]);
+    setOpenQuestionsText("");
   }, [open, detail]);
 
   const contract: CapsuleContract = useMemo(() => {
@@ -227,7 +234,10 @@ export function PackCapsuleModal() {
           ) : (
             <div className="space-y-2.5">
               {linter.warnings.map((w, idx) => {
-                const rescueId = w.node_ids[0];
+                const rescueId =
+                  w.code === "SUPERSEDED_NODE_EXPORTED"
+                    ? (w.node_ids[1] ?? w.node_ids[0])
+                    : w.node_ids[0];
                 return (
                   <div
                     key={`${w.code}-${idx}`}
@@ -241,10 +251,10 @@ export function PackCapsuleModal() {
                         <Button
                           variant="secondary"
                           size="sm"
-                          className="h-6 min-h-6 px-2 text-[11px]"
+                          className="h-7 min-h-7 px-2.5 text-xs"
                           onClick={() => handleAddCaveat(rescueId)}
                         >
-                          <Plus size={11} aria-hidden="true" />
+                          <Plus size={12} aria-hidden="true" />
                           {t.packAutoFillCaveat}
                         </Button>
                       )}
@@ -255,7 +265,7 @@ export function PackCapsuleModal() {
               })}
 
               {linter.systemCaveatRefs.length > 0 && (
-                <div className="rounded-sm border border-border-subtle bg-surface p-2.5 text-[11px] text-ink-muted">
+                <div className="rounded-sm border border-border-subtle bg-surface p-2.5 text-xs text-ink-muted">
                   <div className="mb-1 font-medium text-ink-secondary">
                     system_caveat_refs ({linter.systemCaveatRefs.length})
                   </div>

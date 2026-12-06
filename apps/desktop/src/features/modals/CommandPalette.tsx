@@ -21,17 +21,22 @@ export function CommandPalette() {
   const openPackModal = useModalStore((s) => s.openPackModal);
   const openCreateCanvasModal = useModalStore((s) => s.openCreateCanvasModal);
   const openQuickAddNodeModal = useModalStore((s) => s.openQuickAddNodeModal);
+  const openWorkspaceTreeModal = useModalStore((s) => s.openWorkspaceTreeModal);
 
   const locale = useWorkspaceStore((s) => s.locale);
   const canvases = useWorkspaceStore((s) => s.canvases);
   const setRightSidebarOpen = useWorkspaceStore((s) => s.setRightSidebarOpen);
+  const setLeftSidebarOpen = useWorkspaceStore((s) => s.setLeftSidebarOpen);
+  const setLeftTab = useWorkspaceStore((s) => s.setLeftTab);
+  const toggleMiniMap = useWorkspaceStore((s) => s.toggleMiniMap);
+  const toggleLocale = useWorkspaceStore((s) => s.toggleLocale);
 
   const detail = useCanvasStore((s) => s.detail);
   const selectCanvas = useCanvasStore((s) => s.selectCanvas);
   const setSelectedNodeId = useCanvasStore((s) => s.setSelectedNodeId);
   const runTraceImpact = useCanvasStore((s) => s.runTraceImpact);
 
-  const setActiveTab = useInspectorStore((s) => s.setActiveTab);
+  const setRightPanelMode = useInspectorStore((s) => s.setRightPanelMode);
   const setCompilerLensOpen = useInspectorStore((s) => s.setCompilerLensOpen);
 
   const t = TRANSLATIONS[locale];
@@ -46,33 +51,48 @@ export function CommandPalette() {
       {
         id: "act-new-node",
         label: t.newNode,
-        group: "Action",
+        group: locale === "zh" ? "操作" : "Action",
         run: () => openQuickAddNodeModal(),
       },
       {
         id: "act-pack",
         label: t.packModalTitle,
-        group: "Linter",
+        group: locale === "zh" ? "胶囊" : "Capsule",
         run: () => openPackModal(),
       },
       {
         id: "act-impact",
         label: t.traceImpact,
-        group: "Analysis",
+        group: locale === "zh" ? "分析" : "Analysis",
         run: () => void runTraceImpact(),
+      },
+      {
+        id: "act-workspace-tree",
+        label: locale === "zh" ? "打开项目全局架构树" : "Open Project Architecture Tree",
+        group: locale === "zh" ? "视图" : "View",
+        run: () => openWorkspaceTreeModal(),
       },
       {
         id: "act-new-canvas",
         label: t.newCanvas,
-        group: "Canvas",
+        group: t.canvases,
         run: () => openCreateCanvasModal(),
+      },
+      {
+        id: "act-tab-agent",
+        label: t.tabAgent,
+        group: locale === "zh" ? "面板" : "View",
+        run: () => {
+          setRightPanelMode("agent");
+          setRightSidebarOpen(true);
+        },
       },
       {
         id: "act-tab-compiler",
         label: t.compilerLens,
-        group: "Panel",
+        group: locale === "zh" ? "面板" : "View",
         run: () => {
-          setActiveTab("agent");
+          setRightPanelMode("agent");
           setCompilerLensOpen(true);
           setRightSidebarOpen(true);
         },
@@ -80,37 +100,42 @@ export function CommandPalette() {
       {
         id: "act-tab-assets",
         label: t.tabCorpus,
-        group: "Panel",
+        group: locale === "zh" ? "面板" : "View",
         run: () => {
-          setActiveTab("assets");
-          setRightSidebarOpen(true);
+          setLeftTab("assets");
+          setLeftSidebarOpen(true);
         },
       },
       {
-        id: "act-tab-agent",
-        label: t.tabAgent,
-        group: "Panel",
-        run: () => {
-          setActiveTab("agent");
-          setRightSidebarOpen(true);
-        },
+        id: "act-minimap",
+        label: locale === "zh" ? "切换画布小地图" : "Toggle MiniMap",
+        group: locale === "zh" ? "视图" : "View",
+        run: () => toggleMiniMap(),
+      },
+      {
+        id: "act-locale",
+        label: locale === "zh" ? "Switch to English" : "切换为中文",
+        group: locale === "zh" ? "偏好" : "Settings",
+        run: () => toggleLocale(),
       },
     ];
 
     const canvasItems: PaletteItem[] = canvases.map((c) => ({
       id: `cvs-${c.id}`,
-      label: `${c.title} (${c.id})`,
+      label: c.title,
       group: t.canvases,
       run: () => void selectCanvas(c.id),
     }));
 
-    const nodeItems: PaletteItem[] = (detail?.nodes ?? []).map((n) => ({
+    const nodeItems: PaletteItem[] = (detail?.nodes ?? [])
+      .filter((n) => n.status !== "archived")
+      .map((n) => ({
       id: `node-${n.id}`,
-      label: `${n.title} (${n.id})`,
+      label: n.title,
       group: t.nodeKinds[n.kind],
       run: () => {
         setSelectedNodeId(n.id);
-        setActiveTab("inspector");
+        setRightPanelMode("auto");
         setRightSidebarOpen(true);
       },
     }));
@@ -118,15 +143,20 @@ export function CommandPalette() {
     return [...actions, ...canvasItems, ...nodeItems];
   }, [
     t,
+    locale,
     canvases,
     detail,
     openQuickAddNodeModal,
     openPackModal,
     runTraceImpact,
     openCreateCanvasModal,
-    setActiveTab,
+    setRightPanelMode,
     setCompilerLensOpen,
     setRightSidebarOpen,
+    setLeftTab,
+    setLeftSidebarOpen,
+    toggleMiniMap,
+    toggleLocale,
     selectCanvas,
     setSelectedNodeId,
   ]);

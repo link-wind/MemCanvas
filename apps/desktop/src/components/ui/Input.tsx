@@ -3,10 +3,10 @@ import type { InputHTMLAttributes, SelectHTMLAttributes, TextareaHTMLAttributes 
 import { cn } from "./cn";
 
 const FIELD_BASE =
-  "w-full rounded-sm border border-border-default bg-surface-subtle text-ink-primary placeholder:text-ink-faint text-xs transition-colors duration-150 focus:bg-surface focus:border-accent-link";
+  "w-full rounded-sm border border-border-default bg-surface-subtle text-ink-primary placeholder:text-ink-faint text-[13.5px] transition-colors duration-150 focus:bg-surface focus:border-accent-link";
 
 export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElement>) {
-  return <input className={cn(FIELD_BASE, "h-8 px-2.5", className)} {...props} />;
+  return <input className={cn(FIELD_BASE, "h-9 px-3", className)} {...props} />;
 }
 
 export function Textarea({ className, ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) {

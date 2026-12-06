@@ -1,0 +1,309 @@
+import { Check, CheckSquare, Circle, HelpCircle, Square } from "lucide-react";
+import { useEffect, useState } from "react";
+
+import type { AgentQuestionItem, PendingQuestionItem } from "../../api/types";
+import { Badge, Button, cn, Input } from "../../components/ui";
+import type { Locale } from "../../i18n/translations";
+
+interface QuestionOptionCardProps {
+  pending: PendingQuestionItem;
+  locale: Locale;
+  onSubmit: (
+    answers: Array<{ question: string; selected: string[]; other_text?: string }>,
+    skipped?: boolean
+  ) => Promise<void>;
+}
+
+interface QuestionSelection {
+  selected: string[];
+  useOther: boolean;
+  otherText: string;
+}
+
+function cleanOptionLabel(label: string): { text: string; isRecommended: boolean } {
+  const recPattern = /^\s*(?:\(Recommended\)|（推荐）|\[推荐\])\s*/i;
+  const trailingPattern = /\s*(?:\(Recommended\)|（推荐）|\[推荐\])\s*$/i;
+  if (recPattern.test(label)) {
+    return { text: label.replace(recPattern, "").trim(), isRecommended: true };
+  }
+  if (trailingPattern.test(label)) {
+    return { text: label.replace(trailingPattern, "").trim(), isRecommended: true };
+  }
+  return { text: label, isRecommended: false };
+}
+
+export function QuestionOptionCard({ pending, locale, onSubmit }: QuestionOptionCardProps) {
+  const questions: AgentQuestionItem[] =
+    pending.questions.length > 0
+      ? pending.questions
+      : [
+          {
+            question: locale === "zh" ? "请选择下一步方向" : "Choose how to proceed",
+            options: [{ label: locale === "zh" ? "按推荐方案继续" : "Use recommended default" }],
+          },
+        ];
+
+  const [selections, setSelections] = useState<Record<number, QuestionSelection>>({});
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    const initial: Record<number, QuestionSelection> = {};
+    questions.forEach((q, idx) => {
+      const firstRec = q.options.find(
+        (o) => o.recommended || cleanOptionLabel(o.label).isRecommended
+      );
+      initial[idx] = {
+        selected: firstRec ? [firstRec.label] : [],
+        useOther: false,
+        otherText: "",
+      };
+    });
+    setSelections(initial);
+  }, [pending.question_id]);
+
+  const toggleOption = (qIdx: number, label: string, multi: boolean) => {
+    setSelections((prev) => {
+      const cur = prev[qIdx] ?? { selected: [], useOther: false, otherText: "" };
+      if (multi) {
+        const exists = cur.selected.includes(label);
+        return {
+          ...prev,
+          [qIdx]: {
+            ...cur,
+            selected: exists ? cur.selected.filter((x) => x !== label) : [...cur.selected, label],
+          },
+        };
+      }
+      return {
+        ...prev,
+        [qIdx]: {
+          ...cur,
+          selected: [label],
+          useOther: false,
+        },
+      };
+    });
+  };
+
+  const toggleOther = (qIdx: number, multi: boolean) => {
+    setSelections((prev) => {
+      const cur = prev[qIdx] ?? { selected: [], useOther: false, otherText: "" };
+      const nextUse = !cur.useOther;
+      return {
+        ...prev,
+        [qIdx]: {
+          ...cur,
+          selected: multi ? cur.selected : nextUse ? [] : cur.selected,
+          useOther: nextUse,
+        },
+      };
+    });
+  };
+
+  const hasAnyAnswer = questions.some((_, idx) => {
+    const sel = selections[idx];
+    if (!sel) return false;
+    return sel.selected.length > 0 || (sel.useOther && sel.otherText.trim().length > 0);
+  });
+
+  const handleSubmit = async () => {
+    if (submitting || !hasAnyAnswer) return;
+    setSubmitting(true);
+    try {
+      const payload = questions.map((q, idx) => {
+        const sel = selections[idx] ?? { selected: [], useOther: false, otherText: "" };
+        const other = sel.useOther ? sel.otherText.trim() : "";
+        return {
+          question: q.question,
+          selected: sel.selected,
+          ...(other ? { other_text: other } : {}),
+        };
+      });
+      await onSubmit(payload, false);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSkip = async () => {
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      await onSubmit([], true);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      role="region"
+      aria-label={locale === "zh" ? "Agent 选项确认" : "Agent question options"}
+      className="shrink-0 border-t border-[#bfdbfe] bg-[#f8fbff]"
+    >
+      {/* Fixed Header */}
+      <div className="flex items-center justify-between gap-2 border-b border-[#dbeafe] px-4 py-2.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <HelpCircle size={15} className="shrink-0 text-accent-link" aria-hidden="true" />
+          <span className="truncate text-[13.5px] font-semibold text-ink-primary">
+            {locale === "zh" ? "需要你的选择" : "Input needed"}
+          </span>
+          {questions.length > 1 && (
+            <Badge tone="evidence">{questions.length} 题</Badge>
+          )}
+        </div>
+        <span className="shrink-0 text-xs text-ink-muted">
+          {locale === "zh" ? "点选后继续" : "Pick to continue"}
+        </span>
+      </div>
+
+      {/* Scrollable Option Cards (bounded height so footer is ALWAYS visible) */}
+      <div className="max-h-[290px] space-y-4 overflow-y-auto px-4 py-3">
+        {questions.map((q, qIdx) => {
+          const sel = selections[qIdx] ?? { selected: [], useOther: false, otherText: "" };
+          const multi = Boolean(q.multi_select);
+          return (
+            <div key={qIdx} className="space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <p className="m-0 text-[13.5px] font-semibold leading-snug text-ink-primary">
+                  {questions.length > 1 ? `${qIdx + 1}. ` : ""}
+                  {q.question}
+                </p>
+                {multi && (
+                  <span className="shrink-0 rounded-sm bg-surface px-1.5 py-0.5 text-xs text-ink-muted border border-border-subtle">
+                    {locale === "zh" ? "可多选" : "Multi"}
+                  </span>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                {q.options.map((opt, oIdx) => {
+                  const isChecked = sel.selected.includes(opt.label);
+                  const { text, isRecommended } = cleanOptionLabel(opt.label);
+                  const showRec = Boolean(opt.recommended) || isRecommended;
+                  return (
+                    <button
+                      key={oIdx}
+                      type="button"
+                      onClick={() => toggleOption(qIdx, opt.label, multi)}
+                      className={cn(
+                        "flex w-full items-start gap-2.5 rounded-md border px-3 py-2 text-left transition-colors cursor-pointer",
+                        isChecked
+                          ? "border-accent-link bg-surface shadow-xs"
+                          : "border-border-subtle bg-surface/80 hover:border-border-strong hover:bg-surface"
+                      )}
+                    >
+                      <span className="mt-0.5 shrink-0 text-accent-link" aria-hidden="true">
+                        {multi ? (
+                          isChecked ? (
+                            <CheckSquare size={15} />
+                          ) : (
+                            <Square size={15} className="text-ink-faint" />
+                          )
+                        ) : isChecked ? (
+                          <span className="flex h-4 w-4 items-center justify-center rounded-full bg-accent-link text-white">
+                            <Check size={11} strokeWidth={3} />
+                          </span>
+                        ) : (
+                          <Circle size={15} className="text-ink-faint" />
+                        )}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[13.5px] font-medium leading-snug text-ink-primary">
+                            {text}
+                          </span>
+                          {showRec && (
+                            <Badge tone="evidence" className="text-xs">
+                              {locale === "zh" ? "推荐" : "Recommended"}
+                            </Badge>
+                          )}
+                        </span>
+                        {opt.description && (
+                          <span className="mt-0.5 block text-xs leading-snug text-ink-muted">
+                            {opt.description}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+
+                {/* Built-in Other / Custom option */}
+                <div
+                  className={cn(
+                    "rounded-md border px-3 py-2 transition-colors",
+                    sel.useOther
+                      ? "border-accent-link bg-surface shadow-xs"
+                      : "border-dashed border-border-default bg-surface/60 hover:border-border-strong"
+                  )}
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleOther(qIdx, multi)}
+                    className="flex w-full items-center gap-2.5 text-left text-[13px] font-medium text-ink-secondary hover:text-ink-primary cursor-pointer"
+                  >
+                    <span className="shrink-0 text-accent-link" aria-hidden="true">
+                      {sel.useOther ? (
+                        <span className="flex h-4 w-4 items-center justify-center rounded-full bg-accent-link text-white">
+                          <Check size={11} strokeWidth={3} />
+                        </span>
+                      ) : (
+                        <Circle size={15} className="text-ink-faint" />
+                      )}
+                    </span>
+                    <span>{locale === "zh" ? "其他（自定义补充）" : "Other (custom input)"}</span>
+                  </button>
+                  {sel.useOther && (
+                    <Input
+                      autoFocus
+                      value={sel.otherText}
+                      onChange={(e) =>
+                        setSelections((prev) => ({
+                          ...prev,
+                          [qIdx]: {
+                            ...(prev[qIdx] ?? { selected: [], useOther: true, otherText: "" }),
+                            useOther: true,
+                            otherText: e.target.value,
+                          },
+                        }))
+                      }
+                      onKeyDown={(e) => {
+                        if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                          e.preventDefault();
+                          void handleSubmit();
+                        }
+                      }}
+                      placeholder={locale === "zh" ? "输入你的偏好或要求..." : "Type your preference..."}
+                      className="mt-2 h-8 text-[13px]"
+                    />
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Fixed Action Footer */}
+      <div className="flex items-center justify-between gap-2 border-t border-[#dbeafe] bg-surface px-4 py-2.5">
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={submitting}
+          onClick={() => void handleSkip()}
+        >
+          {locale === "zh" ? "跳过，由 Agent 决定" : "Skip"}
+        </Button>
+        <Button
+          variant="primary"
+          size="sm"
+          disabled={submitting || !hasAnyAnswer}
+          onClick={() => void handleSubmit()}
+        >
+          {locale === "zh" ? "提交选择" : "Submit"}
+        </Button>
+      </div>
+    </div>
+  );
+}

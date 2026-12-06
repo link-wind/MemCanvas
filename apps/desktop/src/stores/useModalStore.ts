@@ -6,6 +6,7 @@ interface ModalState {
   quickAddNodeModalOpen: boolean;
   commandPaletteOpen: boolean;
   workspaceModalOpen: boolean;
+  workspaceTreeModalOpen: boolean;
   diffCapsulePair: [string, string] | null;
 
   openPackModal: () => void;
@@ -18,6 +19,8 @@ interface ModalState {
   closeCommandPalette: () => void;
   openWorkspaceModal: () => void;
   closeWorkspaceModal: () => void;
+  openWorkspaceTreeModal: () => void;
+  closeWorkspaceTreeModal: () => void;
   openDiffModal: (leftCapsuleId: string, rightCapsuleId: string) => void;
   closeDiffModal: () => void;
   closeAllModals: () => void;
@@ -29,6 +32,7 @@ export const useModalStore = create<ModalState>((set) => ({
   quickAddNodeModalOpen: false,
   commandPaletteOpen: false,
   workspaceModalOpen: false,
+  workspaceTreeModalOpen: false,
   diffCapsulePair: null,
 
   openPackModal: () => set({ packModalOpen: true }),
@@ -41,6 +45,8 @@ export const useModalStore = create<ModalState>((set) => ({
   closeCommandPalette: () => set({ commandPaletteOpen: false }),
   openWorkspaceModal: () => set({ workspaceModalOpen: true }),
   closeWorkspaceModal: () => set({ workspaceModalOpen: false }),
+  openWorkspaceTreeModal: () => set({ workspaceTreeModalOpen: true }),
+  closeWorkspaceTreeModal: () => set({ workspaceTreeModalOpen: false }),
   openDiffModal: (a, b) => set({ diffCapsulePair: [a, b] }),
   closeDiffModal: () => set({ diffCapsulePair: null }),
   closeAllModals: () =>
@@ -50,6 +56,7 @@ export const useModalStore = create<ModalState>((set) => ({
       quickAddNodeModalOpen: false,
       commandPaletteOpen: false,
       workspaceModalOpen: false,
+      workspaceTreeModalOpen: false,
       diffCapsulePair: null,
     }),
 }));

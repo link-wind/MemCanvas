@@ -115,7 +115,7 @@ export function CompilerLensTab() {
                   style={{ width: `${budgetPct}%` }}
                 />
               </div>
-              <div className="mc-tabular flex items-center justify-between pt-0.5 text-[11px] text-ink-muted">
+              <div className="mc-tabular flex items-center justify-between pt-0.5 text-xs text-ink-muted">
                 <span>{t.includedCount(compiled.included_refs.length)}</span>
                 <span>{t.omittedCount(compiled.omitted_refs.length)}</span>
                 <span className="font-medium text-capsule-ink">
@@ -124,13 +124,15 @@ export function CompilerLensTab() {
               </div>
             </div>
 
-            {detail && detail.nodes.length > 0 && (
+            {detail && detail.nodes.some((n) => n.status !== "archived") && (
               <div className="space-y-2 pt-1">
-                <div className="text-[11px] font-medium text-ink-muted">
+                <div className="text-xs font-medium text-ink-muted">
                   {t.includedNodesTitle}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {detail.nodes.map((node) => {
+                  {detail.nodes
+                    .filter((n) => n.status !== "archived")
+                    .map((node) => {
                     const inc = includedSet.has(node.id);
                     return (
                       <button
@@ -139,7 +141,7 @@ export function CompilerLensTab() {
                         onMouseEnter={() => setSelectedNodeId(node.id)}
                         onClick={() => setSelectedNodeId(node.id)}
                         className={cn(
-                          "rounded-sm border px-2 py-0.5 font-mono text-[11px] transition-colors cursor-pointer",
+                          "rounded-sm border px-2 py-0.5 font-mono text-xs transition-colors cursor-pointer",
                           inc
                             ? "border-[#bfdbfe] bg-evidence-bg font-medium text-accent-link"
                             : "border-dashed border-border-default bg-surface-subtle text-ink-faint hover:text-ink-secondary"
@@ -155,7 +157,7 @@ export function CompilerLensTab() {
             )}
 
             {compiled.warnings.length > 0 && (
-              <div className="space-y-1 rounded-sm border border-warning-border bg-warning-bg p-2.5 text-[11px] text-warning-ink">
+              <div className="space-y-1 rounded-sm border border-warning-border bg-warning-bg p-2.5 text-xs text-warning-ink">
                 {compiled.warnings.map((w, i) => (
                   <div key={i}>{w}</div>
                 ))}
@@ -182,10 +184,10 @@ export function CompilerLensTab() {
                       <Button
                         variant="primary"
                         size="sm"
-                        className="h-6 min-h-6 px-2 text-[11px]"
+                        className="h-7 min-h-7 px-2.5 text-xs"
                         onClick={() => void expandCapsule(h.capsule_id, compileQuery)}
                       >
-                        <Maximize2 size={11} aria-hidden="true" />
+                        <Maximize2 size={12} aria-hidden="true" />
                         {t.expandBtn}
                       </Button>
                     </div>
@@ -205,7 +207,7 @@ export function CompilerLensTab() {
                 {t.copyBtn}
               </Button>
             </div>
-            <pre className="m-0 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-sm border border-border-subtle bg-surface-subtle p-2.5 font-mono text-[11px] leading-relaxed text-ink-secondary">
+            <pre className="m-0 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-sm border border-border-subtle bg-surface-subtle p-2.5 font-mono text-xs leading-relaxed text-ink-secondary">
               {compiled.text}
             </pre>
           </section>

@@ -40,8 +40,8 @@ export function Badge({ tone = "neutral", pill = false, className, ...props }: B
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1 border px-1.5 py-0.5 text-[11px] leading-4 font-semibold whitespace-nowrap",
-        pill ? "rounded-full px-2" : "rounded-sm",
+        "inline-flex items-center gap-1 border px-2 py-0.5 text-xs leading-4 font-medium whitespace-nowrap",
+        pill ? "rounded-full px-2.5" : "rounded-sm",
         TONE_CLASSES[tone],
         className
       )}

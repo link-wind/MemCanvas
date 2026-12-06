@@ -1,4 +1,4 @@
-import { X } from "lucide-react";
+import { Trash2, X } from "lucide-react";
 import { useState } from "react";
 
 import type { EdgeRelation } from "../../api/types";
@@ -9,7 +9,11 @@ interface EdgeRelationPopoverProps {
   srcNodeId: string;
   dstNodeId: string;
   locale: Locale;
+  mode?: "create" | "edit";
+  initialRelation?: EdgeRelation;
+  initialRationale?: string;
   onSelect: (relation: EdgeRelation, rationale: string) => void;
+  onDelete?: () => void;
   onCancel: () => void;
 }
 
@@ -25,6 +29,10 @@ const RELATIONS: Array<{ rel: EdgeRelation; cls: string }> = [
   {
     rel: "references",
     cls: "bg-reference-bg text-reference-ink border-border-default hover:bg-[#e2e8f0]",
+  },
+  {
+    rel: "cites",
+    cls: "bg-surface-subtle text-ink-secondary border-border-default hover:bg-surface-muted",
   },
   { rel: "supports", cls: "bg-claim-bg text-claim-ink border-success-border hover:bg-[#d1fae5]" },
   {
@@ -45,22 +53,32 @@ export function EdgeRelationPopover({
   srcNodeId,
   dstNodeId,
   locale,
+  mode = "create",
+  initialRelation,
+  initialRationale = "",
   onSelect,
+  onDelete,
   onCancel,
 }: EdgeRelationPopoverProps) {
   const t = TRANSLATIONS[locale];
-  const [rationale, setRationale] = useState("");
+  const [rationale, setRationale] = useState(initialRationale);
 
   return (
     <div
       role="region"
-      aria-label={t.edgePickerTitle}
-      className="absolute left-1/2 top-16 z-30 w-[290px] -translate-x-1/2 rounded-md border border-border-default bg-surface p-3 shadow-md"
+      aria-label={mode === "edit" ? (locale === "zh" ? "编辑连线关系" : "Edit edge") : t.edgePickerTitle}
+      className="absolute left-1/2 top-16 z-30 w-[308px] -translate-x-1/2 rounded-md border border-border-default bg-surface p-3 shadow-md"
     >
       <div className="mb-2 flex items-center justify-between gap-2">
         <div className="min-w-0">
-          <div className="text-xs font-semibold text-ink-primary">{t.edgePickerTitle}</div>
-          <div className="truncate font-mono text-[11px] text-ink-muted">
+          <div className="text-[13px] font-semibold text-ink-primary">
+            {mode === "edit"
+              ? locale === "zh"
+                ? "编辑或删除连线"
+                : "Edit or Delete Edge"
+              : t.edgePickerTitle}
+          </div>
+          <div className="truncate font-mono text-xs text-ink-muted">
             {srcNodeId} → {dstNodeId}
           </div>
         </div>
@@ -84,13 +102,27 @@ export function EdgeRelationPopover({
             onClick={() => onSelect(rel, rationale.trim())}
             className={cn(
               "h-7 rounded-sm border px-2 text-left text-xs font-medium transition-colors cursor-pointer",
-              cls
+              cls,
+              initialRelation === rel && "ring-2 ring-accent-primary ring-offset-1"
             )}
           >
             {t.edgeRelations[rel]}
           </button>
         ))}
       </div>
+
+      {mode === "edit" && onDelete && (
+        <div className="mt-2.5 flex justify-end border-t border-border-subtle pt-2">
+          <button
+            type="button"
+            onClick={onDelete}
+            className="inline-flex items-center gap-1 rounded-sm border border-danger-border bg-danger-bg px-2.5 py-1 text-xs font-medium text-danger-ink hover:opacity-90 cursor-pointer"
+          >
+            <Trash2 size={12} aria-hidden="true" />
+            <span>{locale === "zh" ? "删除连线" : "Delete Edge"}</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 }

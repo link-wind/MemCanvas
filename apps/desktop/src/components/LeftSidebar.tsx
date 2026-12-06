@@ -1,210 +1,376 @@
-import { AlertTriangle, Check, GitCompare, PackagePlus, Plus } from "lucide-react";
-import { useMemo } from "react";
+import {
+  AlertTriangle,
+  Box,
+  CornerDownRight,
+  GitCompare,
+  Layers,
+  Paperclip,
+  Plus,
+  Trash2,
+} from "lucide-react";
+import { useMemo, useState } from "react";
 
-import type { CapsuleModel } from "../api/types";
+import type { CanvasModel } from "../api/types";
+import { CorpusProvenanceTab } from "../features/inspector/CorpusProvenanceTab";
 import { TRANSLATIONS } from "../i18n/translations";
 import { useCanvasStore } from "../stores/useCanvasStore";
 import { useModalStore } from "../stores/useModalStore";
 import { useWorkspaceStore } from "../stores/useWorkspaceStore";
-import { Badge, Button, cn, IconButton } from "./ui";
+import { buildCanvasHierarchyTree, groupCapsulesBySource } from "./canvasHierarchy";
+import { Button, cn, Dialog, IconButton, SegmentedControl } from "./ui";
 
 export function LeftSidebar() {
   const locale = useWorkspaceStore((s) => s.locale);
+  const workspace = useWorkspaceStore((s) => s.workspace);
   const canvases = useWorkspaceStore((s) => s.canvases);
   const capsules = useWorkspaceStore((s) => s.capsules);
   const leftSidebarOpen = useWorkspaceStore((s) => s.leftSidebarOpen);
+  const leftTab = useWorkspaceStore((s) => s.leftTab);
+  const setLeftTab = useWorkspaceStore((s) => s.setLeftTab);
   const pushToast = useWorkspaceStore((s) => s.pushToast);
 
   const activeCanvasId = useCanvasStore((s) => s.activeCanvasId);
   const detail = useCanvasStore((s) => s.detail);
   const selectCanvas = useCanvasStore((s) => s.selectCanvas);
+  const deleteCanvas = useCanvasStore((s) => s.deleteCanvas);
   const importCapsule = useCanvasStore((s) => s.importCapsule);
 
+  const [deleteTarget, setDeleteTarget] = useState<CanvasModel | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
   const openCreateCanvasModal = useModalStore((s) => s.openCreateCanvasModal);
-  const openPackModal = useModalStore((s) => s.openPackModal);
   const openDiffModal = useModalStore((s) => s.openDiffModal);
 
   const t = TRANSLATIONS[locale];
+
+  const canvasTitleById = useMemo(
+    () => new Map(canvases.map((c) => [c.id, c.title])),
+    [canvases]
+  );
 
   const importedCapsuleIds = useMemo(
     () => new Set(detail?.imports.map((imp) => imp.capsule_id) ?? []),
     [detail]
   );
 
-  // Group capsules by source_canvas_id so we can offer version Diff when >=2 versions exist.
-  const siblingsBySource = useMemo(() => {
-    const map = new Map<string, CapsuleModel[]>();
-    for (const cap of capsules) {
-      const list = map.get(cap.source_canvas_id) ?? [];
-      list.push(cap);
-      map.set(cap.source_canvas_id, list);
-    }
-    for (const list of map.values()) {
-      list.sort((a, b) => a.source_version - b.source_version);
-    }
-    return map;
-  }, [capsules]);
+  const treeRows = useMemo(
+    () => buildCanvasHierarchyTree(canvases, workspace?.hierarchy_edges ?? []),
+    [canvases, workspace?.hierarchy_edges]
+  );
+
+  const groupedCapsules = useMemo(() => groupCapsulesBySource(capsules), [capsules]);
 
   if (!leftSidebarOpen) return null;
 
   return (
     <aside
       aria-label={t.canvases}
-      className="flex w-[240px] shrink-0 flex-col overflow-y-auto border-r border-border-subtle bg-surface-subtle"
+      className="flex w-[264px] shrink-0 flex-col border-r border-border-subtle bg-surface-subtle"
     >
-      {/* Canvases section */}
-      <section className="border-b border-border-subtle p-3">
-        <div className="mb-2 flex items-center justify-between px-1">
-          <h2 className="m-0 text-xs font-medium text-ink-muted">
-            {t.canvases}
-            <span className="mc-tabular ml-1 text-ink-faint">({canvases.length})</span>
-          </h2>
-          <IconButton aria-label={t.newCanvas} size="sm" onClick={openCreateCanvasModal}>
-            <Plus size={14} aria-hidden="true" />
-          </IconButton>
-        </div>
+      {/* Top Segmented Switch: Canvases | Assets */}
+      <div className="shrink-0 border-b border-border-subtle px-3 py-2.5">
+        <SegmentedControl
+          ariaLabel="Navigation view"
+          value={leftTab}
+          onChange={setLeftTab}
+          fullWidth
+          size="sm"
+          options={[
+            {
+              value: "canvases",
+              label: locale === "zh" ? "画布" : "Canvases",
+              icon: <Layers size={14} aria-hidden="true" />,
+            },
+            {
+              value: "assets",
+              label: locale === "zh" ? "资产" : "Assets",
+              icon: <Paperclip size={14} aria-hidden="true" />,
+            },
+          ]}
+        />
+      </div>
 
-        <ul className="m-0 flex list-none flex-col gap-1 p-0" role="list">
-          {canvases.map((c) => {
-            const isActive = c.id === activeCanvasId;
-            return (
-              <li key={c.id}>
-                <button
-                  type="button"
-                  onClick={() => void selectCanvas(c.id)}
-                  className={cn(
-                    "w-full rounded-sm border px-2.5 py-2 text-left transition-colors duration-150 cursor-pointer",
-                    isActive
-                      ? "border-border-default bg-surface shadow-xs"
-                      : "border-transparent bg-transparent hover:bg-surface-muted"
-                  )}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span
+      {leftTab === "assets" ? (
+        <div className="flex min-h-0 flex-1 flex-col bg-surface">
+          <CorpusProvenanceTab />
+        </div>
+      ) : (
+        <div className="flex-1 overflow-y-auto">
+          {/* Canvases List (clean human titles, zero internal IDs) */}
+          <section className="p-3">
+            <div className="mb-2 flex items-center justify-between px-1.5">
+              <span className="text-xs font-medium text-ink-muted">{t.canvases}</span>
+              <IconButton aria-label={t.newCanvas} size="sm" onClick={openCreateCanvasModal}>
+                <Plus size={15} aria-hidden="true" />
+              </IconButton>
+            </div>
+
+            <ul className="m-0 flex list-none flex-col gap-1 p-0" role="list">
+              {treeRows.map((row) => {
+                const c = row.canvas;
+                const isActive = c.id === activeCanvasId;
+                const stat = workspace?.canvas_stats?.[c.id];
+                const nodeCount = stat?.active_node_count ?? 0;
+                const verTag = row.importedVersion
+                  ? `@v${row.importedVersion}`
+                  : c.latest_version > 0
+                    ? `v${c.latest_version}`
+                    : null;
+
+                return (
+                  <li key={row.key} className="group/canvas relative flex items-center">
+                    <button
+                      type="button"
+                      onClick={() => void selectCanvas(c.id)}
+                      style={{ paddingLeft: `${10 + row.depth * 14}px` }}
                       className={cn(
-                        "truncate text-xs",
-                        isActive ? "font-semibold text-ink-primary" : "font-medium text-ink-secondary"
+                        "flex min-w-0 flex-1 items-center justify-between gap-2 rounded-sm py-2 pr-2.5 text-left transition-colors duration-150 cursor-pointer",
+                        canvases.length > 1 && "pr-8",
+                        isActive
+                          ? "bg-surface text-ink-primary shadow-xs"
+                          : "text-ink-secondary hover:bg-surface-muted hover:text-ink-primary"
                       )}
                     >
-                      {c.title}
-                    </span>
-                    <span className="mc-tabular shrink-0 font-mono text-[11px] text-ink-muted">
-                      v{c.latest_version}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 truncate font-mono text-[11px] text-ink-faint">
-                    {c.id}
-                  </div>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      </section>
-
-      {/* Capsules library section */}
-      <section className="flex-1 p-3">
-        <div className="mb-2 flex items-center justify-between px-1">
-          <h2 className="m-0 text-xs font-medium text-ink-muted">
-            {t.capsuleLibrary}
-            <span className="mc-tabular ml-1 text-ink-faint">({capsules.length})</span>
-          </h2>
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={!detail}
-            onClick={openPackModal}
-            className="h-7 px-2 text-capsule-ink hover:bg-capsule-bg"
-          >
-            <PackagePlus size={14} aria-hidden="true" />
-            <span>{t.packCurrent}</span>
-          </Button>
-        </div>
-
-        <ul className="m-0 flex list-none flex-col gap-2 p-0" role="list">
-          {capsules.map((cap) => {
-            const isImported = importedCapsuleIds.has(cap.id);
-            const isSameSource = detail?.canvas.id === cap.source_canvas_id;
-            const siblings = siblingsBySource.get(cap.source_canvas_id) ?? [];
-            const otherVersion =
-              siblings.length >= 2
-                ? siblings.find((s) => s.id !== cap.id) ?? null
-                : null;
-            const caveatCount = cap.system_caveat_refs.length;
-
-            return (
-              <li
-                key={cap.id}
-                className="rounded-md border border-border-subtle bg-surface p-2.5 shadow-xs"
-              >
-                <div className="flex items-center justify-between gap-1.5">
-                  <span className="truncate font-mono text-xs font-semibold text-ink-primary">
-                    {cap.source_canvas_id}@v{cap.source_version}
-                  </span>
-                  {caveatCount > 0 ? (
-                    <Badge tone="warning" pill className="mc-tabular">
-                      <AlertTriangle size={11} aria-hidden="true" />
-                      {caveatCount}
-                    </Badge>
-                  ) : (
-                    <Badge tone="success" pill>
-                      <Check size={11} aria-hidden="true" />
-                    </Badge>
-                  )}
-                </div>
-
-                <p className="m-0 mt-1 line-clamp-2 text-xs text-ink-secondary leading-snug">
-                  {cap.contract.purpose}
-                </p>
-
-                <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-border-subtle pt-2">
-                  <div className="flex items-center gap-1.5">
-                    {otherVersion ? (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="h-6 min-h-6 px-1.5 text-[11px]"
-                        onClick={() => openDiffModal(otherVersion.id, cap.id)}
-                      >
-                        <GitCompare size={12} aria-hidden="true" />
-                        {t.compareBtn}
-                      </Button>
-                    ) : (
-                      <span className="mc-tabular text-[11px] text-ink-faint">
-                        {t.caveatsMeta(caveatCount, cap.lint_warnings.length)}
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        {row.depth > 0 && (
+                          <CornerDownRight
+                            size={12}
+                            className="shrink-0 text-ink-faint"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span
+                          className={cn(
+                            "truncate",
+                            row.depth === 0 ? "text-[13.5px]" : "text-[13px]",
+                            isActive ? "font-semibold" : "font-medium"
+                          )}
+                        >
+                          {c.title}
+                        </span>
                       </span>
-                    )}
-                  </div>
-
-                  {isImported ? (
-                    <span className="text-[11px] font-medium text-ink-faint">
-                      {t.importedTag}
-                    </span>
-                  ) : (
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      className="h-6 min-h-6 px-2 text-[11px]"
-                      disabled={!detail || isSameSource}
-                      onClick={async () => {
-                        const ok = await importCapsule(cap.id);
-                        if (ok) {
-                          pushToast(
-                            `${t.importBtn}: ${cap.source_canvas_id}@v${cap.source_version}`,
-                            "success"
-                          );
+                      <span className="flex shrink-0 items-center gap-1">
+                        {nodeCount > 0 && (
+                          <span className="mc-tabular rounded-sm bg-surface-muted/80 px-1.5 py-0.5 text-xs text-ink-muted">
+                            {nodeCount}
+                          </span>
+                        )}
+                        {verTag && (
+                          <span className="mc-tabular rounded-sm bg-capsule-bg/70 px-1.5 py-0.5 font-mono text-xs text-capsule-ink">
+                            {verTag}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                    {canvases.length > 1 && (
+                      <button
+                        type="button"
+                        aria-label={
+                          locale === "zh" ? `删除画布 ${c.title}` : `Delete canvas ${c.title}`
                         }
-                      }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDeleteTarget(c);
+                        }}
+                        className="absolute right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-sm text-ink-faint opacity-0 transition-opacity group-hover/canvas:opacity-100 focus-visible:opacity-100 hover:bg-danger-bg hover:text-danger-ink cursor-pointer"
+                      >
+                        <Trash2 size={13} aria-hidden="true" />
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+
+          {/* Capsules Library (grouped per source canvas; latest version + quick diff/import) */}
+          {groupedCapsules.length > 0 && (
+            <section className="border-t border-border-subtle p-3">
+              <div className="mb-2 flex items-center justify-between px-1.5">
+                <span className="text-xs font-medium text-ink-muted">{t.capsuleLibrary}</span>
+                <span className="mc-tabular text-xs text-ink-faint">
+                  {groupedCapsules.length}
+                </span>
+              </div>
+
+              <ul className="m-0 flex list-none flex-col gap-2 p-0" role="list">
+                {groupedCapsules.map(({ sourceCanvasId, latest, versions }) => {
+                  const mountedNode = detail
+                    ? detail.nodes.find(
+                        (n) =>
+                          n.status !== "archived" &&
+                          n.kind === "capsule" &&
+                          n.metadata.source_canvas_id === sourceCanvasId
+                      ) ?? null
+                    : null;
+                  const mountedVersion =
+                    mountedNode && typeof mountedNode.metadata.source_version === "number"
+                      ? mountedNode.metadata.source_version
+                      : null;
+                  const isImportedAny =
+                    Boolean(mountedNode) || versions.some((v) => importedCapsuleIds.has(v.id));
+                  const canUpgrade =
+                    Boolean(mountedNode) &&
+                    mountedVersion !== null &&
+                    latest.source_version > mountedVersion;
+                  const isSameSource = detail?.canvas.id === sourceCanvasId;
+                  const prevVersion = versions.length >= 2 ? versions[1] : null;
+                  const caveatCount = latest.system_caveat_refs.length;
+                  const displayTitle = canvasTitleById.get(sourceCanvasId) || sourceCanvasId;
+
+                  return (
+                    <li
+                      key={sourceCanvasId}
+                      className="rounded-sm border border-border-subtle bg-surface px-3 py-2.5 transition-colors hover:border-border-default"
                     >
-                      {t.importBtn}
-                    </Button>
-                  )}
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      </section>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex min-w-0 items-center gap-2">
+                          <Box size={14} className="shrink-0 text-capsule-ink" aria-hidden="true" />
+                          <span className="truncate text-[13.5px] font-medium text-ink-primary">
+                            {displayTitle}
+                          </span>
+                        </span>
+                        <span className="flex shrink-0 items-center gap-1.5">
+                          {caveatCount > 0 && (
+                            <span
+                              title={t.caveatCount(caveatCount)}
+                              className="inline-flex items-center gap-0.5 rounded-full bg-warning-bg px-2 py-0.5 text-xs font-semibold text-warning-ink"
+                            >
+                              <AlertTriangle size={11} aria-hidden="true" />
+                              {caveatCount}
+                            </span>
+                          )}
+                          <span className="mc-tabular font-mono text-xs text-ink-faint">
+                            v{latest.source_version}
+                          </span>
+                        </span>
+                      </div>
+
+                      <div className="mt-1.5 flex items-center justify-between gap-2">
+                        <span className="truncate text-xs text-ink-muted">
+                          {canUpgrade
+                            ? locale === "zh"
+                              ? `当前挂载 v${mountedVersion}（可升级）`
+                              : `Mounted v${mountedVersion} (update available)`
+                            : versions.length >= 2
+                              ? locale === "zh"
+                                ? `${versions.length} 个版本`
+                                : `${versions.length} versions`
+                              : isImportedAny
+                                ? locale === "zh"
+                                  ? "已挂载到当前画布"
+                                  : "Mounted here"
+                                : locale === "zh"
+                                  ? "可复用胶囊"
+                                  : "Reusable"}
+                        </span>
+
+                        {((!isImportedAny || canUpgrade) && !isSameSource && detail) || prevVersion ? (
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {prevVersion && (
+                              <button
+                                type="button"
+                                onClick={() => openDiffModal(prevVersion.id, latest.id)}
+                                className="inline-flex items-center gap-1 rounded-sm px-2 py-1 text-xs font-medium text-ink-muted hover:bg-surface-muted hover:text-ink-primary cursor-pointer"
+                              >
+                                <GitCompare size={12} aria-hidden="true" />
+                                {t.compareBtn}
+                              </button>
+                            )}
+                            {canUpgrade && mountedNode && !isSameSource && detail && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const ok = await importCapsule(latest.id, mountedNode.id);
+                                  if (ok) {
+                                    pushToast(
+                                      locale === "zh"
+                                        ? `已升级「${displayTitle}」至 v${latest.source_version}`
+                                        : `Upgraded "${displayTitle}" to v${latest.source_version}`,
+                                      "success"
+                                    );
+                                  }
+                                }}
+                                className="rounded-sm border border-warning-border bg-warning-bg px-2.5 py-1 text-xs font-semibold text-warning-ink hover:opacity-90 cursor-pointer"
+                              >
+                                {locale === "zh"
+                                  ? `升级 v${latest.source_version}`
+                                  : `Upgrade v${latest.source_version}`}
+                              </button>
+                            )}
+                            {!isImportedAny && !isSameSource && detail && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const ok = await importCapsule(latest.id);
+                                  if (ok) {
+                                    pushToast(`${t.importBtn}: ${displayTitle}`, "success");
+                                  }
+                                }}
+                                className="rounded-sm border border-border-default bg-surface px-2.5 py-1 text-xs font-medium text-ink-primary hover:bg-surface-subtle cursor-pointer"
+                              >
+                                {t.importBtn}
+                              </button>
+                            )}
+                          </div>
+                        ) : null}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
+        </div>
+      )}
+
+      <Dialog
+        open={Boolean(deleteTarget)}
+        onClose={() => {
+          if (!deleting) setDeleteTarget(null);
+        }}
+        title={locale === "zh" ? "确认删除画布" : "Delete canvas"}
+        size="sm"
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              disabled={deleting}
+              onClick={() => setDeleteTarget(null)}
+            >
+              {t.cancel}
+            </Button>
+            <Button
+              variant="danger"
+              disabled={deleting}
+              onClick={async () => {
+                if (!deleteTarget || deleting) return;
+                setDeleting(true);
+                try {
+                  const ok = await deleteCanvas(deleteTarget.id);
+                  if (ok) setDeleteTarget(null);
+                } finally {
+                  setDeleting(false);
+                }
+              }}
+            >
+              {deleting
+                ? locale === "zh"
+                  ? "删除中…"
+                  : "Deleting…"
+                : locale === "zh"
+                  ? "确认删除"
+                  : "Delete"}
+            </Button>
+          </>
+        }
+      >
+        <p className="m-0 text-sm leading-relaxed text-ink-secondary">
+          {locale === "zh"
+            ? `确定要删除画布「${deleteTarget?.title ?? ""}」吗？该画布内部节点与未被引用的历史快照将被永久移除。`
+            : `Delete canvas "${deleteTarget?.title ?? ""}"? Its internal nodes and unreferenced snapshots will be permanently removed.`}
+        </p>
+      </Dialog>
     </aside>
   );
 }

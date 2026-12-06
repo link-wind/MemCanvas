@@ -6,6 +6,7 @@ import type {
   CapsuleModel,
   DiscoveredModel,
   DocumentModel,
+  ProviderInfo,
   SkillTemplateModel,
   ToastItem,
   ToastTone,
@@ -26,19 +27,27 @@ interface WorkspaceState {
   documents: DocumentModel[];
   artifacts: WorkspaceArtifactItem[];
   skills: SkillTemplateModel[];
+  providers: ProviderInfo[];
+  selectedProvider: string;
   models: DiscoveredModel[];
   locale: Locale;
   leftSidebarOpen: boolean;
+  leftTab: "canvases" | "assets";
   rightSidebarOpen: boolean;
+  showMiniMap: boolean;
   toasts: ToastItem[];
 
   setWsConnected: (connected: boolean) => void;
   toggleLocale: () => void;
   toggleLeftSidebar: () => void;
+  setLeftSidebarOpen: (open: boolean) => void;
+  setLeftTab: (tab: "canvases" | "assets") => void;
   toggleRightSidebar: () => void;
   setRightSidebarOpen: (open: boolean) => void;
+  toggleMiniMap: () => void;
   pushToast: (message: string, tone?: ToastTone) => void;
   dismissToast: (id: string) => void;
+  selectProvider: (provider: string) => Promise<void>;
   bootstrap: () => Promise<MemCanvasApiClient | null>;
   refreshWorkspaceLists: (apiOverride?: MemCanvasApiClient) => Promise<CanvasModel[]>;
   openWorkspaceDir: (dir: string) => Promise<CanvasModel[]>;
@@ -59,10 +68,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   documents: [],
   artifacts: [],
   skills: [],
+  providers: [],
+  selectedProvider: "magpie",
   models: [],
   locale: "zh",
   leftSidebarOpen: true,
+  leftTab: "canvases",
   rightSidebarOpen: true,
+  showMiniMap: false,
   toasts: [],
 
   setWsConnected: (wsConnected) => set({ wsConnected }),
@@ -74,9 +87,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   toggleLeftSidebar: () => set((state) => ({ leftSidebarOpen: !state.leftSidebarOpen })),
 
+  setLeftSidebarOpen: (leftSidebarOpen) => set({ leftSidebarOpen }),
+
+  setLeftTab: (leftTab) => set({ leftTab }),
+
   toggleRightSidebar: () => set((state) => ({ rightSidebarOpen: !state.rightSidebarOpen })),
 
   setRightSidebarOpen: (rightSidebarOpen) => set({ rightSidebarOpen }),
+
+  toggleMiniMap: () => set((state) => ({ showMiniMap: !state.showMiniMap })),
 
   pushToast: (message, tone = "info") => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -103,6 +122,20 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }));
   },
 
+  selectProvider: async (provider) => {
+    set({ selectedProvider: provider, models: [] });
+    const api = get().client;
+    if (!api) return;
+    try {
+      const res = await api.listModels(provider);
+      if (get().selectedProvider === provider) {
+        set({ models: res.models });
+      }
+    } catch {
+      // Provider may be offline or require API key; keep empty model list gracefully.
+    }
+  },
+
   bootstrap: async () => {
     set({ initializing: true });
     try {
@@ -111,10 +144,22 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       set({ client: api, runtimeMode: conn.mode });
       await get().refreshWorkspaceLists(api);
       api
-        .listModels("magpie")
-        .then((res) => set({ models: res.models }))
+        .listProviders()
+        .then(async (provRes) => {
+          const chosen = provRes.default_provider || "magpie";
+          set({ providers: provRes.providers, selectedProvider: chosen });
+          const modelRes = await api.listModels(chosen);
+          if (get().selectedProvider === chosen) {
+            set({ models: modelRes.models });
+          }
+        })
         .catch(() => {
-          // Gateway may be offline in pure local mode; fail quietly.
+          api
+            .listModels("magpie")
+            .then((res) => set({ models: res.models }))
+            .catch(() => {
+              // Gateway may be offline in pure local mode; fail quietly.
+            });
         });
       set({ initializing: false });
       return api;

@@ -101,7 +101,7 @@ export function Dialog({
         el.removeEventListener("pointerup", handlePointerUp);
       }
     };
-  }, [onClose]);
+  }, [open, onClose]);
 
   if (!open) {
     return null;

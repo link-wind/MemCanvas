@@ -21,6 +21,7 @@ workspaces/
 # Node / Tauri
 node_modules/
 apps/desktop/dist/
+*.tsbuildinfo
 apps/desktop/src-tauri/target/
 .cargo/config.toml
 apps/desktop/src-tauri/.cargo/config.toml

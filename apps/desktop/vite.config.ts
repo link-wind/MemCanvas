@@ -7,6 +7,23 @@ const host = process.env.TAURI_DEV_HOST;
 export default defineConfig({
   plugins: [tailwindcss(), react()],
   clearScreen: false,
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return undefined;
+          if (id.includes("elkjs")) return "vendor-elk";
+          if (id.includes("@xyflow")) return "vendor-flow";
+          if (id.includes("react-markdown") || id.includes("remark-") || id.includes("micromark") || id.includes("mdast") || id.includes("unified") || id.includes("hast")) {
+            return "vendor-markdown";
+          }
+          if (id.includes("lucide-react")) return "vendor-icons";
+          if (id.includes("react") || id.includes("zustand")) return "vendor-react";
+          return undefined;
+        },
+      },
+    },
+  },
   server: {
     port: 1420,
     strictPort: true,

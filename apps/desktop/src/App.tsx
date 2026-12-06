@@ -1,5 +1,5 @@
 import { Box, Sparkles } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { LeftSidebar } from "./components/LeftSidebar";
@@ -14,27 +14,51 @@ import { CreateCanvasModal } from "./features/modals/CreateCanvasModal";
 import { PackCapsuleModal } from "./features/modals/PackCapsuleModal";
 import { QuickAddNodeModal } from "./features/modals/QuickAddNodeModal";
 import { WorkspaceModal } from "./features/modals/WorkspaceModal";
+import { WorkspaceTreeModal } from "./features/modals/WorkspaceTreeModal";
 import { TRANSLATIONS } from "./i18n/translations";
 import { useCanvasStore } from "./stores/useCanvasStore";
+import { useInspectorStore } from "./stores/useInspectorStore";
 import { useModalStore } from "./stores/useModalStore";
 import { useWorkspaceStore } from "./stores/useWorkspaceStore";
 
 export function App() {
   const locale = useWorkspaceStore((s) => s.locale);
+  const workspaceDir = useWorkspaceStore((s) => s.workspace?.workspace_dir ?? null);
   const bootstrap = useWorkspaceStore((s) => s.bootstrap);
   const setWsConnected = useWorkspaceStore((s) => s.setWsConnected);
   const seedDemo = useWorkspaceStore((s) => s.seedDemo);
   const pushToast = useWorkspaceStore((s) => s.pushToast);
 
+  const activeCanvasId = useCanvasStore((s) => s.activeCanvasId);
   const detail = useCanvasStore((s) => s.detail);
   const selectCanvas = useCanvasStore((s) => s.selectCanvas);
   const handleServerEvent = useCanvasStore((s) => s.handleServerEvent);
   const resyncMissedEvents = useCanvasStore((s) => s.resyncMissedEvents);
+  const resetEventSeq = useCanvasStore((s) => s.resetEventSeq);
   const clearImpact = useCanvasStore((s) => s.clearImpact);
   const clearExpandedResult = useCanvasStore((s) => s.clearExpandedResult);
   const cancelLinkMode = useCanvasStore((s) => s.cancelLinkMode);
 
+  const resetForContextSwitch = useInspectorStore((s) => s.resetForContextSwitch);
   const openCommandPalette = useModalStore((s) => s.openCommandPalette);
+
+  const prevWorkspaceDirRef = useRef<string | null>(null);
+  const prevCanvasIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (prevWorkspaceDirRef.current && workspaceDir && prevWorkspaceDirRef.current !== workspaceDir) {
+      resetEventSeq();
+      resetForContextSwitch({ clearCorpus: true });
+    }
+    prevWorkspaceDirRef.current = workspaceDir;
+  }, [workspaceDir, resetEventSeq, resetForContextSwitch]);
+
+  useEffect(() => {
+    if (prevCanvasIdRef.current && activeCanvasId && prevCanvasIdRef.current !== activeCanvasId) {
+      resetForContextSwitch({ clearCorpus: false });
+    }
+    prevCanvasIdRef.current = activeCanvasId;
+  }, [activeCanvasId, resetForContextSwitch]);
 
   const t = TRANSLATIONS[locale];
 
@@ -153,6 +177,7 @@ export function App() {
       <CreateCanvasModal />
       <QuickAddNodeModal />
       <WorkspaceModal />
+      <WorkspaceTreeModal />
       <CapsuleDiffModal />
       <CommandPalette />
 

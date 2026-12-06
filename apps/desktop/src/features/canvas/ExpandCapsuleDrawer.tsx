@@ -56,7 +56,7 @@ export function ExpandCapsuleDrawer({
                 {n.source_ref && (
                   <button
                     type="button"
-                    className="max-w-[130px] truncate rounded-sm bg-surface px-1.5 py-0.5 font-mono text-[11px] text-accent-link hover:bg-evidence-bg cursor-pointer"
+                    className="max-w-[140px] truncate rounded-sm bg-surface px-1.5 py-0.5 font-mono text-xs text-accent-link hover:bg-evidence-bg cursor-pointer"
                     onClick={() => onOpenSourceRef(n.source_ref!)}
                   >
                     {n.source_ref}
@@ -73,7 +73,7 @@ export function ExpandCapsuleDrawer({
 
         {expandedResult.edges.length > 0 && (
           <div className="mt-3 border-t border-border-subtle pt-2.5">
-            <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-muted">
+            <div className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-ink-muted">
               {t.internalRelations}
             </div>
             <div className="flex flex-col gap-1">
@@ -89,9 +89,9 @@ export function ExpandCapsuleDrawer({
                         : "text-ink-secondary"
                   )}
                 >
-                  <code className="font-mono text-[11px]">{e.src_ref.split(":")[1]}</code>
+                  <code className="font-mono text-xs">{e.src_ref.split(":")[1]}</code>
                   <span>--[{t.edgeRelations[e.relation] || e.relation}]--&gt;</span>
-                  <code className="font-mono text-[11px]">{e.dst_ref.split(":")[1]}</code>
+                  <code className="font-mono text-xs">{e.dst_ref.split(":")[1]}</code>
                   {e.rationale && <span className="text-ink-muted">· {e.rationale}</span>}
                 </div>
               ))}

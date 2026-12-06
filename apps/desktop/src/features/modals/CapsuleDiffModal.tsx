@@ -60,7 +60,7 @@ export function CapsuleDiffModal() {
 
             <p className="m-0 text-xs leading-relaxed text-ink-secondary">{cap.contract.purpose}</p>
 
-            <div className="space-y-1 border-t border-border-subtle pt-2 text-[11px]">
+            <div className="space-y-1 border-t border-border-subtle pt-2 text-xs">
               <div className="font-medium text-ink-muted">
                 Exported ({cap.contract.exported_node_ids.length})
               </div>
@@ -82,7 +82,7 @@ export function CapsuleDiffModal() {
               </div>
             </div>
 
-            <div className="space-y-1 border-t border-border-subtle pt-2 text-[11px]">
+            <div className="space-y-1 border-t border-border-subtle pt-2 text-xs">
               <div className="font-medium text-ink-muted">
                 Caveats ({cap.contract.caveats_and_assumptions.length}) · System Refs (
                 {cap.system_caveat_refs.length})

@@ -58,9 +58,26 @@ export interface CanvasLintFinding {
   code: string;
   severity: "info" | "warning" | "error";
   node_id: string | null;
+  edge_id?: string;
   attachment_id?: string;
   uri?: string;
+  cited_node_id?: string;
+  capsule_id?: string;
+  source_canvas_id?: string;
+  current_version?: number;
+  latest_version?: number;
+  latest_capsule_id?: string;
   message: string;
+}
+
+export interface CompactionSuggestion {
+  suggested_title: string;
+  anchor_node_id: string;
+  node_ids: string[];
+  node_titles: string[];
+  internal_edge_count: number;
+  boundary_edge_count: number;
+  reason: string;
 }
 
 export interface CanvasLintResponse {
@@ -70,6 +87,8 @@ export interface CanvasLintResponse {
   risk_edge_count: number;
   grounded_evidence_count: number;
   stale_artifact_node_ids: string[];
+  compact_recommended?: boolean;
+  compaction_suggestions?: CompactionSuggestion[];
   finding_count: number;
   findings: CanvasLintFinding[];
   ready_to_pack: boolean;
@@ -84,11 +103,65 @@ export interface SkillTemplateModel {
   source: "builtin" | "workspace";
 }
 
+export interface HierarchyEdgeItem {
+  container_canvas_id: string;
+  source_canvas_id: string;
+  capsule_id: string;
+  source_version: number;
+  target_node_id: string;
+}
+
+export interface CanvasStatsItem {
+  active_node_count: number;
+  capsule_node_count: number;
+  active_edge_count: number;
+}
+
+export interface KnownWorkspaceItem {
+  name: string;
+  workspace_dir: string;
+}
+
 export interface WorkspaceInfo {
   workspace_dir: string;
   name: string;
   canvas_count: number;
   capsule_count: number;
+  hierarchy_edges?: HierarchyEdgeItem[];
+  canvas_stats?: Record<string, CanvasStatsItem>;
+  workspaces_root?: string;
+  known_workspaces?: KnownWorkspaceItem[];
+}
+
+export interface WorkspaceTreeNodeSummary {
+  id: string;
+  kind: NodeKind;
+  title: string;
+  progress?: NodeProgress | null;
+  capsule_id?: string | null;
+  attachment_count: number;
+}
+
+export interface WorkspaceTreeEdgeSummary {
+  id: string;
+  src_id: string;
+  dst_id: string;
+  relation: EdgeRelation;
+}
+
+export interface WorkspaceTreeCanvas {
+  id: string;
+  title: string;
+  description: string;
+  working_rev: number;
+  latest_version: number;
+  nodes: WorkspaceTreeNodeSummary[];
+  edges: WorkspaceTreeEdgeSummary[];
+}
+
+export interface WorkspaceTreeResponse {
+  workspace: WorkspaceInfo;
+  canvases: WorkspaceTreeCanvas[];
 }
 
 export interface CanvasModel {
@@ -121,7 +194,7 @@ export interface EdgeModel {
   src_ref: string;
   dst_ref: string;
   relation: EdgeRelation;
-  status: "active" | "proposed";
+  status: "active" | "proposed" | "archived";
   rationale: string;
 }
 
@@ -134,6 +207,7 @@ export interface ViewStateModel {
   height: number | null;
   collapsed: boolean;
   pinned_by_user: boolean;
+  pinned_to_context?: boolean;
   color: string | null;
 }
 
@@ -205,12 +279,35 @@ export interface ExpandResult {
   warnings: string[];
 }
 
+export interface ProviderInfo {
+  name: string;
+  base_url: string;
+  configured: boolean;
+}
+
+export interface ProvidersResponse {
+  default_provider: string;
+  providers: ProviderInfo[];
+}
+
 export interface DiscoveredModel {
   id: string;
   display_name: string;
   tool_call: boolean;
   reasoning: boolean;
   reasoning_levels: string[];
+}
+
+export interface AgentTraceToolCall {
+  call_id?: string;
+  name: string;
+  ok: boolean;
+  status?: "running" | "ok" | "error";
+  token_cost: number;
+  duration_ms?: number;
+  args: Record<string, unknown>;
+  error?: string;
+  summary?: Record<string, unknown>;
 }
 
 export interface AgentRunResult {
@@ -232,7 +329,8 @@ export interface AgentRunResult {
     step: number;
     compiled_tokens: number;
     expansion_hint_count: number;
-    tool_calls: Array<{ name: string; ok: boolean; token_cost: number; args: Record<string, unknown> }>;
+    assistant_content?: string;
+    tool_calls: AgentTraceToolCall[];
   }>;
 }
 
@@ -304,6 +402,7 @@ export interface AgentStreamEvent {
     | "llm.delta"
     | "llm.completed"
     | "tool.approval_required"
+    | "tool.question_required"
     | "tool.called"
     | "tool.completed"
     | "run.completed"
@@ -320,6 +419,25 @@ export interface PendingApprovalItem {
   call_id: string;
   name: string;
   args: Record<string, unknown>;
+}
+
+export interface AgentQuestionOption {
+  label: string;
+  description?: string;
+  recommended?: boolean;
+}
+
+export interface AgentQuestionItem {
+  question: string;
+  multi_select?: boolean;
+  options: AgentQuestionOption[];
+}
+
+export interface PendingQuestionItem {
+  run_id: string;
+  question_id: string;
+  call_id: string;
+  questions: AgentQuestionItem[];
 }
 
 export interface PersistedAgentRun {

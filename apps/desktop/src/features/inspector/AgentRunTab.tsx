@@ -1,23 +1,25 @@
 import {
+  ArrowLeft,
   ArrowUp,
   BookMarked,
-  Bot,
+  Check,
   CheckCircle2,
   ChevronRight,
-  Download,
+  Copy,
+  Cpu,
+  History,
   Loader2,
   Lock,
   Plus,
   Shield,
-  ShieldAlert,
   SlidersHorizontal,
+  Sparkles,
   Square,
-  XCircle,
   Zap,
 } from "lucide-react";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 
-import { Badge, Button, cn, EmptyState } from "../../components/ui";
+import { Button, cn, IconButton, SelectMenu } from "../../components/ui";
 import { TRANSLATIONS } from "../../i18n/translations";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import {
@@ -25,16 +27,29 @@ import {
   useInspectorStore,
 } from "../../stores/useInspectorStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
+import {
+  AgentProcessView,
+  describeToolCall,
+  extractCanvasChanges,
+  type TraceStepView,
+} from "./AgentTraceList";
+import { ApprovalReviewCard } from "./ApprovalReviewCard";
 import { CompilerLensTab } from "./CompilerLensTab";
+import { MarkdownView } from "./MarkdownView";
+import { QuestionOptionCard } from "./QuestionOptionCard";
 
 export function AgentRunTab() {
   const locale = useWorkspaceStore((s) => s.locale);
+  const providers = useWorkspaceStore((s) => s.providers);
+  const selectedProvider = useWorkspaceStore((s) => s.selectedProvider);
+  const selectProvider = useWorkspaceStore((s) => s.selectProvider);
   const models = useWorkspaceStore((s) => s.models);
   const skills = useWorkspaceStore((s) => s.skills);
   const pushToast = useWorkspaceStore((s) => s.pushToast);
 
   const activeCanvasId = useCanvasStore((s) => s.activeCanvasId);
   const detail = useCanvasStore((s) => s.detail);
+  const selectedNodeId = useCanvasStore((s) => s.selectedNodeId);
   const setSelectedNodeId = useCanvasStore((s) => s.setSelectedNodeId);
   const expandCapsule = useCanvasStore((s) => s.expandCapsule);
   const upsertNode = useCanvasStore((s) => s.upsertNode);
@@ -42,29 +57,37 @@ export function AgentRunTab() {
   const selectedModel = useInspectorStore((s) => s.selectedModel);
   const selectedSkillId = useInspectorStore((s) => s.selectedSkillId);
   const agentPrompt = useInspectorStore((s) => s.agentPrompt);
+  const activeRunPrompt = useInspectorStore((s) => s.activeRunPrompt);
   const agentRunning = useInspectorStore((s) => s.agentRunning);
   const permissionMode = useInspectorStore((s) => s.permissionMode);
   const compilerLensOpen = useInspectorStore((s) => s.compilerLensOpen);
   const streamingText = useInspectorStore((s) => s.streamingText);
+  const streamingReasoning = useInspectorStore((s) => s.streamingReasoning);
   const liveSteps = useInspectorStore((s) => s.liveSteps);
   const pendingApproval = useInspectorStore((s) => s.pendingApproval);
+  const pendingQuestion = useInspectorStore((s) => s.pendingQuestion);
+  const draftMode = useInspectorStore((s) => s.draftMode);
   const runHistory = useInspectorStore((s) => s.runHistory);
   const activeRunIndex = useInspectorStore((s) => s.activeRunIndex);
-  const compileBudget = useInspectorStore((s) => s.compileBudget);
 
   const setSelectedModel = useInspectorStore((s) => s.setSelectedModel);
   const setSelectedSkillId = useInspectorStore((s) => s.setSelectedSkillId);
   const setAgentPrompt = useInspectorStore((s) => s.setAgentPrompt);
   const setPermissionMode = useInspectorStore((s) => s.setPermissionMode);
   const setCompilerLensOpen = useInspectorStore((s) => s.setCompilerLensOpen);
+  const setRightPanelMode = useInspectorStore((s) => s.setRightPanelMode);
   const setActiveRunIndex = useInspectorStore((s) => s.setActiveRunIndex);
+  const startNewAgentDraft = useInspectorStore((s) => s.startNewAgentDraft);
   const loadCanvasRuns = useInspectorStore((s) => s.loadCanvasRuns);
   const runAgent = useInspectorStore((s) => s.runAgent);
   const cancelActiveRun = useInspectorStore((s) => s.cancelActiveRun);
   const respondApproval = useInspectorStore((s) => s.respondApproval);
+  const answerQuestion = useInspectorStore((s) => s.answerQuestion);
   const exportActiveRunOtlp = useInspectorStore((s) => s.exportActiveRunOtlp);
 
   const t = TRANSLATIONS[locale];
+  const [promptExpanded, setPromptExpanded] = useState(false);
+  const [copiedAnswer, setCopiedAnswer] = useState(false);
 
   useEffect(() => {
     if (activeCanvasId) {
@@ -78,12 +101,172 @@ export function AgentRunTab() {
   }, [models]);
 
   useEffect(() => {
-    if (!selectedModel && discoveredToolModels.length > 0) {
+    if (discoveredToolModels.length === 0) return;
+    const valid = discoveredToolModels.some((m) => m.id === selectedModel);
+    if (!selectedModel || !valid) {
       setSelectedModel(discoveredToolModels[0].id);
     }
   }, [selectedModel, discoveredToolModels, setSelectedModel]);
 
-  const activeRecord = runHistory[activeRunIndex] ?? null;
+  const activeNodes = useMemo(
+    () => (detail ? detail.nodes.filter((n) => n.status !== "archived") : []),
+    [detail]
+  );
+
+  const nodeTitleById = useMemo(
+    () => new Map(activeNodes.map((n) => [n.id, n.title])),
+    [activeNodes]
+  );
+
+  const activeRecord = !draftMode ? runHistory[activeRunIndex] ?? null : null;
+  const selectedNode = useMemo(
+    () => activeNodes.find((n) => n.id === selectedNodeId) ?? null,
+    [activeNodes, selectedNodeId]
+  );
+
+  useEffect(() => {
+    setPromptExpanded(false);
+  }, [activeRunIndex, agentRunning]);
+
+  const displaySteps: TraceStepView[] = useMemo(() => {
+    if (agentRunning) return liveSteps;
+    return activeRecord?.result.traces ?? [];
+  }, [agentRunning, liveSteps, activeRecord]);
+
+  const canvasChanges = useMemo(
+    () => extractCanvasChanges(displaySteps, activeNodes),
+    [displaySteps, activeNodes]
+  );
+
+  const latestLiveTool = useMemo(() => {
+    for (let i = liveSteps.length - 1; i >= 0; i -= 1) {
+      const calls = liveSteps[i].tool_calls;
+      if (calls.length > 0) {
+        return calls[calls.length - 1];
+      }
+    }
+    return null;
+  }, [liveSteps]);
+
+  const starterActions = useMemo(
+    () =>
+      locale === "zh"
+        ? [
+            {
+              label: "梳理架构与补全开源参照",
+              prompt:
+                "请梳理当前画布的系统架构，检索成熟的开源参照项目并挂载到对应模块，标注核心依赖关系。",
+            },
+            {
+              label: "检查边界约束与代码漂移",
+              prompt:
+                "请运行画布体检，检查是否存在未闭合的约束、反例或源码漂移，并给出具体修复建议。",
+            },
+            {
+              label: "细化模块并生成交互原型",
+              prompt:
+                "请先用选项卡片和我确认要优先细化的模块与目标平台，再生成交互原型挂载到画布上。",
+            },
+          ]
+        : [
+            {
+              label: "Map architecture & open-source refs",
+              prompt:
+                "Audit the architecture on this canvas, find mature open-source references, and mount them onto relevant modules.",
+            },
+            {
+              label: "Audit caveats & code drift",
+              prompt:
+                "Run canvas lint, check undisclosed constraints or stale code_ref drift, and recommend targeted fixes.",
+            },
+            {
+              label: "Design UI mockup & attach",
+              prompt:
+                "Ask me via option cards which module & platform to prioritize, then attach an interactive HTML prototype onto the canvas.",
+            },
+          ],
+    [locale]
+  );
+
+  const providerOptions = useMemo(
+    () =>
+      providers.map((p) => ({
+        value: p.name,
+        label: p.name,
+        description: p.configured
+          ? p.base_url
+          : locale === "zh"
+            ? "未配置密钥"
+            : "API key not set",
+      })),
+    [providers, locale]
+  );
+
+  const fallbackModelLabel =
+    selectedProvider === "openai"
+      ? "gpt-4o-mini"
+      : selectedProvider === "deepseek"
+        ? "deepseek-chat"
+        : "deepseek-v3.2";
+
+  const modelOptions = useMemo(
+    () =>
+      discoveredToolModels.length > 0
+        ? discoveredToolModels.slice(0, 25).map((m) => ({
+            value: m.id,
+            label: m.display_name || m.id,
+          }))
+        : [
+            {
+              value: selectedModel || fallbackModelLabel,
+              label: selectedModel || fallbackModelLabel,
+            },
+          ],
+    [discoveredToolModels, selectedModel, fallbackModelLabel]
+  );
+
+  const skillOptions = useMemo(
+    () => [
+      {
+        value: "",
+        label: locale === "zh" ? "自由模式" : "Freeform",
+      },
+      ...skills.map((s) => ({
+        value: s.id,
+        label: s.name,
+        description: s.description,
+      })),
+    ],
+    [skills, locale]
+  );
+
+  const permissionOptions = useMemo(
+    () => [
+      {
+        value: "read-only" as AgentPermissionMode,
+        label: locale === "zh" ? "只读" : "Read-only",
+        icon: <Lock size={12} aria-hidden="true" />,
+      },
+      {
+        value: "ask" as AgentPermissionMode,
+        label: locale === "zh" ? "审批" : "Ask",
+        icon: <Shield size={12} className="text-accent-link" aria-hidden="true" />,
+      },
+      {
+        value: "auto" as AgentPermissionMode,
+        label: locale === "zh" ? "自动" : "Auto",
+        icon: <Zap size={12} className="text-question-ink" aria-hidden="true" />,
+      },
+    ],
+    [locale]
+  );
+
+  const focusNodeById = (nodeId: string) => {
+    if (activeNodes.some((n) => n.id === nodeId)) {
+      setSelectedNodeId(nodeId);
+      setRightPanelMode("auto");
+    }
+  };
 
   const focusFromToolArgs = (args: Record<string, unknown>, toolName: string) => {
     const nodeId =
@@ -92,262 +275,333 @@ export function AgentRunTab() {
         : typeof args.capsule_node_id === "string"
           ? args.capsule_node_id
           : null;
-    if (nodeId && detail?.nodes.some((n) => n.id === nodeId)) {
+    if (nodeId && activeNodes.some((n) => n.id === nodeId)) {
       setSelectedNodeId(nodeId);
-      pushToast(`${toolName} → ${nodeId}`, "info");
+      setRightPanelMode("auto");
+      pushToast(`${toolName}`, "info");
       return;
     }
     const capsuleId = typeof args.capsule_id === "string" ? args.capsule_id : null;
     if (capsuleId) {
-      const capNode = detail?.nodes.find((n) => n.metadata.capsule_id === capsuleId);
+      const capNode = activeNodes.find((n) => n.metadata.capsule_id === capsuleId);
       if (capNode) setSelectedNodeId(capNode.id);
       void expandCapsule(capsuleId);
     }
   };
 
+  const handleCopyFinalAnswer = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedAnswer(true);
+      window.setTimeout(() => setCopiedAnswer(false), 1500);
+    } catch {
+      pushToast(locale === "zh" ? "复制失败" : "Copy failed", "error");
+    }
+  };
+
+  const hasSessionView = agentRunning || Boolean(activeRecord);
+  const currentPromptText = agentRunning ? activeRunPrompt : activeRecord?.prompt ?? "";
+  const activeAnswerText = agentRunning
+    ? streamingText
+    : activeRecord?.result.final_answer ?? "";
+
+  const liveStatusText = useMemo(() => {
+    if (pendingQuestion) {
+      return locale === "zh" ? "等待你的选项确认…" : "Waiting for your selection…";
+    }
+    if (pendingApproval) {
+      return locale === "zh" ? "等待批准写入…" : "Waiting for write approval…";
+    }
+    if (latestLiveTool) {
+      const desc = describeToolCall(latestLiveTool, nodeTitleById, locale);
+      if (latestLiveTool.status === "running") {
+        return `${desc.label}${desc.detail ? ` · ${desc.detail}` : ""}`;
+      }
+      return locale === "zh"
+        ? `已完成 ${desc.label}，继续整理…`
+        : `Finished ${desc.label}, synthesizing…`;
+    }
+    return locale === "zh" ? "正在分析画布与指令…" : "Analyzing canvas…";
+  }, [pendingQuestion, pendingApproval, latestLiveTool, nodeTitleById, locale]);
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/* On-Demand Collapsible Context Compiler Lens (Native <details> disclosure) */}
-      <details
-        open={compilerLensOpen}
-        onToggle={(e) => setCompilerLensOpen((e.currentTarget as HTMLDetailsElement).open)}
-        className="mc-disclosure shrink-0 border-b border-border-subtle bg-surface-subtle"
-      >
-        <summary className="flex items-center justify-between gap-2 px-4 py-2 text-xs text-ink-secondary hover:text-ink-primary">
-          <span className="inline-flex items-center gap-1.5 font-medium">
-            <ChevronRight size={13} className="mc-chevron shrink-0 text-ink-muted" aria-hidden="true" />
-            <SlidersHorizontal size={12} className="shrink-0 text-ink-muted" aria-hidden="true" />
-            <span>{t.compilerLens}</span>
-          </span>
-          <span className="mc-tabular font-mono text-[11px] text-ink-muted">
-            {compileBudget} tok
-          </span>
-        </summary>
-        <div className="max-h-[340px] overflow-y-auto border-t border-border-subtle bg-surface">
-          <CompilerLensTab />
-        </div>
-      </details>
-
-      {/* Compact Run History & OTLP Export Strip */}
-      {activeRecord && !agentRunning && (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle px-4 py-2 text-xs">
-          <select
-            aria-label="Run history"
-            value={activeRunIndex}
-            onChange={(e) => setActiveRunIndex(Number(e.target.value))}
-            className="max-w-[160px] truncate rounded-sm border border-transparent bg-transparent py-0.5 font-medium text-ink-primary hover:bg-surface-muted cursor-pointer"
-          >
-            {runHistory.map((rec, idx) => (
-              <option key={rec.id} value={idx}>
-                Run #{runHistory.length - idx} · {rec.createdAt}
-              </option>
-            ))}
-          </select>
-          <div className="flex items-center gap-2">
-            <span className="mc-tabular font-mono text-[11px] text-ink-muted">
-              {t.runSummary(
-                activeRecord.result.steps_taken,
-                activeRecord.result.cost.estimated_cost_usd.toFixed(4)
-              )}
-            </span>
+      {/* Minimal Contextual Header */}
+      <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-4">
+        <div className="flex min-w-0 items-center gap-2">
+          {selectedNode ? (
             <button
               type="button"
-              title="Copy OpenTelemetry OTLP/JSON trace"
-              onClick={() => void exportActiveRunOtlp()}
-              className="inline-flex items-center gap-1 rounded-sm border border-border-subtle bg-surface px-1.5 py-0.5 font-mono text-[11px] text-ink-secondary hover:border-border-strong hover:text-ink-primary cursor-pointer"
+              onClick={() => setRightPanelMode("auto")}
+              className="inline-flex items-center gap-1.5 rounded-sm px-2 py-1 text-[13.5px] font-medium text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink-primary cursor-pointer"
             >
-              <Download size={11} aria-hidden="true" />
-              OTLP
+              <ArrowLeft size={15} aria-hidden="true" />
+              <span className="max-w-[170px] truncate">{selectedNode.title}</span>
             </button>
-          </div>
+          ) : (
+            <span className="inline-flex items-center gap-2 text-sm font-semibold text-ink-primary">
+              <span>Agent</span>
+              {agentRunning && (
+                <span className="h-2 w-2 rounded-full bg-accent-link" aria-hidden="true" />
+              )}
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1">
+          {hasSessionView && !agentRunning && (
+            <IconButton
+              aria-label={locale === "zh" ? "新对话" : "New prompt"}
+              title={locale === "zh" ? "新对话" : "New prompt"}
+              size="sm"
+              onClick={startNewAgentDraft}
+            >
+              <Plus size={15} aria-hidden="true" />
+            </IconButton>
+          )}
+          {runHistory.length > 0 && !agentRunning && (
+            <SelectMenu
+              ariaLabel="Run history"
+              value={String(activeRunIndex)}
+              onSelect={(v) => setActiveRunIndex(Number(v))}
+              align="end"
+              size="xs"
+              variant="ghost"
+              leadingIcon={<History size={14} className="text-ink-muted" aria-hidden="true" />}
+              triggerLabel={`#${runHistory.length - activeRunIndex}`}
+              options={runHistory.map((rec, idx) => ({
+                value: String(idx),
+                label: `#${runHistory.length - idx} · ${rec.createdAt}`,
+                description: rec.prompt.slice(0, 44),
+              }))}
+            />
+          )}
+          <IconButton
+            aria-label={t.compilerLens}
+            title={t.compilerLens}
+            size="sm"
+            active={compilerLensOpen}
+            onClick={() => setCompilerLensOpen(!compilerLensOpen)}
+          >
+            <SlidersHorizontal size={15} aria-hidden="true" />
+          </IconButton>
+        </div>
+      </div>
+
+      {/* On-Demand Context Compiler Lens Drawer */}
+      {compilerLensOpen && (
+        <div className="max-h-[340px] shrink-0 overflow-y-auto border-b border-border-subtle bg-surface-subtle">
+          <CompilerLensTab />
         </div>
       )}
 
-      {/* Scrollable Execution Feed (Live Streaming OR Persisted Run Replay) */}
-      <div className="flex-1 overflow-y-auto px-4 py-4">
-        {agentRunning ? (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between text-xs text-ink-muted">
-              <span className="inline-flex items-center gap-1.5 font-medium text-ink-primary">
-                <Loader2 size={13} className="animate-spin text-accent-link" aria-hidden="true" />
-                {locale === "zh" ? "流式执行中..." : "Streaming run..."}
-              </span>
-              <Button variant="danger" size="sm" onClick={() => void cancelActiveRun()}>
-                <Square size={11} aria-hidden="true" />
-                {locale === "zh" ? "中断" : "Cancel"}
-              </Button>
-            </div>
-
-            {pendingApproval && (
-              <div className="space-y-2.5 rounded-md border border-warning-border bg-warning-bg p-3 text-xs">
-                <div className="flex items-center gap-1.5 font-semibold text-warning-ink">
-                  <ShieldAlert size={14} aria-hidden="true" />
-                  <span>
-                    {locale === "zh" ? "等待人工审批 (HITL)" : "Human Approval Required"}
-                  </span>
-                </div>
-                <div className="font-mono text-[11px] text-ink-primary">
-                  {pendingApproval.name}({JSON.stringify(pendingApproval.args)})
-                </div>
-                <div className="flex items-center gap-2">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() => void respondApproval(true)}
-                  >
-                    {locale === "zh" ? "批准执行" : "Approve"}
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => void respondApproval(false, "Rejected in UI")}
-                  >
-                    {locale === "zh" ? "拒绝" : "Reject"}
-                  </Button>
-                </div>
-              </div>
+      {/* Single Clean Tab-Free Vertical Flow */}
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3.5">
+        {hasSessionView ? (
+          <div className="space-y-3">
+            {/* Compact User Prompt */}
+            {currentPromptText && (
+              <button
+                type="button"
+                onClick={() => setPromptExpanded((v) => !v)}
+                className="block w-full rounded-md bg-surface-muted px-3.5 py-2.5 text-left text-[13.5px] leading-relaxed text-ink-primary transition-colors hover:bg-surface-muted/80 cursor-pointer"
+              >
+                <span className={cn(!promptExpanded && "line-clamp-2")}>{currentPromptText}</span>
+              </button>
             )}
 
-            {liveSteps.length > 0 && (
-              <ol className="relative m-0 list-none space-y-3 pl-4 before:absolute before:bottom-1.5 before:left-[5px] before:top-1.5 before:w-px before:bg-border-subtle">
-                {liveSteps.map((st) => (
-                  <li key={st.step} className="relative space-y-1.5">
-                    <span
-                      className="absolute -left-4 top-1 h-[11px] w-[11px] rounded-full border-2 border-accent-link bg-surface"
-                      aria-hidden="true"
-                    />
-                    <div className="text-xs font-semibold text-ink-primary">
-                      {t.stepLabel(st.step, st.compiled_tokens)}
-                    </div>
-                    {st.tool_calls.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {st.tool_calls.map((tc, idx) => (
-                          <Badge key={idx} tone={tc.ok ? "success" : "danger"} className="font-mono">
-                            {tc.name}
-                          </Badge>
-                        ))}
-                      </div>
-                    )}
-                  </li>
-                ))}
-              </ol>
-            )}
-
-            {streamingText && (
-              <pre className="m-0 whitespace-pre-wrap break-words rounded-sm border border-border-subtle bg-surface-subtle p-3 font-sans text-xs leading-relaxed text-ink-primary">
-                {streamingText}
-              </pre>
-            )}
-          </div>
-        ) : activeRecord ? (
-          <div className="space-y-4">
-            <div className="rounded-md bg-surface-muted px-3 py-2 text-xs leading-relaxed text-ink-primary">
-              {activeRecord.prompt}
-            </div>
-
-            <div className="mc-tabular flex items-center gap-3 text-[11px] text-ink-muted">
-              <span>{t.tokensIn(activeRecord.result.cost.prompt_tokens)}</span>
-              <span>·</span>
-              <span>{t.tokensOut(activeRecord.result.cost.completion_tokens)}</span>
-              <span>·</span>
-              <span>{t.toolsCount(activeRecord.result.cost.tool_calls)}</span>
-            </div>
-
-            <ol className="relative m-0 list-none space-y-3 pl-4 before:absolute before:bottom-1.5 before:left-[5px] before:top-1.5 before:w-px before:bg-border-subtle">
-              {activeRecord.result.traces.map((st) => (
-                <li key={st.step} className="relative space-y-1.5">
-                  <span
-                    className="absolute -left-4 top-1 h-[11px] w-[11px] rounded-full border-2 border-accent-link bg-surface"
+            {/* Collapsible Execution Progress / Steps Disclosure (borderless, collapsed by default) */}
+            <details className="mc-disclosure">
+              <summary className="flex items-center justify-between gap-2 rounded-sm px-1.5 py-1.5 text-xs text-ink-secondary transition-colors hover:bg-surface-subtle hover:text-ink-primary">
+                <span className="flex min-w-0 items-center gap-2">
+                  <ChevronRight
+                    size={13}
+                    className="mc-chevron shrink-0 text-ink-faint"
                     aria-hidden="true"
                   />
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="font-semibold text-ink-primary">
-                      {t.stepLabel(st.step, st.compiled_tokens)}
-                    </span>
-                    {st.expansion_hint_count > 0 && (
-                      <Badge tone="capsule" className="mc-tabular">
-                        {st.expansion_hint_count} hints
-                      </Badge>
-                    )}
-                  </div>
-
-                  {st.tool_calls.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {st.tool_calls.map((tc, idx) => (
-                        <button
-                          key={idx}
-                          type="button"
-                          onClick={() => focusFromToolArgs(tc.args, tc.name)}
-                          title={JSON.stringify(tc.args)}
-                          className="inline-flex items-center gap-1 rounded-sm border border-border-subtle bg-surface-subtle px-2 py-0.5 font-mono text-[11px] text-ink-secondary transition-colors hover:border-accent-link hover:text-accent-link cursor-pointer"
-                        >
-                          {tc.ok ? (
-                            <CheckCircle2
-                              size={11}
-                              className="text-claim-accent"
-                              aria-hidden="true"
-                            />
-                          ) : (
-                            <XCircle size={11} className="text-danger-ink" aria-hidden="true" />
-                          )}
-                          <span>{tc.name}</span>
-                          <span className="mc-tabular text-ink-faint">{tc.token_cost}t</span>
-                        </button>
-                      ))}
-                    </div>
+                  {agentRunning ? (
+                    <Loader2
+                      size={13}
+                      className="shrink-0 animate-spin text-accent-link"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <CheckCircle2
+                      size={13}
+                      className="shrink-0 text-artifact-accent"
+                      aria-hidden="true"
+                    />
                   )}
-                </li>
-              ))}
-            </ol>
-
-            <div className="space-y-1.5 border-t border-border-subtle pt-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="text-[11px] font-semibold uppercase tracking-wide text-ink-muted">
-                  {t.finalResponse}
-                </div>
-                {activeRecord.result.final_answer.trim() && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const created = await upsertNode({
-                        kind: "decision",
-                        progress: "verified",
-                        title: activeRecord.prompt.slice(0, 48),
-                        content: activeRecord.result.final_answer.slice(0, 800),
-                      });
-                      if (created) {
-                        pushToast(
-                          locale === "zh"
-                            ? `已沉淀为决策节点 ${created.id}`
-                            : `Saved as decision ${created.id}`,
-                          "success"
-                        );
-                      }
+                  <span className="truncate font-medium">
+                    {agentRunning
+                      ? liveStatusText
+                      : activeRecord
+                        ? `${locale === "zh" ? `${activeRecord.result.steps_taken} 步` : `${activeRecord.result.steps_taken} steps`}${
+                            canvasChanges.total > 0
+                              ? locale === "zh"
+                                ? ` · 改动 ${canvasChanges.total} 项`
+                                : ` · ${canvasChanges.total} changes`
+                              : ""
+                          }${
+                            activeRecord.result.terminated_reason &&
+                            activeRecord.result.terminated_reason !== "completed"
+                              ? ` · ${activeRecord.result.terminated_reason}`
+                              : ""
+                          }`
+                        : ""}
+                  </span>
+                </span>
+                {agentRunning && (
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    className="h-7 shrink-0 px-2.5 text-xs"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      void cancelActiveRun();
                     }}
-                    className="inline-flex items-center gap-1 rounded-sm border border-border-subtle bg-surface px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink-primary cursor-pointer"
                   >
-                    <Plus size={11} aria-hidden="true" />
-                    <span>{locale === "zh" ? "存为节点" : "Save Node"}</span>
-                  </button>
+                    <Square size={10} aria-hidden="true" />
+                    {locale === "zh" ? "停止" : "Stop"}
+                  </Button>
+                )}
+              </summary>
+
+              <div className="mt-1.5 pl-4 border-l border-border-subtle py-1">
+                <AgentProcessView
+                  steps={displaySteps}
+                  nodes={activeNodes}
+                  locale={locale}
+                  costMeta={
+                    !agentRunning && activeRecord
+                      ? {
+                          steps: activeRecord.result.steps_taken,
+                          tokens:
+                            activeRecord.result.cost.prompt_tokens +
+                            activeRecord.result.cost.completion_tokens,
+                          costUsd: activeRecord.result.cost.estimated_cost_usd,
+                          terminatedReason: activeRecord.result.terminated_reason,
+                        }
+                      : undefined
+                  }
+                  onFocusTool={focusFromToolArgs}
+                  onExportOtlp={
+                    !agentRunning && activeRecord ? () => void exportActiveRunOtlp() : undefined
+                  }
+                />
+              </div>
+            </details>
+
+            {/* Optional Collapsible Reasoning Trace (borderless) */}
+            {agentRunning && streamingReasoning.trim() && (
+              <details className="mc-disclosure">
+                <summary className="flex items-center gap-1.5 rounded-sm px-1.5 py-1.5 text-xs font-medium text-ink-muted transition-colors hover:bg-surface-subtle hover:text-ink-primary">
+                  <ChevronRight size={13} className="mc-chevron shrink-0" aria-hidden="true" />
+                  <span>{locale === "zh" ? "思考过程" : "Reasoning"}</span>
+                </summary>
+                <div className="mt-1 max-h-40 overflow-y-auto border-l border-border-subtle pl-3 py-1 text-xs leading-relaxed whitespace-pre-wrap text-ink-secondary">
+                  {streamingReasoning}
+                </div>
+              </details>
+            )}
+
+            {/* Rendered GFM Markdown Output (clean borderless prose directly on panel) */}
+            {activeAnswerText.trim() ? (
+              <div className="space-y-2.5">
+                <div className="px-0.5 py-0.5">
+                  <MarkdownView
+                    content={activeAnswerText}
+                    nodes={activeNodes}
+                    onFocusNode={focusNodeById}
+                  />
+                </div>
+
+                {!agentRunning && activeRecord && (
+                  <div className="flex items-center justify-end gap-1 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyFinalAnswer(activeAnswerText)}
+                      className="inline-flex items-center gap-1 rounded-sm px-2 py-1 text-xs font-medium text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink-primary cursor-pointer"
+                    >
+                      {copiedAnswer ? (
+                        <Check size={12} aria-hidden="true" />
+                      ) : (
+                        <Copy size={12} aria-hidden="true" />
+                      )}
+                      <span>
+                        {copiedAnswer
+                          ? locale === "zh"
+                            ? "已复制"
+                            : "Copied"
+                          : locale === "zh"
+                            ? "复制"
+                            : "Copy"}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const created = await upsertNode({
+                          kind: "decision",
+                          progress: "verified",
+                          title: activeRecord.prompt.slice(0, 48),
+                          content: activeAnswerText.slice(0, 800),
+                        });
+                        if (created) pushToast(created.title, "success");
+                      }}
+                      className="inline-flex items-center gap-1 rounded-sm px-2 py-1 text-xs font-medium text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink-primary cursor-pointer"
+                    >
+                      <Plus size={12} aria-hidden="true" />
+                      <span>{locale === "zh" ? "存为节点" : "Save"}</span>
+                    </button>
+                  </div>
                 )}
               </div>
-              <pre className="m-0 whitespace-pre-wrap break-words rounded-sm border border-border-subtle bg-surface-subtle p-3 font-sans text-xs leading-relaxed text-ink-primary">
-                {activeRecord.result.final_answer}
-              </pre>
-            </div>
+            ) : !agentRunning && activeRecord ? (
+              <div className="rounded-md border border-warning-border bg-warning-bg px-3.5 py-2.5 text-xs text-warning-ink">
+                {locale === "zh"
+                  ? `本次运行已提前结束（${activeRecord.result.terminated_reason || "未生成总结"}），可点开上方步骤条查看详情或重新运行。`
+                  : `Run stopped early (${activeRecord.result.terminated_reason || "no summary"}).`}
+              </div>
+            ) : null}
           </div>
         ) : (
-          <EmptyState
-            icon={<Bot size={16} aria-hidden="true" />}
-            title={t.agentEmptyTitle}
-            description={t.agentEmptyDesc}
-          />
+          /* Clean Actionable Starter State */
+          <div className="flex h-full flex-col justify-end gap-2 pb-1">
+            {starterActions.map((act) => (
+              <button
+                key={act.label}
+                type="button"
+                onClick={() => setAgentPrompt(act.prompt)}
+                className="flex items-center gap-2.5 rounded-md border border-border-subtle bg-surface-subtle px-3.5 py-2.5 text-left text-[13.5px] font-medium text-ink-secondary transition-colors hover:border-border-default hover:bg-surface hover:text-ink-primary cursor-pointer"
+              >
+                <Sparkles size={15} className="shrink-0 text-ink-faint" aria-hidden="true" />
+                <span className="truncate">{act.label}</span>
+              </button>
+            ))}
+          </div>
         )}
       </div>
 
-      {/* Sticky Bottom AI-Native Composer */}
-      <div className="shrink-0 border-t border-border-subtle bg-surface p-3">
-        <div className="rounded-md border border-border-default bg-surface-subtle p-2 transition-colors focus-within:border-accent-primary focus-within:bg-surface">
+      {/* Docked Interactive Slot: Option Cards (`ask_user`) or Write Approval (`ApprovalReviewCard`) */}
+      {pendingQuestion ? (
+        <QuestionOptionCard
+          pending={pendingQuestion}
+          locale={locale}
+          onSubmit={answerQuestion}
+        />
+      ) : pendingApproval ? (
+        <ApprovalReviewCard
+          pending={pendingApproval}
+          nodes={activeNodes}
+          locale={locale}
+          onRespond={respondApproval}
+        />
+      ) : null}
+
+      {/* Unified Zero-Native-Select Composer */}
+      <div className="shrink-0 border-t border-border-subtle bg-surface p-3.5">
+        <div className="rounded-md border border-border-default bg-surface-subtle p-2.5 transition-colors focus-within:border-accent-primary focus-within:bg-surface">
           <label htmlFor="agent-prompt-input" className="sr-only">
             {t.agentPlaceholder}
           </label>
@@ -356,83 +610,76 @@ export function AgentRunTab() {
             rows={2}
             value={agentPrompt}
             onChange={(e) => setAgentPrompt(e.target.value)}
-            placeholder={t.agentPlaceholder}
+            placeholder={
+              locale === "zh" ? "输入指令，⌘Enter 发送..." : "Ask Agent, ⌘Enter to send..."
+            }
             onKeyDown={(e) => {
               if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !agentRunning) {
                 e.preventDefault();
                 void runAgent();
               }
             }}
-            className="w-full resize-none border-none bg-transparent text-xs leading-relaxed text-ink-primary placeholder:text-ink-faint focus:outline-none"
+            className="w-full resize-none border-none bg-transparent text-sm leading-relaxed text-ink-primary placeholder:text-ink-faint focus:outline-none"
           />
 
-          {/* Optional non-binding Skill Playbook strip */}
-          {skills.length > 0 && (
-            <div className="mt-1 flex items-center gap-1.5 border-t border-border-subtle pt-1.5">
-              <BookMarked size={11} className="shrink-0 text-ink-muted" aria-hidden="true" />
-              <select
-                aria-label="Optional Skill Playbook"
-                value={selectedSkillId}
-                onChange={(e) => setSelectedSkillId(e.target.value)}
-                className="h-5 min-w-0 flex-1 truncate border-none bg-transparent text-[11px] text-ink-secondary focus:outline-none cursor-pointer"
-              >
-                <option value="">
-                  {locale === "zh" ? "Skill 模板：默认自由模式（不限制）" : "Skill: Freeform (default)"}
-                </option>
-                {skills.map((s) => (
-                  <option key={s.id} value={s.id} title={s.description}>
-                    {s.source === "workspace" ? `[工作区] ${s.name}` : s.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
-          <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-border-subtle pt-1.5">
-            <div className="flex min-w-0 flex-1 items-center gap-1.5">
-              {discoveredToolModels.length > 0 ? (
-                <select
-                  aria-label="Model"
-                  value={selectedModel}
-                  onChange={(e) => setSelectedModel(e.target.value)}
-                  className="h-6 max-w-[140px] truncate rounded-sm border border-border-subtle bg-surface px-1.5 text-[11px] text-ink-secondary cursor-pointer"
-                >
-                  {discoveredToolModels.slice(0, 25).map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.display_name || m.id}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <input
-                  aria-label="Model ID"
-                  value={selectedModel}
-                  onChange={(e) => setSelectedModel(e.target.value)}
-                  placeholder={t.customModelPlaceholder}
-                  className="h-6 max-w-[130px] rounded-sm border border-border-subtle bg-surface px-1.5 font-mono text-[11px] text-ink-secondary"
+          <div className="mt-2 flex items-center justify-between gap-2 border-t border-border-subtle pt-2">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+              {providerOptions.length > 1 && (
+                <SelectMenu
+                  ariaLabel="Provider"
+                  value={selectedProvider}
+                  options={providerOptions}
+                  onSelect={(next) => {
+                    setSelectedModel("");
+                    void selectProvider(next);
+                  }}
+                  placement="top"
+                  size="xs"
+                  variant="subtle"
+                  className="max-w-[92px]"
+                  menuClassName="w-56"
                 />
               )}
 
-              {/* Codex-style 3-tier Safety Permission Pill */}
-              <div className="inline-flex h-6 items-center gap-1 rounded-sm border border-border-subtle bg-surface px-1.5 text-[11px] text-ink-secondary">
-                {permissionMode === "read-only" ? (
-                  <Lock size={11} className="shrink-0 text-ink-muted" aria-hidden="true" />
-                ) : permissionMode === "ask" ? (
-                  <Shield size={11} className="shrink-0 text-accent-link" aria-hidden="true" />
-                ) : (
-                  <Zap size={11} className="shrink-0 text-question-ink" aria-hidden="true" />
-                )}
-                <select
-                  aria-label="Safety permission mode"
-                  value={permissionMode}
-                  onChange={(e) => setPermissionMode(e.target.value as AgentPermissionMode)}
-                  className="border-none bg-transparent text-[11px] font-medium text-ink-secondary focus:outline-none cursor-pointer"
-                >
-                  <option value="read-only">{locale === "zh" ? "只读" : "Read-only"}</option>
-                  <option value="ask">{locale === "zh" ? "审批写入" : "Ask"}</option>
-                  <option value="auto">{locale === "zh" ? "自动执行" : "Auto"}</option>
-                </select>
-              </div>
+              <SelectMenu
+                ariaLabel="Model"
+                value={selectedModel || modelOptions[0]?.value}
+                options={modelOptions}
+                onSelect={setSelectedModel}
+                placement="top"
+                size="xs"
+                variant="subtle"
+                leadingIcon={<Cpu size={13} className="shrink-0 text-ink-muted" aria-hidden="true" />}
+                className="max-w-[132px]"
+              />
+
+              {skills.length > 0 && (
+                <SelectMenu
+                  ariaLabel="Optional Skill"
+                  value={selectedSkillId}
+                  options={skillOptions}
+                  onSelect={setSelectedSkillId}
+                  placement="top"
+                  size="xs"
+                  variant="subtle"
+                  leadingIcon={
+                    <BookMarked size={13} className="shrink-0 text-ink-muted" aria-hidden="true" />
+                  }
+                  className="max-w-[100px]"
+                  menuClassName="w-64"
+                />
+              )}
+
+              <SelectMenu
+                ariaLabel="Safety mode"
+                value={permissionMode}
+                options={permissionOptions}
+                onSelect={setPermissionMode}
+                placement="top"
+                align="end"
+                size="xs"
+                variant="subtle"
+              />
             </div>
 
             <button
@@ -441,13 +688,13 @@ export function AgentRunTab() {
               disabled={agentRunning || !agentPrompt.trim()}
               onClick={() => void runAgent()}
               className={cn(
-                "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent-primary text-white transition-colors hover:bg-accent-primary-hover cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent-primary text-white transition-colors hover:bg-accent-primary-hover cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
               )}
             >
               {agentRunning ? (
-                <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                <Loader2 size={15} className="animate-spin" aria-hidden="true" />
               ) : (
-                <ArrowUp size={14} aria-hidden="true" />
+                <ArrowUp size={15} aria-hidden="true" />
               )}
             </button>
           </div>
