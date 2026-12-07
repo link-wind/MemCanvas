@@ -22,6 +22,7 @@ from memcanvas.engine.artifacts import (
     hydrate_code_ref_attachment,
     load_workspace_repo_root,
 )
+from memcanvas.engine.project_files import root_gitignore
 from memcanvas.engine.repo_sync import analyze_canvas_drift, read_workspace_meta
 from memcanvas.runtime.protocol import ToolSpec
 from memcanvas.runtime.toolsets import RegisteredTool
@@ -101,7 +102,7 @@ def _resolve_bound_repo(state: ServerState, workspace_dir: Path) -> Path:
     state._require_repo_in_scope(workspace_dir)
     repo_root = load_workspace_repo_root(workspace_dir)
     if repo_root is None:
-        raise ValueError("No code repository is bound to this workspace.")
+        raise ValueError("No local project folder is bound to this workspace.")
     return repo_root
 
 
@@ -560,6 +561,7 @@ def build_desktop_acquisition_tools(
             raise ValueError(f"Directory does not exist in repository: {subpath or '.'}")
         max_entries = max(1, min(300, int(args.get("max_entries", 120))))
         ignored_globs = _repo_ignored_globs(bound_dir)
+        git_ignored = root_gitignore(repo_root)
         directories: list[str] = []
         files: list[str] = []
         key_docs: list[str] = []
@@ -568,7 +570,10 @@ def build_desktop_acquisition_tools(
         if start == repo_root:
             for doc_name in sorted(_KEY_DOC_NAMES):
                 candidate = repo_root / doc_name
-                if candidate.is_file() and not candidate.is_symlink():
+                if (
+                    candidate.is_file() and not candidate.is_symlink()
+                    and not _is_repo_ignored(doc_name, ignored_globs) and not git_ignored(doc_name)
+                ):
                     key_docs.append(doc_name)
 
         for current, dirs, names in os.walk(start, followlinks=False):
@@ -581,7 +586,7 @@ def build_desktop_acquisition_tools(
                 if dpath.is_symlink():
                     continue
                 rel = dpath.relative_to(repo_root).as_posix()
-                if _is_repo_ignored(rel, ignored_globs):
+                if _is_repo_ignored(rel, ignored_globs) or git_ignored(rel, directory=True):
                     continue
                 filtered_dirs.append(dname)
                 if len(directories) + len(files) < max_entries:
@@ -595,7 +600,10 @@ def build_desktop_acquisition_tools(
                 if fpath.is_symlink():
                     continue
                 rel = fpath.relative_to(repo_root).as_posix()
-                if _is_secret_repo_path(rel) or _is_repo_ignored(rel, ignored_globs):
+                if (
+                    _is_secret_repo_path(rel) or _is_repo_ignored(rel, ignored_globs)
+                    or git_ignored(rel)
+                ):
                     continue
                 if len(directories) + len(files) >= max_entries:
                     truncated = True
@@ -670,6 +678,7 @@ def build_desktop_acquisition_tools(
             raise ValueError(f"Directory does not exist in repository: {subpath or '.'}")
         max_hits = max(1, min(50, int(args.get("max_hits") or 25)))
         ignored_globs = _repo_ignored_globs(bound_dir)
+        git_ignored = root_gitignore(repo_root)
         needle = query.lower()
         hits: list[dict[str, Any]] = []
         scanned = 0
@@ -685,6 +694,9 @@ def build_desktop_acquisition_tools(
                 and not _is_repo_ignored(
                     (cur_dir / dname).relative_to(repo_root).as_posix(), ignored_globs
                 )
+                and not git_ignored(
+                    (cur_dir / dname).relative_to(repo_root).as_posix(), directory=True
+                )
             ]
             for fname in sorted(names):
                 if scanned >= _MAX_REPO_SEARCH_FILES or len(hits) >= max_hits:
@@ -694,7 +706,10 @@ def build_desktop_acquisition_tools(
                 if fpath.is_symlink():
                     continue
                 rel = fpath.relative_to(repo_root).as_posix()
-                if _is_secret_repo_path(rel) or _is_repo_ignored(rel, ignored_globs):
+                if (
+                    _is_secret_repo_path(rel) or _is_repo_ignored(rel, ignored_globs)
+                    or git_ignored(rel)
+                ):
                     continue
                 try:
                     if fpath.stat().st_size > _MAX_REPO_SEARCH_FILE_BYTES:
@@ -738,7 +753,7 @@ def build_desktop_acquisition_tools(
                 name="list_repo_files",
                 description=(
                     "List directories, source files, and key project docs (README, manifests, "
-                    "AGENTS.md/CLAUDE.md) inside the bound code repository."
+                    "AGENTS.md/CLAUDE.md) inside the bound project folder."
                 ),
                 parameters_schema={
                     "type": "object",
@@ -759,7 +774,7 @@ def build_desktop_acquisition_tools(
             spec=ToolSpec(
                 name="read_repo_file",
                 description=(
-                    "Read a bounded line slice from a text file in the bound code repository "
+                    "Read a bounded line slice from a text file in the bound project folder "
                     "(e.g. README.md, manifests, architecture docs, or module source files). "
                     "Secret files like .env are automatically blocked."
                 ),
@@ -786,7 +801,7 @@ def build_desktop_acquisition_tools(
                 name="search_repo_code",
                 description=(
                     "Search for a case-insensitive text pattern across source and documentation "
-                    "files in the bound code repository to trace symbols, configs, or call sites."
+                    "files in the bound project folder to locate requirements, symbols, or configs."
                 ),
                 parameters_schema={
                     "type": "object",

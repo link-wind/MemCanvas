@@ -303,7 +303,7 @@ class ServerState:
             except Exception:
                 pass
 
-            bind_workspace_repo(
+            binding = bind_workspace_repo(
                 ws_dir,
                 repo,
                 allowed_repo_root=self.workspaces_root,
@@ -343,7 +343,7 @@ class ServerState:
             )
             info = self.workspace_info()
             self.hub.publish_raw({"event_type": "workspace.switched", "payload": info})
-            return {**info, "init": init_result}
+            return {**info, **binding, "init": init_result}
 
     def restore_target(self, name: str | None, overwrite_current: bool) -> Path:
         if overwrite_current:

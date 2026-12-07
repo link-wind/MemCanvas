@@ -1,9 +1,9 @@
 import { Search } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { downloadBlob } from "../../api/client";
 import type { WorkspaceTreeCanvas } from "../../api/types";
-import { Badge, Dialog } from "../../components/ui";
+import { Badge, cn, Dialog } from "../../components/ui";
 import { TRANSLATIONS } from "../../i18n/translations";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import { useInspectorStore } from "../../stores/useInspectorStore";
@@ -14,6 +14,7 @@ interface PaletteItem {
   id: string;
   label: string;
   group: string;
+  searchText?: string;
   run: () => void;
 }
 
@@ -35,7 +36,7 @@ export function CommandPalette() {
   const backupWorkspace = useWorkspaceStore((s) => s.backupWorkspace);
   const exportMarkdown = useWorkspaceStore((s) => s.exportActiveCanvasMarkdown);
   const pushToast = useWorkspaceStore((s) => s.pushToast);
-  const gitBound = useWorkspaceStore((s) => Boolean(s.repoStatus?.bound && s.repoStatus.is_git_repo));
+  const gitBound = useWorkspaceStore((s) => Boolean(s.repoStatus?.bound && s.repoStatus.is_git_repo !== false));
   const setRightSidebarOpen = useWorkspaceStore((s) => s.setRightSidebarOpen);
   const setLeftSidebarOpen = useWorkspaceStore((s) => s.setLeftSidebarOpen);
   const setLeftTab = useWorkspaceStore((s) => s.setLeftTab);
@@ -52,17 +53,29 @@ export function CommandPalette() {
 
   const t = TRANSLATIONS[locale];
   const [query, setQuery] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [activeIndex, setActiveIndex] = useState(0);
   const [treeCanvases, setTreeCanvases] = useState<WorkspaceTreeCanvas[]>([]);
+  const [searchState, setSearchState] = useState<"loading" | "ready" | "error">("loading");
 
   useEffect(() => {
-    if (!open) return;
-    setQuery("");
+    if (!open) {
+      setQuery("");
+      setActiveIndex(0);
+      return;
+    }
+    inputRef.current?.focus();
     setTreeCanvases([]);
+    setSearchState(client && workspaceDir ? "loading" : "ready");
     let current = true;
     if (client && workspaceDir) {
-      void client.getWorkspaceTree().then((tree) => {
-        if (current && tree.workspace.workspace_dir === workspaceDir) setTreeCanvases(tree.canvases);
-      }).catch(() => {});
+      void client.getWorkspaceTree(true).then((tree) => {
+        if (!current || tree.workspace.workspace_dir !== workspaceDir) return;
+        setTreeCanvases(tree.canvases);
+        setSearchState("ready");
+      }).catch(() => {
+        if (current) setSearchState("error");
+      });
     }
     return () => { current = false; };
   }, [open, client, workspaceDir]);
@@ -173,21 +186,26 @@ export function CommandPalette() {
       id: `cvs-${c.id}`,
       label: c.title,
       group: t.canvases,
+      searchText: c.description.toLowerCase(),
       run: () => void selectCanvas(c.id),
     }));
 
     const currentCanvas = detail ? [{
       id: detail.canvas.id,
       title: detail.canvas.title,
-      nodes: detail.nodes.filter((node) => node.status !== "archived"),
+      nodes: detail.nodes.filter((node) => node.status !== "archived").map((node) => ({
+        ...node,
+        attachment_paths: node.attachments?.map((attachment) => attachment.uri),
+      })),
     }] : [];
     const searchableCanvases = [...currentCanvas, ...treeCanvases.filter((canvas) => canvas.id !== detail?.canvas.id)];
     const nodeItems: PaletteItem[] = searchableCanvases.flatMap((canvas) => canvas.nodes.map((node) => ({
       id: `node-${canvas.id}-${node.id}`,
       label: node.title,
-      group: canvas.id === activeCanvasId ? t.nodeKinds[node.kind] : canvas.title,
+      group: `${t.nodeKinds[node.kind] ?? node.kind} · ${canvas.title}`,
+      searchText: [node.kind, node.content ?? "", ...(node.attachment_paths ?? [])].join("\n").toLowerCase(),
       run: async () => {
-        if (canvas.id !== activeCanvasId) await selectCanvas(canvas.id);
+        if (useCanvasStore.getState().detail?.canvas.id !== canvas.id) await selectCanvas(canvas.id);
         if (useCanvasStore.getState().detail?.canvas.id !== canvas.id) return;
         focusCanvasNode(node.id);
         setRightPanelMode("auto");
@@ -229,10 +247,26 @@ export function CommandPalette() {
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return items.slice(0, 12);
-    return items.filter(
-      (it) => it.label.toLowerCase().includes(q) || it.group.toLowerCase().includes(q)
-    );
+    const terms = q.split(/\s+/);
+    return items
+      .filter((it) => {
+        const text = `${it.label.toLowerCase()}\n${it.group.toLowerCase()}\n${it.searchText ?? ""}`;
+        return terms.every((term) => text.includes(term));
+      })
+      .sort((a, b) => Number(b.label.toLowerCase().includes(q)) - Number(a.label.toLowerCase().includes(q)));
   }, [items, query]);
+  const highlightedIndex = Math.min(activeIndex, filtered.length - 1);
+  const activeOptionId = highlightedIndex >= 0 ? `cmdk-option-${highlightedIndex}` : undefined;
+  useEffect(() => {
+    if (open && activeOptionId) {
+      document.getElementById(activeOptionId)?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [open, activeOptionId]);
+
+  const activate = (item: PaletteItem) => {
+    close();
+    item.run();
+  };
 
   return (
     <Dialog open={open} onClose={close} title={t.commandPaletteHint} size="sm">
@@ -243,33 +277,57 @@ export function CommandPalette() {
         </label>
         <input
           id="cmdk-search"
+          ref={inputRef}
           autoFocus
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={open}
+          aria-controls="cmdk-results"
+          aria-activedescendant={activeOptionId}
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setActiveIndex(0);
+          }}
           placeholder={t.commandPalettePlaceholder}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && filtered[0]) {
-              close();
-              filtered[0].run();
+            if (!filtered.length || e.nativeEvent.isComposing) return;
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              const step = e.key === "ArrowDown" ? 1 : -1;
+              setActiveIndex((highlightedIndex + step + filtered.length) % filtered.length);
+            } else if (e.key === "Enter") {
+              e.preventDefault();
+              activate(filtered[highlightedIndex]);
             }
           }}
           className="w-full border-none bg-transparent text-xs text-ink-primary placeholder:text-ink-faint focus:outline-none"
         />
       </div>
 
-      <div className="max-h-72 overflow-y-auto p-1.5">
+      <div id="cmdk-results" role="listbox" aria-label={t.commandPalettePlaceholder} className="max-h-72 overflow-y-auto p-1.5">
         {filtered.length === 0 ? (
-          <div className="py-6 text-center text-xs text-ink-faint">—</div>
+          <p role="status" className="py-6 text-center text-xs text-ink-muted">
+            {searchState === "loading"
+              ? (locale === "zh" ? "正在加载项目节点…" : "Loading project nodes…")
+              : searchState === "error"
+                ? (locale === "zh" ? "无法读取其他画布，重新打开搜索可重试。" : "Could not load other canvases. Reopen search to retry.")
+                : (locale === "zh" ? "没有匹配的结果" : "No matching results")}
+          </p>
         ) : (
-          filtered.map((item) => (
+          filtered.map((item, index) => (
             <button
+              id={`cmdk-option-${index}`}
               key={item.id}
               type="button"
-              onClick={() => {
-                close();
-                item.run();
-              }}
-              className="flex w-full items-center justify-between gap-2 rounded-sm px-2.5 py-2 text-left text-xs transition-colors hover:bg-surface-muted cursor-pointer"
+              role="option"
+              aria-selected={index === highlightedIndex}
+              tabIndex={-1}
+              onClick={() => activate(item)}
+              className={cn(
+                "flex w-full items-center justify-between gap-2 rounded-sm px-2.5 py-2 text-left text-xs transition-colors hover:bg-surface-muted cursor-pointer",
+                index === highlightedIndex && "bg-surface-active"
+              )}
             >
               <span className="truncate font-medium text-ink-primary">{item.label}</span>
               <Badge tone="neutral">{item.group}</Badge>

@@ -29,14 +29,18 @@ import type {
 } from "../api/types";
 import type { Locale } from "../i18n/translations";
 import { buildCanvasHierarchyTree } from "../components/canvasHierarchy";
-import { getSecret, getServerConnection, isTauriRuntime } from "../platform/bridge";
+import { getSecret, getServerConnection, isTauriRuntime, restartSidecar } from "../platform/bridge";
 import { useCanvasStore } from "./useCanvasStore";
+
+export const SINGLE_SIDEBAR_WIDTH = 1180;
+const narrowWindow = () => typeof window !== "undefined" && window.innerWidth < SINGLE_SIDEBAR_WIDTH;
 
 interface WorkspaceState {
   client: MemCanvasApiClient | null;
   runtimeMode: "tauri" | "web";
   wsConnected: boolean;
-  initializing: boolean;
+  connectionState: "connecting" | "ready" | "connectionError";
+  connectionError: string | null;
   workspace: WorkspaceInfo | null;
   repoStatus: RepoStatusResponse | null;
   canvases: CanvasModel[];
@@ -57,7 +61,8 @@ interface WorkspaceState {
   showMiniMap: boolean;
   toasts: ToastItem[];
 
-  setWsConnected: (connected: boolean) => void;
+  setWsConnected: (connected: boolean, api: MemCanvasApiClient) => void;
+  syncSidebarWidth: () => void;
   toggleLocale: () => void;
   toggleLeftSidebar: () => void;
   setLeftSidebarOpen: (open: boolean) => void;
@@ -68,7 +73,7 @@ interface WorkspaceState {
   pushToast: (message: string, tone?: ToastTone) => void;
   dismissToast: (id: string) => void;
   selectProvider: (provider: string) => Promise<void>;
-  bootstrap: () => Promise<MemCanvasApiClient | null>;
+  bootstrap: (restart?: boolean) => Promise<MemCanvasApiClient | null>;
   refreshWorkspaceLists: (apiOverride?: MemCanvasApiClient) => Promise<CanvasModel[]>;
   refreshRepoStatus: (canvasId?: string) => Promise<void>;
   refreshProviders: () => Promise<void>;
@@ -90,6 +95,9 @@ const toastTimers = new Map<string, number>();
 let workspaceListsRequestSeq = 0;
 let providerRequestSeq = 0;
 let modelRequestSeq = 0;
+let pendingConnection: Promise<MemCanvasApiClient | null> | null = null;
+let pendingProbe: MemCanvasApiClient | null = null;
+let automaticRecoveryAvailable = true;
 
 export function rootCanvasId(canvases: CanvasModel[], workspace: WorkspaceInfo | null): string | null {
   return buildCanvasHierarchyTree(canvases, workspace?.hierarchy_edges)[0]?.canvas.id ?? null;
@@ -108,7 +116,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   client: null,
   runtimeMode: "web",
   wsConnected: false,
-  initializing: true,
+  connectionState: "connecting",
+  connectionError: null,
   workspace: null,
   repoStatus: null,
   canvases: [],
@@ -129,22 +138,59 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   showMiniMap: false,
   toasts: [],
 
-  setWsConnected: (wsConnected) => set({ wsConnected }),
+  setWsConnected: (wsConnected, api) => {
+    if (get().client !== api) return;
+    set({ wsConnected });
+    if (wsConnected) {
+      automaticRecoveryAvailable = true;
+      return;
+    }
+    if (pendingProbe === api) return;
+    pendingProbe = api;
+    void api.checkConnection(2000).catch((err: unknown) => {
+      const state = get();
+      if (state.client !== api || state.wsConnected || state.connectionState !== "ready") return;
+      if (state.runtimeMode === "tauri" && automaticRecoveryAvailable) {
+        automaticRecoveryAvailable = false;
+        void state.bootstrap(true);
+      } else {
+        set({
+          client: null,
+          connectionState: "connectionError",
+          connectionError: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }).finally(() => {
+      if (pendingProbe === api) pendingProbe = null;
+    });
+  },
+
+  syncSidebarWidth: () => {
+    if (narrowWindow() && get().leftSidebarOpen && get().rightSidebarOpen) {
+      set({ leftSidebarOpen: false });
+    }
+  },
 
   toggleLocale: () =>
     set((state) => ({
       locale: state.locale === "zh" ? "en" : "zh",
     })),
 
-  toggleLeftSidebar: () => set((state) => ({ leftSidebarOpen: !state.leftSidebarOpen })),
+  toggleLeftSidebar: () => get().setLeftSidebarOpen(!get().leftSidebarOpen),
 
-  setLeftSidebarOpen: (leftSidebarOpen) => set({ leftSidebarOpen }),
+  setLeftSidebarOpen: (leftSidebarOpen) => set({
+    leftSidebarOpen,
+    ...(leftSidebarOpen && narrowWindow() ? { rightSidebarOpen: false } : {}),
+  }),
 
   setLeftTab: (leftTab) => set({ leftTab }),
 
-  toggleRightSidebar: () => set((state) => ({ rightSidebarOpen: !state.rightSidebarOpen })),
+  toggleRightSidebar: () => get().setRightSidebarOpen(!get().rightSidebarOpen),
 
-  setRightSidebarOpen: (rightSidebarOpen) => set({ rightSidebarOpen }),
+  setRightSidebarOpen: (rightSidebarOpen) => set({
+    rightSidebarOpen,
+    ...(rightSidebarOpen && narrowWindow() ? { leftSidebarOpen: false } : {}),
+  }),
 
   toggleMiniMap: () => set((state) => ({ showMiniMap: !state.showMiniMap })),
 
@@ -188,42 +234,63 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 
-  bootstrap: async () => {
-    set({ initializing: true });
-    try {
-      const conn = await getServerConnection();
-      const api = new MemCanvasApiClient(conn);
-      set({ client: api, runtimeMode: conn.mode });
-      await get().refreshWorkspaceLists(api);
+  bootstrap: (restart = false) => {
+    if (pendingConnection) return pendingConnection;
+    const { workspace } = get();
+    const lastCanvasId = useCanvasStore.getState().activeCanvasId;
+    set({ client: null, wsConnected: false, connectionState: "connecting", connectionError: null });
+    const connect = async () => {
       try {
-        const initial = await api.listProviders();
-        const synced = isTauriRuntime() && (await Promise.all(initial.providers.map(async (provider) => {
-          if (provider.has_override_key) return false;
-          try {
-            const secret = await getSecret(`provider_api_key:${provider.name}`);
-            if (!secret?.trim() || get().client !== api) return false;
-            await api.configureProvider({ name: provider.name, api_key: secret, persist: false });
-            return true;
-          } catch {
-            return false;
-          }
-        }))).some(Boolean);
-        const result = synced ? await api.listProviders().catch(() => initial) : initial;
-        if (get().client === api) {
-          set({ providers: result.providers });
-          void get().selectProvider(result.default_provider || "magpie");
+        const conn = await (restart ? restartSidecar() : getServerConnection());
+        const api = new MemCanvasApiClient(conn);
+        const initialWorkspace = await api.checkConnection(8000);
+        if (restart && workspace && initialWorkspace.workspace_dir !== workspace.workspace_dir) {
+          await api.openWorkspace(workspace.workspace_dir);
         }
-      } catch {
-        if (get().client === api) void get().selectProvider("magpie");
+        set({ client: api, runtimeMode: conn.mode });
+        const canvases = await get().refreshWorkspaceLists(api);
+        const currentWorkspace = get().workspace;
+        const canvasId = currentWorkspace?.workspace_dir === workspace?.workspace_dir &&
+          canvases.some((canvas) => canvas.id === lastCanvasId)
+          ? lastCanvasId
+          : rootCanvasId(canvases, currentWorkspace);
+        const canvas = useCanvasStore.getState();
+        canvas.resetEventSeq();
+        await canvas.selectCanvas(canvasId);
+        try {
+          const initial = await api.listProviders();
+          const synced = isTauriRuntime() && (await Promise.all(initial.providers.map(async (provider) => {
+            if (provider.has_override_key) return false;
+            try {
+              const secret = await getSecret(`provider_api_key:${provider.name}`);
+              if (!secret?.trim() || get().client !== api) return false;
+              await api.configureProvider({ name: provider.name, api_key: secret, persist: false });
+              return true;
+            } catch {
+              return false;
+            }
+          }))).some(Boolean);
+          const result = synced ? await api.listProviders().catch(() => initial) : initial;
+          if (get().client === api) {
+            set({ providers: result.providers });
+            void get().selectProvider(result.default_provider || "magpie");
+          }
+        } catch {
+          if (get().client === api) void get().selectProvider("magpie");
+        }
+        set({ connectionState: "ready" });
+        return api;
+      } catch (err) {
+        set({
+          client: null,
+          connectionState: "connectionError",
+          connectionError: err instanceof Error ? err.message : String(err),
+        });
+        return null;
       }
-      set({ initializing: false });
-      return api;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      get().pushToast(msg, "error");
-      set({ initializing: false });
-      return null;
-    }
+    };
+    pendingConnection = connect().finally(() => { pendingConnection = null; });
+    return pendingConnection;
   },
 
   refreshWorkspaceLists: async (apiOverride) => {
@@ -236,10 +303,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       api.listCapsules(),
       api.listArtifacts().catch(() => []),
     ]);
-    if (requestSeq !== workspaceListsRequestSeq) return canvases;
+    if (requestSeq !== workspaceListsRequestSeq || get().client !== api) return canvases;
     const previous = get().workspace;
     const sameWorkspace = workspace.workspace_dir === previous?.workspace_dir;
-    if (previous && !sameWorkspace) void useCanvasStore.getState().reset();
+    if (previous && !sameWorkspace) {
+      void useCanvasStore.getState().reset();
+    }
     set({
       workspace,
       canvases,

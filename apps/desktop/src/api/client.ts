@@ -53,6 +53,12 @@ import type {
   WorktreeMergeResult,
 } from "./types";
 
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 export class MemCanvasApiClient {
   private conn: ServerConnection;
 
@@ -82,7 +88,7 @@ export class MemCanvasApiClient {
       } catch {
         // ignore parse error
       }
-      throw new Error(detail);
+      throw new ApiError(detail, res.status);
     }
     return res;
   }
@@ -91,12 +97,22 @@ export class MemCanvasApiClient {
     return (await (await this.fetchResponse(path, init)).json()) as T;
   }
 
-  getWorkspace(): Promise<WorkspaceInfo> {
-    return this.request("/api/workspace");
+  getWorkspace(signal?: AbortSignal): Promise<WorkspaceInfo> {
+    return this.request("/api/workspace", { signal });
   }
 
-  getWorkspaceTree(): Promise<WorkspaceTreeResponse> {
-    return this.request("/api/workspace/tree");
+  async checkConnection(timeoutMs: number): Promise<WorkspaceInfo> {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await this.getWorkspace(controller.signal);
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  getWorkspaceTree(includeSearch = false): Promise<WorkspaceTreeResponse> {
+    return this.request(`/api/workspace/tree${includeSearch ? "?include_search=true" : ""}`);
   }
 
   openWorkspace(workspaceDir: string): Promise<WorkspaceInfo> {
@@ -381,6 +397,14 @@ export class MemCanvasApiClient {
 
   listCapsules(): Promise<CapsuleModel[]> {
     return this.request("/api/capsules");
+  }
+
+  getCapsule(capsuleId: string): Promise<{
+    capsule: CapsuleModel;
+    snapshot: { nodes: NodeModel[] };
+    caveat_titles?: Record<string, string>;
+  }> {
+    return this.request(`/api/capsules/${encodeURIComponent(capsuleId)}`);
   }
 
   packCanvas(
@@ -697,6 +721,7 @@ export class MemCanvasApiClient {
       };
 
       ws.onmessage = (evt) => {
+        if (disposed) return;
         try {
           const parsed = JSON.parse(String(evt.data)) as ServerEvent;
           if (parsed.event_type !== "pong") {
@@ -708,13 +733,13 @@ export class MemCanvasApiClient {
       };
 
       ws.onerror = () => {
-        onStatus(false);
+        if (!disposed) onStatus(false);
       };
 
       ws.onclose = () => {
         clearTimers();
-        onStatus(false);
         if (!disposed) {
+          onStatus(false);
           const delay = backoffMs;
           backoffMs = Math.min(15000, backoffMs * 2);
           reconnectTimer = window.setTimeout(connect, delay);

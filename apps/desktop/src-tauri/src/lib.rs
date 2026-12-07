@@ -10,8 +10,17 @@ use std::{
 use tauri::{Manager, RunEvent};
 
 #[tauri::command]
-fn get_server_connection(state: tauri::State<'_, SidecarState>) -> ServerConnectionInfo {
-    state.connection.clone()
+async fn get_server_connection(app: tauri::AppHandle) -> Result<ServerConnectionInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<SidecarState>().connection())
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+async fn restart_sidecar(app: tauri::AppHandle) -> Result<ServerConnectionInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<SidecarState>().restart())
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 fn is_safe_external_url(url: &str) -> bool {
@@ -126,30 +135,14 @@ fn open_workspace_pdf(workspace_dir: String, path: String) -> Result<(), String>
     open_with_system(candidate.to_str().ok_or("Unsupported PDF path")?)
 }
 
-#[cfg(target_os = "macos")]
-fn show_startup_error_alert(message: &str) {
-    let escaped = message.replace('\\', "\\\\").replace('"', "\\\"");
-    let script =
-        format!("display alert \"MemCanvas Startup Error\" message \"{escaped}\" as critical");
-    let _ = Command::new("osascript").args(["-e", &script]).status();
-}
-
-#[cfg(not(target_os = "macos"))]
-fn show_startup_error_alert(_message: &str) {}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let sidecar_state = SidecarState::start().unwrap_or_else(|err| {
-        eprintln!("[MemCanvas] Sidecar startup error: {err}");
-        show_startup_error_alert(&err);
-        std::process::exit(1);
-    });
-
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(sidecar_state)
+        .manage(SidecarState::default())
         .invoke_handler(tauri::generate_handler![
             get_server_connection,
+            restart_sidecar,
             open_external_url,
             find_local_workspace,
             open_workspace_pdf,

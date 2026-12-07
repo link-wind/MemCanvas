@@ -19,18 +19,18 @@ export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__);
 }
 
+async function sidecarConnection(command: "get_server_connection" | "restart_sidecar"): Promise<ServerConnection> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  const conn = await invoke<{ base_url: string; token: string | null }>(command);
+  return { baseUrl: conn.base_url.replace(/\/$/, ""), token: conn.token, mode: "tauri" };
+}
+
+export async function restartSidecar(): Promise<ServerConnection> {
+  return isTauriRuntime() ? sidecarConnection("restart_sidecar") : getServerConnection();
+}
+
 export async function getServerConnection(): Promise<ServerConnection> {
-  if (isTauriRuntime()) {
-    const { invoke } = await import("@tauri-apps/api/core");
-    const conn = await invoke<{ base_url: string; token: string | null }>(
-      "get_server_connection"
-    );
-    return {
-      baseUrl: conn.base_url.replace(/\/$/, ""),
-      token: conn.token,
-      mode: "tauri",
-    };
-  }
+  if (isTauriRuntime()) return sidecarConnection("get_server_connection");
   const envUrl = import.meta.env.VITE_SERVER_URL as string | undefined;
   let defaultUrl = "http://127.0.0.1:8765";
   if (typeof window !== "undefined") {

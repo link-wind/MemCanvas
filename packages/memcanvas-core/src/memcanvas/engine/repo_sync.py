@@ -37,6 +37,7 @@ from memcanvas.engine.code_symbols import build_repo_symbol_graph
 from memcanvas.engine.compaction import analyze_canvas_compaction
 from memcanvas.engine.composition import trace_canvas_node_impact
 from memcanvas.engine.memory import memory_file_path
+from memcanvas.engine.project_files import root_gitignore
 from memcanvas.runtime.toolsets import run_epistemic_lint
 
 if TYPE_CHECKING:
@@ -46,6 +47,9 @@ _IGNORED_DIRS = {
     ".cache",
     ".git",
     ".memcanvas",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
     ".venv",
     "__pycache__",
     "build",
@@ -56,6 +60,11 @@ _IGNORED_DIRS = {
 }
 _DEFAULT_IGNORED_GLOBS = [f"{name}/**" for name in sorted(_IGNORED_DIRS - {"workspaces"})]
 _MANIFESTS = {"pyproject.toml", "package.json", "Cargo.toml", "go.mod", "README.md"}
+_DOCUMENT_SUFFIXES = {".md", ".markdown", ".mdx", ".rst", ".txt", ".adoc"}
+_ASSET_SUFFIXES = {
+    ".pdf", ".png", ".jpg", ".jpeg", ".svg", ".webp", ".gif", ".docx", ".xlsx", ".pptx",
+    ".json", ".yaml", ".yml", ".toml", ".csv", ".tsv",
+}
 _PACKAGE_DIRS = {"apps", "crates", "packages", "services"}
 _SOURCE_CONTAINERS = {"src", "lib", "app", "internal", "cmd"}
 PROJECT_WORKSPACE_DIRNAME = ".memcanvas"
@@ -95,6 +104,7 @@ _LANGUAGES = {
     ".vue": "Vue",
 }
 _ENTRY_STEMS = {"__init__", "__main__", "app", "cli", "index", "lib", "main", "server"}
+_SCAN_SUFFIXES = _LANGUAGES.keys() | _DOCUMENT_SUFFIXES | _ASSET_SUFFIXES
 _GUIDE_START = "<!-- memcanvas:start -->"
 _GUIDE_END = "<!-- memcanvas:end -->"
 
@@ -120,6 +130,7 @@ class _ModuleScan(TypedDict):
 
 class _RepositoryScan(TypedDict):
     manifests: list[str]
+    documents: list[str]
     language_counts: dict[str, int]
     modules: list[_ModuleScan]
     root_entry_files: list[str]
@@ -209,7 +220,7 @@ def bind_workspace_repo(
         if "repo" in meta:
             del meta["repo"]
             write_workspace_meta(workspace_dir, meta)
-        return {"bound": False, "repo": None}
+        return {"bound": False, "repo": None, "is_git_repo": False}
 
     try:
         target = Path(repo_root).expanduser().resolve()
@@ -280,9 +291,10 @@ def scan_repository(
     max_files: int = 300,
     ignored_globs: list[str] | None = None,
 ) -> _RepositoryScan:
-    """Summarize bounded source and manifest paths without opening repository files."""
+    """Summarize source, document, and asset paths in a local project."""
     repo_root = repo_root.resolve()
     globs = ignored_globs or []
+    git_ignored = root_gitignore(repo_root)
     files: list[str] = []
     truncated = False
     for current, dirs, names in os.walk(repo_root, followlinks=False):
@@ -293,13 +305,18 @@ def scan_repository(
             if name not in _IGNORED_DIRS
             and (directory / name).relative_to(repo_root).as_posix() != "experiments/runs"
             and not _is_ignored((directory / name).relative_to(repo_root).as_posix(), globs)
+            and not git_ignored(
+                (directory / name).relative_to(repo_root).as_posix(), directory=True
+            )
         ]
         for name in sorted(names):
             path = directory / name
             relative = path.relative_to(repo_root).as_posix()
-            if _is_ignored(relative, globs):
+            if relative in {"MEMCANVAS.md", ".mcp.json"}:
                 continue
-            if name not in _MANIFESTS and path.suffix.lower() not in _LANGUAGES:
+            if path.is_symlink() or _is_ignored(relative, globs) or git_ignored(relative):
+                continue
+            if name not in _MANIFESTS and path.suffix.lower() not in _SCAN_SUFFIXES:
                 continue
             with suppress(OSError, RuntimeError):
                 target = path.resolve()
@@ -312,6 +329,7 @@ def scan_repository(
             break
 
     manifests: list[str] = []
+    documents: list[str] = []
     languages: Counter[str] = Counter()
     groups: dict[str, list[str]] = {}
     root_files: list[str] = []
@@ -339,7 +357,12 @@ def scan_repository(
         parts = path.split("/")
         language = _LANGUAGES.get(Path(path).suffix.lower())
         if language is None:
-            manifests.append(path)
+            if parts[-1] in _MANIFESTS:
+                manifests.append(path)
+            else:
+                if Path(path).suffix.lower() in _DOCUMENT_SUFFIXES:
+                    documents.append(path)
+                continue
         else:
             languages[language] += 1
         if len(parts) == 1:
@@ -373,6 +396,7 @@ def scan_repository(
     ]
     return {
         "manifests": manifests,
+        "documents": documents,
         "language_counts": dict(sorted(languages.items())),
         "modules": modules,
         "root_entry_files": _entry_files(root_files),
@@ -631,7 +655,11 @@ def _seed_repo_graph(
                 attachments.append(attachment)
         return attachments
 
-    readme_intro = _readme_excerpt(repo_root) if mode == "existing" else ""
+    readme_intro = (
+        _readme_excerpt(repo_root)
+        if mode == "existing" and "README.md" in scan["manifests"]
+        else ""
+    )
     root_content = (
         f"{readme_intro}\n\nProject architecture and top-level dependencies."
         if readme_intro
@@ -664,6 +692,7 @@ def _seed_repo_graph(
         link(decision_id, root_id, "depends_on")
         link(evidence_id, decision_id, "supports")
     else:
+        is_git_repo = _is_git_repo(repo_root)
         symbol_graph = build_repo_symbol_graph(
             repo_root, ignored_globs=ignored_globs, max_files=300
         )
@@ -727,13 +756,23 @@ def _seed_repo_graph(
             )
             link(root_id, ref_id, "references")
 
-        if _is_git_repo(repo_root):
+        if scan["documents"]:
+            docs = scan["documents"][:12]
+            doc_id = add_node(
+                "reference",
+                "Project documents",
+                "\n".join(f"- `{path}`" for path in docs),
+                attachments=mount(docs) if not is_git_repo else [],
+            )
+            link(root_id, doc_id, "references")
+
+        if is_git_repo:
             log_out = _git(repo_root, "log", "-n", "5", "--format=%h %s") or ""
             recent_commits = [line.strip() for line in log_out.splitlines() if line.strip()]
             dirty_count = len(_dirty_files(repo_root))
 
         ev_parts = [
-            f"The scan inspected {scan['scanned_file_count']} source and manifest paths "
+            f"The scan inspected {scan['scanned_file_count']} project paths "
             f"({symbol_graph['total_symbols']} symbols indexed).",
             "Module dependencies reflect static imports and directory layout; "
             "runtime coupling and design intent should be confirmed.",

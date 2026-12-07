@@ -8,6 +8,7 @@ import {
   ReactFlowProvider,
   ViewportPortal,
   useReactFlow,
+  useNodesInitialized,
   type Connection,
   type Edge,
   type Node,
@@ -133,18 +134,7 @@ function CanvasBoardInner() {
   const setRightPanelMode = useInspectorStore((s) => s.setRightPanelMode);
   const uploadWorkspaceArtifact = useInspectorStore((s) => s.uploadWorkspaceArtifact);
   const pendingApproval = useInspectorStore((s) => s.pendingApproval);
-
-  useEffect(() => {
-    if (!nodeFocusRequest) return;
-    const frame = window.requestAnimationFrame(() => {
-      void fitView({
-        nodes: [{ id: nodeFocusRequest.nodeId }],
-        maxZoom: 1,
-        duration: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 220,
-      });
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [fitView, nodeFocusRequest]);
+  const approvalCanvasId = useInspectorStore((s) => s.runScope?.canvasId);
 
   const openQuickAddNodeModal = useModalStore((s) => s.openQuickAddNodeModal);
   const openPackModal = useModalStore((s) => s.openPackModal);
@@ -156,7 +146,7 @@ function CanvasBoardInner() {
 
   const approvalTargetIds = useMemo(() => {
     const ids = new Set<string>();
-    if (!pendingApproval || !detail) return ids;
+    if (!pendingApproval || !detail || approvalCanvasId !== detail.canvas.id) return ids;
     const args = pendingApproval.args || {};
     const addMaybeId = (raw: unknown) => {
       if (typeof raw !== "string" || !raw.trim()) return;
@@ -192,10 +182,25 @@ function CanvasBoardInner() {
       }
     }
     return ids;
-  }, [pendingApproval, detail]);
+  }, [pendingApproval, approvalCanvasId, detail]);
 
   const t = TRANSLATIONS[locale];
   const [flowNodes, setFlowNodes] = useState<Node<CanvasFlowNodeData>[]>([]);
+  const nodesInitialized = useNodesInitialized();
+  const lastNodeFocus = useRef<typeof nodeFocusRequest>(null);
+  const hasFocusTarget = flowNodes.some((node) => node.id === nodeFocusRequest?.nodeId);
+  useEffect(() => {
+    if (!nodeFocusRequest || !hasFocusTarget || !nodesInitialized || lastNodeFocus.current === nodeFocusRequest) return;
+    const frame = window.requestAnimationFrame(() => {
+      lastNodeFocus.current = nodeFocusRequest;
+      void fitView({
+        nodes: [{ id: nodeFocusRequest.nodeId }],
+        maxZoom: 1,
+        duration: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 220,
+      });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [fitView, hasFocusTarget, nodesInitialized, nodeFocusRequest]);
   const [pendingLink, setPendingLink] = useState<{ src: string; dst: string } | null>(null);
   const [editingEdgeId, setEditingEdgeId] = useState<string | null>(null);
   const [canvasDragOver, setCanvasDragOver] = useState(false);
@@ -385,7 +390,8 @@ function CanvasBoardInner() {
       setFlowNodes(built);
       if (persistedAny && isInitialLoad) {
         window.requestAnimationFrame(() => {
-          if (useCanvasStore.getState().activeCanvasId !== detail.canvas.id) return;
+          const current = useCanvasStore.getState();
+          if (current.activeCanvasId !== detail.canvas.id || current.nodeFocusRequest) return;
           void fitView({
             padding: { top: "64px", right: "48px", bottom: "96px", left: "48px" },
             maxZoom: 1,
@@ -890,7 +896,7 @@ function CanvasBoardInner() {
           setEditingEdgeId(null);
           cancelLinkMode();
         }}
-        fitView
+        fitView={!nodeFocusRequest}
         fitViewOptions={{
           padding: { top: "64px", right: "48px", bottom: "96px", left: "48px" },
           maxZoom: 1,

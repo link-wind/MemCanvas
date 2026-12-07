@@ -121,7 +121,7 @@ export function LeftSidebar() {
                   <li key={row.key} className="group/canvas relative flex items-center">
                     <button
                       type="button"
-                      onClick={() => void selectCanvas(c.id)}
+                      onClick={() => void selectCanvas(c.id, { parentCanvasId: row.parentId ?? undefined })}
                       style={{ paddingLeft: `${10 + row.depth * 14}px` }}
                       className={cn(
                         "flex min-w-0 flex-1 items-center justify-between gap-2 rounded-sm py-2 pr-2.5 text-left transition-colors duration-150 cursor-pointer",
@@ -214,7 +214,12 @@ export function LeftSidebar() {
                     mountedVersion !== null &&
                     latest.source_version > mountedVersion;
                   const isSameSource = detail?.canvas.id === sourceCanvasId;
-                  const prevVersion = versions.length >= 2 ? versions[1] : null;
+                  const importedCapsuleId = mountedNode && typeof mountedNode.metadata.capsule_id === "string"
+                    ? mountedNode.metadata.capsule_id
+                    : null;
+                  const compareFromId = canUpgrade
+                    ? importedCapsuleId ?? versions.find((cap) => cap.source_version === mountedVersion)?.id
+                    : versions[1]?.id;
                   const caveatCount = latest.system_caveat_refs.length;
                   const displayTitle = canvasTitleById.get(sourceCanvasId) || sourceCanvasId;
 
@@ -265,12 +270,12 @@ export function LeftSidebar() {
                                   : "Reusable"}
                         </span>
 
-                        {((!isImportedAny || canUpgrade) && !isSameSource && detail) || prevVersion ? (
+                        {((!isImportedAny || canUpgrade) && !isSameSource && detail) || compareFromId ? (
                           <div className="flex shrink-0 items-center gap-1.5">
-                            {prevVersion && (
+                            {compareFromId && (
                               <button
                                 type="button"
-                                onClick={() => openDiffModal(prevVersion.id, latest.id)}
+                                onClick={() => openDiffModal(compareFromId, latest.id)}
                                 className="inline-flex items-center gap-1 rounded-sm px-2 py-1 text-xs font-medium text-ink-muted hover:bg-surface-muted hover:text-ink-primary cursor-pointer"
                               >
                                 <GitCompare size={12} aria-hidden="true" />

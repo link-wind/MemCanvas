@@ -47,6 +47,8 @@ export function WorkspaceTreeModal() {
 
   const client = useWorkspaceStore((s) => s.client);
   const locale = useWorkspaceStore((s) => s.locale);
+  const workspaceDir = useWorkspaceStore((s) => s.workspace?.workspace_dir);
+  const setRightSidebarOpen = useWorkspaceStore((s) => s.setRightSidebarOpen);
   const activeCanvasId = useCanvasStore((s) => s.activeCanvasId);
   const selectCanvas = useCanvasStore((s) => s.selectCanvas);
   const focusCanvasNode = useCanvasStore((s) => s.focusCanvasNode);
@@ -55,15 +57,21 @@ export function WorkspaceTreeModal() {
   const t = TRANSLATIONS[locale];
   const [treeData, setTreeData] = useState<WorkspaceTreeResponse | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState(false);
 
   useEffect(() => {
     if (!open || !client) return;
     let cancelled = false;
+    setTreeData(null);
+    setLoadError(false);
     setLoading(true);
     void client
       .getWorkspaceTree()
       .then((res) => {
         if (!cancelled) setTreeData(res);
+      })
+      .catch(() => {
+        if (!cancelled) setLoadError(true);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -71,7 +79,7 @@ export function WorkspaceTreeModal() {
     return () => {
       cancelled = true;
     };
-  }, [open, client]);
+  }, [open, client, workspaceDir]);
 
   const rows = useMemo(() => {
     if (!treeData) return [];
@@ -95,14 +103,15 @@ export function WorkspaceTreeModal() {
     }));
   }, [treeData]);
 
-  const handleJump = async (canvasId: string, nodeId?: string) => {
+  const handleJump = async (canvasId: string, parentId: string | null, nodeId?: string) => {
     close();
-    if (activeCanvasId !== canvasId) {
-      await selectCanvas(canvasId);
+    if (useCanvasStore.getState().detail?.canvas.id !== canvasId) {
+      await selectCanvas(canvasId, { parentCanvasId: parentId ?? undefined });
     }
     if (nodeId && useCanvasStore.getState().detail?.canvas.id === canvasId) {
       focusCanvasNode(nodeId);
       setRightPanelMode("auto");
+      setRightSidebarOpen(true);
     }
   };
 
@@ -132,6 +141,10 @@ export function WorkspaceTreeModal() {
           <div className="py-10 text-center text-sm text-ink-muted">
             {locale === "zh" ? "正在读取项目架构树…" : "Loading architecture tree…"}
           </div>
+        ) : loadError ? (
+          <p role="alert" className="py-10 text-center text-sm text-ink-muted">
+            {locale === "zh" ? "无法读取项目架构树。关闭后重新打开可重试。" : "Could not load the architecture tree. Reopen it to retry."}
+          </p>
         ) : rows.length === 0 ? (
           <div className="py-10 text-center text-sm text-ink-muted">
             {locale === "zh" ? "当前工作区暂无画布" : "No canvases in this workspace"}
@@ -145,6 +158,10 @@ export function WorkspaceTreeModal() {
                 ...grp,
                 items: cvs.nodes.filter((n: WorkspaceTreeNodeSummary) => grp.kinds.has(n.kind)),
               })).filter((grp) => grp.items.length > 0);
+              const otherNodes = cvs.nodes.filter((node) => !GROUP_ORDER.some((group) => group.kinds.has(node.kind)));
+              if (otherNodes.length) {
+                groups.push({ id: "other", labelZh: "其他", labelEn: "Other", kinds: new Set(), items: otherNodes });
+              }
 
               return (
                 <section
@@ -175,7 +192,7 @@ export function WorkspaceTreeModal() {
                       )}
                       <button
                         type="button"
-                        onClick={() => void handleJump(cvs.id)}
+                        onClick={() => void handleJump(cvs.id, row.parentId)}
                         className="inline-flex min-w-0 items-center gap-1.5 text-left text-[15px] font-semibold text-ink-primary hover:text-accent-link cursor-pointer"
                       >
                         <span className="truncate">{cvs.title}</span>
@@ -198,7 +215,7 @@ export function WorkspaceTreeModal() {
                       <Button
                         size="sm"
                         variant="secondary"
-                        onClick={() => void handleJump(cvs.id)}
+                        onClick={() => void handleJump(cvs.id, row.parentId)}
                       >
                         {locale === "zh" ? "打开画布" : "Open"}
                       </Button>
@@ -220,7 +237,7 @@ export function WorkspaceTreeModal() {
                             <button
                               key={node.id}
                               type="button"
-                              onClick={() => void handleJump(cvs.id, node.id)}
+                              onClick={() => void handleJump(cvs.id, row.parentId, node.id)}
                               className={cn(
                                 "inline-flex items-center gap-1.5 rounded-sm border px-2 py-1 text-xs transition-colors hover:border-accent-link cursor-pointer",
                                 node.kind === "capsule"

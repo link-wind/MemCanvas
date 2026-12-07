@@ -164,6 +164,7 @@ export interface InitFromRepoResponse {
   repo_root: string;
   scan: {
     manifests: string[];
+    documents?: string[];
     language_counts: Record<string, number>;
     modules: Array<{ path: string; entry_files: string[] }>;
     root_entry_files: string[];
@@ -195,6 +196,8 @@ export interface ImportRepoRequest {
 }
 
 export interface ImportRepoResponse extends WorkspaceInfo {
+  bound?: boolean;
+  is_git_repo?: boolean;
   init: InitFromRepoResponse;
 }
 
@@ -268,6 +271,8 @@ export interface WorkspaceTreeNodeSummary {
   progress?: NodeProgress | null;
   capsule_id?: string | null;
   attachment_count: number;
+  content?: string;
+  attachment_paths?: string[];
 }
 
 export interface WorkspaceTreeEdgeSummary {

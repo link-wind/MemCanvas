@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{mpsc, Mutex};
@@ -23,53 +25,109 @@ struct HandshakeFrame {
     event: String,
     host: String,
     port: u16,
+    protocol: u8,
 }
 
+#[derive(Default)]
 pub struct SidecarState {
-    pub connection: ServerConnectionInfo,
-    child: Mutex<Option<Child>>,
-    /// Kept open so closing/killing Tauri triggers immediate stdin EOF on the Python watchdog.
-    _stdin_guard: Mutex<Option<ChildStdin>>,
+    slot: Mutex<SidecarSlot>,
+}
+
+#[derive(Default)]
+enum SidecarSlot {
+    #[default]
+    New,
+    Running(Sidecar),
+    Failed(String),
 }
 
 impl SidecarState {
-    pub fn start() -> Result<Self, String> {
-        // Dev override: connect straight to an externally running `uv run memcanvas-server --dev`.
+    pub fn connection(&self) -> Result<ServerConnectionInfo, String> {
+        let mut slot = self.slot.lock().map_err(|err| err.to_string())?;
+        match &mut *slot {
+            SidecarSlot::New => Self::replace(&mut slot, Sidecar::start),
+            SidecarSlot::Running(sidecar) => {
+                if let Some(child) = &mut sidecar.child {
+                    if child.try_wait().map_err(|err| err.to_string())?.is_some() {
+                        return Err("The MemCanvas engine has exited.".into());
+                    }
+                }
+                Ok(sidecar.connection.clone())
+            }
+            SidecarSlot::Failed(error) => Err(error.clone()),
+        }
+    }
+
+    pub fn restart(&self) -> Result<ServerConnectionInfo, String> {
+        self.restart_with(Sidecar::start)
+    }
+
+    fn restart_with(
+        &self,
+        start: impl FnOnce() -> Result<Sidecar, String>,
+    ) -> Result<ServerConnectionInfo, String> {
+        let mut slot = self.slot.lock().map_err(|err| err.to_string())?;
+        Self::replace(&mut slot, start)
+    }
+
+    fn replace(
+        slot: &mut SidecarSlot,
+        start: impl FnOnce() -> Result<Sidecar, String>,
+    ) -> Result<ServerConnectionInfo, String> {
+        // Drop the old process before a replacement can acquire the workspace database.
+        *slot = SidecarSlot::New;
+        match start() {
+            Ok(sidecar) => {
+                let connection = sidecar.connection.clone();
+                *slot = SidecarSlot::Running(sidecar);
+                Ok(connection)
+            }
+            Err(error) => {
+                *slot = SidecarSlot::Failed(error.clone());
+                Err(error)
+            }
+        }
+    }
+
+    pub fn shutdown(&self) {
+        if let Ok(mut slot) = self.slot.lock() {
+            *slot = SidecarSlot::Failed("The desktop application is shutting down.".into());
+        }
+    }
+}
+
+struct Sidecar {
+    connection: ServerConnectionInfo,
+    child: Option<Child>,
+    /// Kept open so closing/killing Tauri triggers immediate stdin EOF on the Python watchdog.
+    stdin_guard: Option<ChildStdin>,
+}
+
+impl Sidecar {
+    fn start() -> Result<Self, String> {
+        #[cfg(debug_assertions)]
         if let Ok(dev_url) = std::env::var("MEMCANVAS_DEV_SERVER_URL") {
-            let token = std::env::var("MEMCANVAS_AUTH_TOKEN").ok();
             return Ok(Self {
                 connection: ServerConnectionInfo {
                     base_url: dev_url,
-                    token,
+                    token: std::env::var("MEMCANVAS_AUTH_TOKEN").ok(),
                 },
-                child: Mutex::new(None),
-                _stdin_guard: Mutex::new(None),
+                child: None,
+                stdin_guard: None,
             });
         }
 
         let session_token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
         let parent_pid = std::process::id().to_string();
-        let workspace_root = find_python_workspace_root();
-
-        // Priority:
-        // 1. Bundled standalone sidecar binary inside .app/Contents/MacOS/ (for redistributable builds)
-        // 2. Direct `.venv/bin/memcanvas-server` in local repo (Finder/Spotlight PATH-safe & instant)
-        // 3. Fallback `uv run memcanvas-server` with explicit macOS Homebrew/user PATH candidates
         let mut cmd = if let Some(bin) = find_bundled_sidecar() {
             Command::new(bin)
-        } else if let Some(venv_bin) = workspace_root.as_ref().and_then(find_venv_server) {
-            let mut c = Command::new(venv_bin);
-            if let Some(ref root) = workspace_root {
-                c.current_dir(root);
-            }
-            c
         } else {
-            let mut uv_cmd = Command::new(find_uv_binary());
-            if let Some(ref root) = workspace_root {
-                uv_cmd.current_dir(root);
+            #[cfg(debug_assertions)]
+            {
+                development_command()?
             }
-            uv_cmd.args(["run", "memcanvas-server"]);
-            uv_cmd
+            #[cfg(not(debug_assertions))]
+            return Err("The bundled MemCanvas engine binary is missing.".into());
         };
 
         let stderr_stdio = open_sidecar_log()
@@ -85,19 +143,25 @@ impl SidecarState {
             "--parent-pid",
             &parent_pid,
         ])
-        .env("MEMCANVAS_AUTH_TOKEN", &session_token)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
         .stderr(stderr_stdio);
+        Self::spawn(cmd, session_token)
+    }
 
+    fn spawn(mut cmd: Command, session_token: String) -> Result<Self, String> {
+        // PyInstaller and uv may launch a child of their own.
+        #[cfg(unix)]
+        cmd.process_group(0);
+        cmd.env("MEMCANVAS_AUTH_TOKEN", &session_token)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("Failed to spawn memcanvas-server sidecar: {e}"))?;
         let stdin_pipe = child.stdin.take();
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "Sidecar stdout pipe unavailable".to_string())?;
+        let Some(stdout) = child.stdout.take() else {
+            terminate(&mut child);
+            return Err("Sidecar stdout pipe unavailable".into());
+        };
 
         let (tx, rx) = mpsc::channel::<Result<HandshakeFrame, String>>();
         // Keep draining stdout in a background daemon thread even after handshake so
@@ -138,15 +202,21 @@ impl SidecarState {
         });
 
         let handshake = match rx.recv_timeout(STARTUP_TIMEOUT) {
-            Ok(Ok(frame)) => frame,
+            Ok(Ok(frame))
+                if frame.host == "127.0.0.1" && frame.port != 0 && frame.protocol == 1 =>
+            {
+                frame
+            }
+            Ok(Ok(_)) => {
+                terminate(&mut child);
+                return Err("The MemCanvas engine returned an invalid ready handshake.".into());
+            }
             Ok(Err(err)) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                terminate(&mut child);
                 return Err(err);
             }
             Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                terminate(&mut child);
                 return Err(format!(
                     "Timed out after {}s waiting for memcanvas-server handshake (see ~/.memcanvas/sidecar.log)",
                     STARTUP_TIMEOUT.as_secs()
@@ -159,45 +229,60 @@ impl SidecarState {
                 base_url: format!("http://{}:{}", handshake.host, handshake.port),
                 token: Some(session_token),
             },
-            child: Mutex::new(Some(child)),
-            _stdin_guard: Mutex::new(stdin_pipe),
+            child: Some(child),
+            stdin_guard: stdin_pipe,
         })
     }
+}
 
-    pub fn shutdown(&self) {
+impl Drop for Sidecar {
+    fn drop(&mut self) {
         // Closing stdin triggers the Python stdin watchdog and a graceful WAL checkpoint.
-        if let Ok(mut guard) = self._stdin_guard.lock() {
-            *guard = None;
-        }
-        if let Ok(mut guard) = self.child.lock() {
-            if let Some(mut child) = guard.take() {
-                let deadline = Instant::now() + GRACEFUL_SHUTDOWN_TIMEOUT;
-                let mut exited = false;
-                while Instant::now() < deadline {
-                    match child.try_wait() {
-                        Ok(Some(_)) => {
-                            exited = true;
-                            break;
-                        }
-                        Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-                        Err(_) => break,
-                    }
-                }
-                if !exited {
-                    let _ = child.kill();
-                    let _ = child.wait();
+        self.stdin_guard.take();
+        if let Some(mut child) = self.child.take() {
+            let deadline = Instant::now() + GRACEFUL_SHUTDOWN_TIMEOUT;
+            while Instant::now() < deadline {
+                match child.try_wait() {
+                    Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+                    _ => break,
                 }
             }
+            terminate(&mut child);
         }
     }
 }
 
-impl Drop for SidecarState {
-    fn drop(&mut self) {
-        self.shutdown();
+fn terminate(child: &mut Child) {
+    #[cfg(unix)]
+    // The child owns a separate process group created by spawn().
+    unsafe {
+        libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
     }
+    #[cfg(windows)]
+    if matches!(child.try_wait(), Ok(None)) {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
+#[cfg(debug_assertions)]
+fn development_command() -> Result<Command, String> {
+    let root = find_python_workspace_root().ok_or("Cannot locate the development workspace.")?;
+    let mut cmd = if let Some(venv_bin) = find_venv_server(&root) {
+        Command::new(venv_bin)
+    } else {
+        let mut uv = Command::new(find_uv_binary());
+        uv.args(["run", "memcanvas-server"]);
+        uv
+    };
+    cmd.current_dir(root);
+    Ok(cmd)
+}
+
+#[cfg(debug_assertions)]
 fn find_python_workspace_root() -> Option<PathBuf> {
     if let Ok(env_root) = std::env::var("MEMCANVAS_REPO_ROOT") {
         let p = PathBuf::from(env_root);
@@ -214,9 +299,12 @@ fn find_python_workspace_root() -> Option<PathBuf> {
     None
 }
 
-fn find_venv_server(root: &PathBuf) -> Option<PathBuf> {
+#[cfg(debug_assertions)]
+fn find_venv_server(root: &Path) -> Option<PathBuf> {
     let candidate = if cfg!(windows) {
-        root.join(".venv").join("Scripts").join("memcanvas-server.exe")
+        root.join(".venv")
+            .join("Scripts")
+            .join("memcanvas-server.exe")
     } else {
         root.join(".venv").join("bin").join("memcanvas-server")
     };
@@ -233,6 +321,7 @@ pub(crate) fn user_home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+#[cfg(debug_assertions)]
 fn find_uv_binary() -> PathBuf {
     let mut candidates = vec![
         PathBuf::from("/opt/homebrew/bin/uv"),
@@ -298,6 +387,43 @@ mod tests {
         assert_eq!(frame.event, "ready");
         assert_eq!(frame.host, "127.0.0.1");
         assert_eq!(frame.port, 48765);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restart_reaps_previous_process_and_publishes_new_connection() {
+        fn fixture(port: u16, token: &str) -> Result<Sidecar, String> {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args([
+                "-c",
+                r#"printf '{"event":"ready","host":"127.0.0.1","port":%s,"protocol":1}\n' "$1"; read -r line"#,
+                "sidecar-fixture",
+                &port.to_string(),
+            ]);
+            Sidecar::spawn(cmd, token.into())
+        }
+
+        let state = SidecarState::default();
+        let first = state.restart_with(|| fixture(40001, "first")).unwrap();
+        let previous_pid = match &*state.slot.lock().unwrap() {
+            SidecarSlot::Running(instance) => instance.child.as_ref().unwrap().id(),
+            _ => panic!("expected a running sidecar"),
+        };
+        let second = state
+            .restart_with(|| {
+                let alive = unsafe { libc::kill(previous_pid as libc::pid_t, 0) } == 0;
+                assert!(!alive);
+                fixture(40002, "second")
+            })
+            .unwrap();
+        assert_ne!(first.base_url, second.base_url);
+        assert_ne!(first.token, second.token);
+        assert_eq!(state.connection().unwrap().token, second.token);
+        assert!(state
+            .restart_with(|| Err("handshake failed".into()))
+            .is_err());
+        assert_eq!(state.connection().unwrap_err(), "handshake failed");
+        assert!(state.restart_with(|| fixture(40003, "third")).is_ok());
     }
 
     #[test]

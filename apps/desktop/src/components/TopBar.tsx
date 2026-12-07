@@ -28,6 +28,7 @@ import { Badge, Button, IconButton, SelectMenu, type SelectMenuOption } from "./
 
 export function TopBar() {
   const locale = useWorkspaceStore((s) => s.locale);
+  const connectionState = useWorkspaceStore((s) => s.connectionState);
   const workspace = useWorkspaceStore((s) => s.workspace);
   const repoStatus = useWorkspaceStore((s) => s.repoStatus);
   const wsConnected = useWorkspaceStore((s) => s.wsConnected);
@@ -68,12 +69,12 @@ export function TopBar() {
   const warningFindings = lintFindings.filter(
     (f) => f.severity === "warning" || f.severity === "error"
   );
-  const driftCanvasId = detail?.canvas.id === activeCanvasId && repoStatus?.bound && repoStatus.is_git_repo
+  const driftCanvasId = detail?.canvas.id === activeCanvasId && repoStatus?.bound && repoStatus.is_git_repo !== false
     ? activeCanvasId
     : null;
   const driftOpen = Boolean(driftCanvasId && driftSyncCanvasId === driftCanvasId);
   const driftWarningCount = (repoStatus?.stale_code_ref_count ?? 0) + (repoStatus?.missing_code_ref_count ?? 0);
-  const driftCount = driftWarningCount + (repoStatus?.dirty_files.length ?? 0);
+  const driftCount = driftWarningCount + (repoStatus?.dirty_files?.length ?? 0);
   const driftLabel = locale === "zh" ? "同步漂移" : "Drift Sync";
 
   useEffect(() => {
@@ -224,7 +225,7 @@ export function TopBar() {
                 <ChevronRight size={14} className="shrink-0 text-ink-faint" aria-hidden="true" />
               </span>
             ))}
-            <span className="truncate px-1 text-[13.5px] font-semibold text-ink-primary">
+            <span aria-current="page" className="truncate px-1 text-[13.5px] font-semibold text-ink-primary">
               {detail.canvas.title}
             </span>
           </nav>
@@ -317,7 +318,7 @@ export function TopBar() {
           </div>
         )}
 
-        {!wsConnected && (
+        {connectionState === "ready" && !wsConnected && (
           <span
             className="inline-flex h-8 items-center gap-1.5 rounded-sm border border-danger-border bg-danger-bg px-2.5 text-[13px] font-medium text-danger-ink"
             title={t.wsOffline}

@@ -4,11 +4,13 @@ import type {
   AttachmentModel,
   CanvasDetailResponse,
   CanvasLintResponse,
+  CanvasModel,
   CapsuleContract,
   DriftImpactSummary,
   EdgeModel,
   EdgeRelation,
   ExpandResult,
+  HierarchyEdgeItem,
   NodeKind,
   NodeModel,
   NodeProgress,
@@ -25,7 +27,41 @@ let wsRefreshDebounceTimer: number | null = null;
 const HISTORY_LIMIT = 30;
 type LayoutItem = Pick<ViewStateModel, "node_id" | "x" | "y" | "pinned_by_user" | "pinned_to_context">;
 type NodeFields = Pick<NodeModel, "kind" | "title" | "content" | "source_ref" | "status" | "progress" | "attachments" | "metadata">;
+export type NodeDraftFields = Pick<NodeModel, "kind" | "title" | "content" | "source_ref" | "progress">;
+export interface NodeEditTarget {
+  workspaceDir: string | null;
+  canvasId: string;
+  nodeId: string;
+}
+export interface NodeEditVersion {
+  node: NodeModel;
+  revision: number;
+}
 type EdgeFields = Pick<EdgeModel, "relation" | "rationale" | "status">;
+
+export function canvasBreadcrumbs(
+  canvasId: string,
+  canvases: CanvasModel[],
+  edges: HierarchyEdgeItem[] = [],
+  preferredParent?: string
+): Array<{ id: string; title: string }> {
+  const byId = new Map(canvases.map((canvas) => [canvas.id, canvas]));
+  const visited = new Set([canvasId]);
+  const crumbs: Array<{ id: string; title: string }> = [];
+  let child = canvasId;
+  while (true) {
+    const parents = edges
+      .filter((edge) => edge.source_canvas_id === child && !visited.has(edge.container_canvas_id))
+      .map((edge) => byId.get(edge.container_canvas_id))
+      .filter((canvas) => canvas !== undefined);
+    const parent = parents.find((canvas) => canvas.id === preferredParent) ?? parents[0];
+    if (!parent) break;
+    visited.add(parent.id);
+    crumbs.unshift({ id: parent.id, title: parent.title });
+    child = parent.id;
+  }
+  return crumbs;
+}
 type HistoryEntry =
   | { type: "node_create"; id: string }
   | { type: "node_update"; id: string; before: NodeFields; after: NodeFields }
@@ -145,7 +181,7 @@ interface CanvasState {
   redo: () => Promise<void>;
   reset: () => Promise<void>;
 
-  selectCanvas: (canvasId: string | null, opts?: { keepBreadcrumbs?: boolean }) => Promise<void>;
+  selectCanvas: (canvasId: string | null, opts?: { parentCanvasId?: string }) => Promise<void>;
   drillIntoCanvas: (targetCanvasId: string) => Promise<void>;
   navigateBreadcrumb: (canvasId: string) => Promise<void>;
   refreshActiveCanvas: () => Promise<void>;
@@ -178,6 +214,8 @@ interface CanvasState {
     progress?: NodeProgress | null;
     attachments?: AttachmentModel[];
   }) => Promise<NodeModel | null>;
+  loadNodeForEdit: (target: NodeEditTarget) => Promise<NodeEditVersion>;
+  saveNodeFields: (target: NodeEditTarget, base: NodeEditVersion, dirty: Partial<NodeDraftFields>) => Promise<NodeEditVersion>;
   archiveNode: (nodeId: string) => Promise<boolean>;
   attachNodeArtifact: (
     nodeId: string,
@@ -435,8 +473,7 @@ const createCanvasState = (
   },
 
   selectCanvas: async (canvasId, opts) => {
-    const { client, pushToast, refreshRepoStatus } = useWorkspaceStore.getState();
-    const keepBreadcrumbs = Boolean(opts?.keepBreadcrumbs);
+    const { client, workspace, canvases, pushToast, refreshRepoStatus } = useWorkspaceStore.getState();
     const reqSeq = ++selectCanvasRequestSeq;
     refreshCanvasRequestSeq += 1;
     refreshLintRequestSeq += 1;
@@ -461,7 +498,7 @@ const createCanvasState = (
     set((state) => ({
       activeCanvasId: canvasId,
       detail: canvasId === state.detail?.canvas.id ? state.detail : null,
-      breadcrumbs: keepBreadcrumbs ? state.breadcrumbs : [],
+      breadcrumbs: canvasBreadcrumbs(canvasId, canvases, workspace?.hierarchy_edges, opts?.parentCanvasId),
       loadingCanvas: true,
       selectedNodeId: null,
       nodeFocusRequest: null,
@@ -490,25 +527,13 @@ const createCanvasState = (
   drillIntoCanvas: async (targetCanvasId) => {
     const current = get().detail?.canvas;
     if (!current || current.id === targetCanvasId) return;
-    set((state) => {
-      const already = state.breadcrumbs.some((b) => b.id === current.id);
-      return {
-        breadcrumbs: already
-          ? state.breadcrumbs
-          : [...state.breadcrumbs, { id: current.id, title: current.title }],
-      };
-    });
-    await get().selectCanvas(targetCanvasId, { keepBreadcrumbs: true });
+    await get().selectCanvas(targetCanvasId, { parentCanvasId: current.id });
   },
 
   navigateBreadcrumb: async (canvasId) => {
-    set((state) => {
-      const idx = state.breadcrumbs.findIndex((b) => b.id === canvasId);
-      return {
-        breadcrumbs: idx >= 0 ? state.breadcrumbs.slice(0, idx) : [],
-      };
-    });
-    await get().selectCanvas(canvasId, { keepBreadcrumbs: true });
+    const crumbs = get().breadcrumbs;
+    const idx = crumbs.findIndex((b) => b.id === canvasId);
+    await get().selectCanvas(canvasId, { parentCanvasId: idx > 0 ? crumbs[idx - 1].id : undefined });
   },
 
   refreshActiveCanvas: async () => {
@@ -594,7 +619,7 @@ const createCanvasState = (
             history.record({ type: "node_update", id: result.node.id, before, after });
           }
         }
-        set({ selectedNodeId: result.node.id });
+        if (!payload.node_id) set({ selectedNodeId: result.node.id });
         void get().refreshLint();
       }
       return result.node;
@@ -602,6 +627,58 @@ const createCanvasState = (
       pushToast(err instanceof Error ? err.message : String(err), "error");
       return null;
     }
+  }),
+
+  loadNodeForEdit: async (target) => {
+    const { client, workspace } = useWorkspaceStore.getState();
+    if (!client || (workspace?.workspace_dir ?? null) !== target.workspaceDir) {
+      throw new Error("The project is no longer connected.");
+    }
+    const detail = await client.getCanvasDetail(target.canvasId);
+    const current = useWorkspaceStore.getState();
+    if (current.client !== client || (current.workspace?.workspace_dir ?? null) !== target.workspaceDir) {
+      throw new Error("The project changed while loading the node.");
+    }
+    const node = detail.nodes.find((item) => item.id === target.nodeId && item.status !== "archived");
+    if (!node) throw new Error("The node is unavailable.");
+    const currentDetail = history.currentDetail();
+    if (currentDetail?.canvas.id === target.canvasId && detail.canvas.working_rev >= currentDetail.canvas.working_rev) {
+      refreshCanvasRequestSeq += 1;
+      set({ detail });
+    }
+    return { node, revision: detail.canvas.working_rev };
+  },
+
+  saveNodeFields: (target, base, dirty) => history.write(async () => {
+    const { client, workspace } = useWorkspaceStore.getState();
+    if (!client || (workspace?.workspace_dir ?? null) !== target.workspaceDir) {
+      throw new Error("The project is no longer connected.");
+    }
+    const result = await client.upsertNode(target.canvasId, {
+      expected_rev: base.revision,
+      node_id: target.nodeId,
+      kind: base.node.kind,
+      title: base.node.title,
+      content: base.node.content,
+      source_ref: base.node.source_ref,
+      progress: base.node.progress,
+      status: base.node.status,
+      ...dirty,
+    });
+    const current = useWorkspaceStore.getState();
+    if (
+      current.client === client && (current.workspace?.workspace_dir ?? null) === target.workspaceDir &&
+      history.currentDetail()?.canvas.id === target.canvasId &&
+      history.applyNode(selectCanvasRequestSeq, result.node, result.working_rev)
+    ) {
+      const before = nodeFields(base.node);
+      const after = nodeFields(result.node);
+      if (!sameValue(before, after)) {
+        history.record({ type: "node_update", id: result.node.id, before, after });
+      }
+      void get().refreshLint();
+    }
+    return { node: result.node, revision: result.working_rev };
   }),
 
   archiveNode: async (nodeId) => {

@@ -119,6 +119,8 @@ describe("Code Mode Copilot", () => {
     streamCodingAgent: vi.fn<MemCanvasApiClient["streamCodingAgent"]>(),
     streamAgent: vi.fn<MemCanvasApiClient["streamAgent"]>(),
     cancelAgentRun: vi.fn<MemCanvasApiClient["cancelAgentRun"]>(),
+    approveAgentTool: vi.fn<MemCanvasApiClient["approveAgentTool"]>(),
+    answerAgentQuestion: vi.fn<MemCanvasApiClient["answerAgentQuestion"]>(),
     listWorktrees: vi.fn<MemCanvasApiClient["listWorktrees"]>(),
     cleanupWorktree: vi.fn<MemCanvasApiClient["cleanupWorktree"]>(),
     previewWorktreeMerge: vi.fn<MemCanvasApiClient["previewWorktreeMerge"]>(),
@@ -128,6 +130,7 @@ describe("Code Mode Copilot", () => {
     syncDrift: vi.fn(),
     getRepoStatus: vi.fn(),
     getCanvasDetail: vi.fn(),
+    listCanvasEvents: vi.fn(),
     lintCanvas: vi.fn(),
   };
 
@@ -185,6 +188,7 @@ describe("Code Mode Copilot", () => {
     });
     client.cancelAgentRun.mockResolvedValue({ run_id: runId, cancelled: true });
     client.getCanvasDetail.mockResolvedValue(detail);
+    client.listCanvasEvents.mockResolvedValue([]);
     client.getRepoStatus.mockResolvedValue(gitStatus);
     client.lintCanvas.mockResolvedValue(null);
     useInspectorStore.setState(useInspectorStore.getInitialState());
@@ -209,6 +213,56 @@ describe("Code Mode Copilot", () => {
     expect(screen.getByRole("textbox")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Safety mode" })).toBeInTheDocument();
     expect(client.listAgentRuns).toHaveBeenCalledWith(canvasId, 15);
+  });
+
+  it("keeps an Architect run, its approvals and questions live on a child canvas", async () => {
+    const child = { ...detail.canvas, id: "child", title: "Child" };
+    useWorkspaceStore.setState({
+      canvases: [detail.canvas, child],
+      workspace: {
+        ...workspace,
+        hierarchy_edges: [{
+          container_canvas_id: canvasId, source_canvas_id: child.id,
+          capsule_id: "cap", source_version: 1, target_node_id: "mounted",
+        }],
+      },
+    });
+    client.getCanvasDetail.mockImplementation(async (id) =>
+      id === child.id ? { ...detail, canvas: child, nodes: [] } : detail);
+    let emit!: Parameters<MemCanvasApiClient["streamAgent"]>[2];
+    let streamSignal: AbortSignal | undefined;
+    client.streamAgent.mockImplementation((_canvas, _request, onEvent, signal) => {
+      emit = onEvent;
+      streamSignal = signal;
+      return new Promise((resolve) => signal?.addEventListener("abort", () => resolve()));
+    });
+    render(<RightInspector />);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Map the project" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Run$/ }));
+    act(() => emit(event("run.started")));
+    act(() => emit(event("tool.approval_required", {
+      approval_id: "approval", call_id: "tool", name: "upsert_node", args: {},
+    })));
+    await act(async () => useCanvasStore.getState().selectCanvas(child.id));
+    expect(screen.getByText("Run started on Project")).toBeVisible();
+    expect(useCanvasStore.getState().breadcrumbs).toEqual([{ id: canvasId, title: "Project" }]);
+    expect(streamSignal?.aborted).toBe(false);
+    expect(client.cancelAgentRun).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Approve$/ }));
+    await waitFor(() => expect(client.approveAgentTool).toHaveBeenCalledWith(runId, expect.objectContaining({
+      approval_id: "approval", approved: true,
+    })));
+    act(() => emit(event("tool.question_required", {
+      question_id: "question", call_id: "ask", questions: [{ question: "Continue?", options: [{ label: "Yes" }] }],
+    })));
+    fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+    await waitFor(() => expect(client.answerAgentQuestion).toHaveBeenCalledWith(runId, expect.objectContaining({
+      question_id: "question", skipped: true,
+    })));
+    fireEvent.click(screen.getByRole("button", { name: "Return to run canvas" }));
+    await waitFor(() => expect(useCanvasStore.getState().detail?.canvas.id).toBe(canvasId));
+    expect(streamSignal?.aborted).toBe(false);
   });
 
   it.each([
@@ -339,7 +393,10 @@ describe("Code Mode Copilot", () => {
     render(<AgentRunTab />);
     fireEvent.click(screen.getByRole("button", { name: "Run" }));
     expect(screen.getByText("Inspecting source.")).toBeVisible();
-    expect(useInspectorStore.getState()).toMatchObject({ activeRunId: runId, streamingReasoning: "Checking constraints." });
+    expect(useInspectorStore.getState()).toMatchObject({
+      runScope: { workspaceDir: workspace.workspace_dir, canvasId, runId },
+      streamingReasoning: "Checking constraints.",
+    });
     if (status === "cancelled") {
       fireEvent.click(screen.getByRole("button", { name: "Stop" }));
       expect(client.cancelAgentRun).toHaveBeenCalledWith(runId);

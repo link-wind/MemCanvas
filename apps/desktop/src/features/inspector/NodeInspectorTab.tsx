@@ -17,14 +17,13 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import type {
   AttachmentModel,
   CodePreviewResponse,
   CodeSymbolsImpactResponse,
   EdgeRelation,
-  NodeKind,
   NodeProgress,
 } from "../../api/types";
 import {
@@ -41,6 +40,7 @@ import { NodeKindPicker } from "../../components/NodeKindPicker";
 import { TRANSLATIONS } from "../../i18n/translations";
 import { isTauriRuntime, openExternalUrl, openProjectPdf } from "../../platform/bridge";
 import { SafeHtmlFrame } from "./SafeHtmlFrame";
+import { useNodeDraft } from "./useNodeDraft";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import { useInspectorStore } from "../../stores/useInspectorStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
@@ -67,7 +67,7 @@ const PROGRESS_DOT: Record<NodeProgress, string> = {
 export function NodeInspectorTab() {
   const locale = useWorkspaceStore((s) => s.locale);
   const client = useWorkspaceStore((s) => s.client);
-  const gitBound = useWorkspaceStore((s) => Boolean(s.repoStatus?.bound && s.repoStatus.is_git_repo));
+  const gitBound = useWorkspaceStore((s) => Boolean(s.repoStatus?.bound && s.repoStatus.is_git_repo !== false));
   const workspaceDir = useWorkspaceStore((s) => s.workspace?.workspace_dir ?? "");
   const capsules = useWorkspaceStore((s) => s.capsules);
   const pushToast = useWorkspaceStore((s) => s.pushToast);
@@ -77,7 +77,6 @@ export function NodeInspectorTab() {
   const selectedNodeId = useCanvasStore((s) => s.selectedNodeId);
   const focusTitleToken = useCanvasStore((s) => s.focusTitleToken);
   const setSelectedNodeId = useCanvasStore((s) => s.setSelectedNodeId);
-  const upsertNode = useCanvasStore((s) => s.upsertNode);
   const archiveNode = useCanvasStore((s) => s.archiveNode);
   const importCapsule = useCanvasStore((s) => s.importCapsule);
   const attachNodeArtifact = useCanvasStore((s) => s.attachNodeArtifact);
@@ -155,13 +154,11 @@ export function NodeInspectorTab() {
     });
   }, [detail, activeNodes, selectedNode]);
 
-  const [editKind, setEditKind] = useState<NodeKind>("module");
-  const [editProgress, setEditProgress] = useState<"" | NodeProgress>("");
-  const [editTitle, setEditTitle] = useState("");
-  const [editContent, setEditContent] = useState("");
-  const [editSourceRef, setEditSourceRef] = useState("");
-  const [showSourceField, setShowSourceField] = useState(false);
-  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">("idle");
+  const { fields, state: saveState, edit, flush, retry, reload } = useNodeDraft(
+    workspaceDir || null, detail?.canvas.id, detail?.canvas.working_rev ?? 0, selectedNode
+  );
+  const [sourceEditing, setShowSourceField] = useState(false);
+  const showSourceField = sourceEditing || Boolean(fields?.source_ref);
 
   // Attachment preview & mount state
   const [codePreviews, setCodePreviews] = useState<Record<string, CodePreviewResponse>>({});
@@ -179,33 +176,12 @@ export function NodeInspectorTab() {
   const [upgradingCapsule, setUpgradingCapsule] = useState(false);
 
   const titleInputRef = useRef<HTMLInputElement | null>(null);
-  const contentInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const autosaveTimerRef = useRef<number | null>(null);
-  const hydratedNodeIdRef = useRef<string | null>(null);
-
   useEffect(() => {
-    if (!selectedNode) return;
-    const switchedNode = hydratedNodeIdRef.current !== selectedNode.id;
-    hydratedNodeIdRef.current = selectedNode.id;
-    setEditKind(selectedNode.kind);
-    setEditProgress(selectedNode.progress ?? "");
-
-    const activeEl = typeof document !== "undefined" ? document.activeElement : null;
-    if (switchedNode || activeEl !== titleInputRef.current) {
-      setEditTitle(selectedNode.title);
-    }
-    if (switchedNode || activeEl !== contentInputRef.current) {
-      setEditContent(selectedNode.content);
-    }
-    if (switchedNode) {
-      setEditSourceRef(selectedNode.source_ref ?? "");
-      setShowSourceField(Boolean(selectedNode.source_ref));
-      setSaveState("idle");
-      setCodePreviews({});
-      setSymbolImpacts({});
-      setConfirmArchive(false);
-    }
-  }, [selectedNode]);
+    setShowSourceField(false);
+    setCodePreviews({});
+    setSymbolImpacts({});
+    setConfirmArchive(false);
+  }, [selectedNodeId]);
 
   useEffect(() => {
     if (focusTitleToken > 0 && titleInputRef.current) {
@@ -214,68 +190,10 @@ export function NodeInspectorTab() {
     }
   }, [focusTitleToken]);
 
-  const persistNow = useCallback(
-    async (overrides?: {
-      kind?: NodeKind;
-      progress?: "" | NodeProgress;
-      title?: string;
-      content?: string;
-      sourceRef?: string;
-    }) => {
-      if (!selectedNode || selectedNode.kind === "capsule") return;
-      const nextKind = overrides?.kind ?? editKind;
-      const nextProgress = overrides?.progress ?? editProgress;
-      const nextTitle = (overrides?.title ?? editTitle).trim();
-      const nextContent = overrides?.content ?? editContent;
-      const nextSource = (overrides?.sourceRef ?? editSourceRef).trim();
-      if (!nextTitle) return;
-
-      const changed =
-        nextKind !== selectedNode.kind ||
-        nextProgress !== (selectedNode.progress ?? "") ||
-        nextTitle !== selectedNode.title ||
-        nextContent !== selectedNode.content ||
-        nextSource !== (selectedNode.source_ref ?? "");
-      if (!changed) return;
-
-      setSaveState("saving");
-      const updated = await upsertNode({
-        node_id: selectedNode.id,
-        kind: nextKind,
-        progress: nextProgress || null,
-        title: nextTitle,
-        content: nextContent,
-        source_ref: nextSource || null,
-      });
-      if (updated) {
-        setSaveState("saved");
-        window.setTimeout(() => setSaveState((s) => (s === "saved" ? "idle" : s)), 1400);
-      } else {
-        setSaveState("idle");
-      }
-    },
-    [selectedNode, editKind, editProgress, editTitle, editContent, editSourceRef, upsertNode]
-  );
-
-  // 500ms debounced autosave on text edits
-  useEffect(() => {
-    if (!selectedNode || hydratedNodeIdRef.current !== selectedNode.id) return;
-    const isDirty =
-      editTitle !== selectedNode.title ||
-      editContent !== selectedNode.content ||
-      editSourceRef !== (selectedNode.source_ref ?? "");
-    if (!isDirty) return;
-
-    if (autosaveTimerRef.current !== null) window.clearTimeout(autosaveTimerRef.current);
-    autosaveTimerRef.current = window.setTimeout(() => {
-      void persistNow();
-    }, 500);
-    return () => {
-      if (autosaveTimerRef.current !== null) window.clearTimeout(autosaveTimerRef.current);
-    };
-  }, [selectedNode, editTitle, editContent, editSourceRef, persistNow]);
-
-  if (!detail || !selectedNode) return null;
+  if (!detail || !selectedNode || !fields) return null;
+  const { kind: editKind, progress, title: editTitle, content: editContent } = fields;
+  const editProgress = progress ?? "";
+  const editSourceRef = fields.source_ref ?? "";
 
   const attachments = selectedNode.attachments ?? [];
   const staleFindings = (lintResult?.findings ?? []).filter(
@@ -496,10 +414,7 @@ export function NodeInspectorTab() {
                 key={selectedNode.id}
                 locale={locale}
                 kind={editKind}
-                onChange={(kind) => {
-                  setEditKind(kind);
-                  void persistNow({ kind });
-                }}
+                onChange={(kind) => edit("kind", kind, true)}
               />
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
@@ -507,10 +422,7 @@ export function NodeInspectorTab() {
                     ariaLabel="Progress"
                     value={editProgress}
                     options={progressOptions}
-                    onSelect={(p) => {
-                      setEditProgress(p);
-                      void persistNow({ progress: p });
-                    }}
+                    onSelect={(p) => edit("progress", p || null, true)}
                     size="sm"
                     variant="subtle"
                   />
@@ -550,6 +462,24 @@ export function NodeInspectorTab() {
             </div>
           )}
 
+          {(saveState === "conflict" || saveState === "error" || saveState === "invalid") && (
+            <div className="space-y-2 rounded-sm border border-warning-border bg-warning-bg p-2.5 text-xs text-warning-ink">
+              <p role="alert" className="m-0">
+                {saveState === "conflict"
+                  ? (locale === "zh" ? "画布版本已变化，草稿仍在。可用最新版本重试保存，或重新载入已保存的内容。" : "The canvas changed. Your draft is kept. Retry on the latest revision or reload the saved version.")
+                  : saveState === "invalid"
+                    ? (locale === "zh" ? "请输入节点标题后保存。" : "Enter a node title to save.")
+                    : (locale === "zh" ? "保存失败，草稿仍在。" : "Save failed. Your draft is kept.")}
+              </p>
+              {saveState !== "invalid" && (
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" onClick={retry}>{locale === "zh" ? "重试保存" : "Retry save"}</Button>
+                  <Button size="sm" variant="ghost" onClick={reload}>{locale === "zh" ? "重新载入" : "Reload saved version"}</Button>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Borderless Inline Editable Title & Description */}
           <div className="space-y-1.5">
             <label htmlFor="node-insp-title" className="sr-only">
@@ -560,8 +490,8 @@ export function NodeInspectorTab() {
               id="node-insp-title"
               value={editTitle}
               readOnly={selectedNode.kind === "capsule"}
-              onChange={(e) => setEditTitle(e.target.value)}
-              onBlur={() => void persistNow()}
+              onChange={(e) => edit("title", e.target.value)}
+              onBlur={flush}
               placeholder={t.nodeTitlePlaceholder}
               className="w-[calc(100%+12px)] -mx-1.5 rounded-sm border border-transparent bg-transparent px-1.5 py-1 text-base font-semibold text-ink-primary transition-colors hover:bg-surface-subtle focus:border-border-default focus:bg-surface read-only:cursor-default read-only:hover:bg-transparent"
             />
@@ -570,13 +500,12 @@ export function NodeInspectorTab() {
               {t.fieldContent}
             </label>
             <textarea
-              ref={contentInputRef}
               id="node-insp-content"
               rows={3}
               value={editContent}
               readOnly={selectedNode.kind === "capsule"}
-              onChange={(e) => setEditContent(e.target.value)}
-              onBlur={() => void persistNow()}
+              onChange={(e) => edit("content", e.target.value)}
+              onBlur={flush}
               placeholder={locale === "zh" ? "补充说明..." : "Add notes..."}
               className="w-[calc(100%+12px)] -mx-1.5 resize-y rounded-sm border border-transparent bg-transparent px-1.5 py-1 text-sm leading-relaxed text-ink-secondary transition-colors hover:bg-surface-subtle focus:border-border-default focus:bg-surface read-only:cursor-default read-only:hover:bg-transparent"
             />
@@ -586,8 +515,8 @@ export function NodeInspectorTab() {
             <div className="flex items-center gap-1.5">
               <Input
                 value={editSourceRef}
-                onChange={(e) => setEditSourceRef(e.target.value)}
-                onBlur={() => void persistNow()}
+                onChange={(e) => edit("source_ref", e.target.value)}
+                onBlur={flush}
                 placeholder="doc#chunk / URL"
                 className="h-8 flex-1 font-mono text-xs"
               />

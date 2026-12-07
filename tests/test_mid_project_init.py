@@ -377,6 +377,67 @@ def test_ai_onboarding_agent_reads_repo_and_enriches_canvas(tmp_path: Path) -> N
         assert "Billing checkout depends on auth token verification." in memory_text
 
 
+def test_docs_project_without_git_respects_root_ignore_patterns(tmp_path: Path) -> None:
+    project = tmp_path / "notes"
+    entries = {
+        "PRD.md": "# Product plan\nRoadmap sentinel\n",
+        "docs/draft.md": "Roadmap sentinel\n",
+        "docs/approved/draft.md": "Roadmap sentinel\n",
+        "draft.md": "Roadmap sentinel\n",
+        "benchmarks/noise.py": "Roadmap sentinel\n",
+        "experiments/noise.py": "Roadmap sentinel\n",
+        "excluded/keep.md": "Roadmap sentinel\n",
+        "docs/.pytest_cache/noise.py": "Roadmap sentinel\n",
+        "docs/.ruff_cache/noise.py": "Roadmap sentinel\n",
+        "docs/.mypy_cache/noise.py": "Roadmap sentinel\n",
+        "docs/__pycache__/noise.py": "Roadmap sentinel\n",
+        "docs/node_modules/noise.py": "Roadmap sentinel\n",
+        "docs/dist/noise.py": "Roadmap sentinel\n",
+        "docs/build/noise.py": "Roadmap sentinel\n",
+        "docs/target/noise.py": "Roadmap sentinel\n",
+        "docs/.venv/noise.py": "Roadmap sentinel\n",
+        "docs/.memcanvas/noise.py": "Roadmap sentinel\n",
+        ".gitignore": "!\n/docs/**/draft.md\n!docs/approved/draft.md\n"
+        "benchmarks/\nexperiments/\nexcluded/\n!excluded/keep.md\n",
+    }
+    for name, content in entries.items():
+        path = project / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+    expected_docs = {"PRD.md", "docs/approved/draft.md", "draft.md"}
+    app = create_app(tmp_path / "workspace")
+    with TestClient(app) as client:
+        bound = client.post("/api/workspace/bind-repo", json={"repo_root": str(project)})
+        assert bound.status_code == 200
+        assert bound.json()["bound"] and bound.json()["is_git_repo"] is False
+        initialized = client.post("/api/canvases/init-from-repo", json={})
+        assert initialized.status_code == 200
+        assert initialized.json()["effective_mode"] == "existing"
+
+        imported = client.post("/api/workspace/import-repo", json={"repo_root": str(project)})
+        assert imported.status_code == 200
+        data = imported.json()
+        assert data["bound"] and data["is_git_repo"] is False
+        assert data["init"]["scan"]["scanned_file_count"] == len(expected_docs)
+        assert set(data["init"]["scan"]["documents"]) == expected_docs
+        assert data["init"]["scan"]["modules"] == []
+        status = client.get("/api/workspace/repo-status").json()
+        assert status["bound"] and status["is_git_repo"] is False
+        assert status["branch"] == "" and status["dirty_files"] == []
+
+        tools = {
+            tool.spec.name: tool.handler
+            for tool in build_desktop_acquisition_tools(app.state.memcanvas)
+        }
+        listing = tools["list_repo_files"]("human", {})
+        assert set(listing["files"]) == expected_docs | {".gitignore"}
+        prd = tools["read_repo_file"]("human", {"path": "PRD.md"})
+        assert "Roadmap sentinel" in prd["content"]
+        search = tools["search_repo_code"]("human", {"query": "Roadmap sentinel"})
+        assert {hit["path"] for hit in search["hits"]} == expected_docs
+
+
 def test_token_budget_exceeded_still_synthesizes_over_tool_narration_and_nudges(
     tmp_path: Path,
 ) -> None:

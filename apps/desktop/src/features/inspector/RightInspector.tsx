@@ -9,8 +9,9 @@ export function RightInspector() {
   const selectedNodeId = useCanvasStore((s) => s.selectedNodeId);
   const detail = useCanvasStore((s) => s.detail);
   const rightPanelMode = useInspectorStore((s) => s.rightPanelMode);
+  const agentRunning = useInspectorStore((s) => s.agentRunning);
 
-  if (!rightSidebarOpen || !detail) return null;
+  if (!rightSidebarOpen || (!detail && !agentRunning)) return null;
 
   const showNodeDetails = Boolean(selectedNodeId) && rightPanelMode === "auto";
 

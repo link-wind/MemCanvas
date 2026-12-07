@@ -48,7 +48,7 @@ function WorktreeActions({ runId }: { runId: string }) {
   const cleanupWorktree = useWorkspaceStore((s) => s.cleanupWorktree);
   const mergeWorktree = useWorkspaceStore((s) => s.mergeWorktree);
   const pushToast = useWorkspaceStore((s) => s.pushToast);
-  const activeRunId = useInspectorStore((s) => s.activeRunId);
+  const activeRunId = useInspectorStore((s) => s.runScope?.runId);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [preview, setPreview] = useState<WorktreeMergePreview | null>(null);

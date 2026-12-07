@@ -8,12 +8,14 @@ import os
 import re
 import stat
 import tokenize
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from pydantic import BaseModel, Field
+
+from memcanvas.engine.project_files import root_gitignore
 
 _JS_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mts", ".mjs")
 _LANGUAGES = dict.fromkeys(_JS_EXTENSIONS, "typescript")
@@ -448,12 +450,15 @@ def _ignored(path: str, patterns: Sequence[str]) -> bool:
     )
 
 
-def _source_files(root: Path, patterns: Sequence[str]) -> Iterator[str]:
+def _source_files(
+    root: Path, patterns: Sequence[str], git_ignored: Callable[..., bool]
+) -> Iterator[str]:
     for dirpath, dirs, files in os.walk(root, followlinks=False):
         directory = Path(dirpath)
         dirs[:] = sorted(
             name for name in dirs
             if not _ignored((directory / name).relative_to(root).as_posix(), patterns)
+            and not git_ignored((directory / name).relative_to(root).as_posix(), directory=True)
             and not (directory / name).is_symlink()
         )
         for name in sorted(files):
@@ -462,6 +467,7 @@ def _source_files(root: Path, patterns: Sequence[str]) -> Iterator[str]:
             if (
                 candidate.suffix in _LANGUAGES
                 and not _ignored(relative, patterns)
+                and not git_ignored(relative)
                 and not candidate.is_symlink()
                 and candidate.is_file()
             ):
@@ -476,9 +482,10 @@ def build_repo_symbol_graph(
         raise ValueError("max_files must be non-negative")
     root = repo_root.resolve()
     patterns = ignored_globs or ()
+    git_ignored = root_gitignore(root)
     files: dict[str, FileSymbolSummary] = {}
     truncated = False
-    for relative in _source_files(root, patterns):
+    for relative in _source_files(root, patterns, git_ignored):
         if len(files) >= max_files:
             truncated = True
             break
@@ -486,7 +493,10 @@ def build_repo_symbol_graph(
 
     importers: dict[str, list[str]] = {}
     for relative, summary in sorted(files.items()):
-        summary.imports = [target for target in summary.imports if not _ignored(target, patterns)]
+        summary.imports = [
+            target for target in summary.imports
+            if not _ignored(target, patterns) and not git_ignored(target)
+        ]
         for target in summary.imports:
             importers.setdefault(target, []).append(relative)
     return {

@@ -149,6 +149,19 @@ describe("canvas undo and redo", () => {
     useCanvasStore.setState({ activeCanvasId: "c_demo", detail: structuredClone(mockDetail) });
   });
 
+  it("preserves a later selection when an existing-node upsert resolves", async () => {
+    const updated = { ...mockDetail.nodes[0], title: "New title" };
+    let finish!: (result: { node: NodeModel; working_rev: number }) => void;
+    api.upsertNode.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    state().setSelectedNodeId(nodeId);
+    const saving = state().upsertNode({ node_id: nodeId, kind: updated.kind, title: updated.title, content: updated.content });
+    state().setSelectedNodeId("cl_1");
+    finish({ node: updated, working_rev: 4 });
+    await saving;
+    expect(state().selectedNodeId).toBe("cl_1");
+    expect(state().detail?.nodes[0].title).toBe("New title");
+  });
+
   it("archives and restores a new node using the current revision", async () => {
     const created = { ...mockDetail.nodes[0], id: "new-node", title: "New" };
     const archived: NodeModel = { ...created, status: "archived" };

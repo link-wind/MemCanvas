@@ -352,7 +352,7 @@ def create_app(
         return state.workspace_info()
 
     @app.get("/api/workspace/tree")
-    def get_workspace_tree() -> dict[str, Any]:
+    def get_workspace_tree(include_search: bool = False) -> dict[str, Any]:
         ws = state.workspace
         canvases_payload: list[dict[str, Any]] = []
         for cvs in ws.store.list_canvases():
@@ -393,6 +393,14 @@ def create_app(
                             "progress": n.progress,
                             "capsule_id": n.metadata.get("capsule_id"),
                             "attachment_count": len(n.attachments),
+                            **(
+                                {
+                                    "content": n.content,
+                                    "attachment_paths": [att.uri for att in n.attachments],
+                                }
+                                if include_search
+                                else {}
+                            ),
                         }
                         for n in nodes
                     ],
@@ -982,11 +990,19 @@ def create_app(
 
     @app.get("/api/capsules/{capsule_id}")
     def get_capsule(capsule_id: str) -> dict[str, Any]:
-        cap = state.workspace.store.get_capsule(capsule_id)
-        snap = state.workspace.store.get_snapshot(cap.source_canvas_id, cap.source_version)
+        store = state.workspace.store
+        cap = store.get_capsule(capsule_id)
+        snap = store.get_snapshot(cap.source_canvas_id, cap.source_version)
+        caveat_titles = {}
+        for ref in cap.system_caveat_refs:
+            try:
+                caveat_titles[ref] = store.resolve_node_ref(ref).title
+            except (NotFoundError, InvalidReferenceError):
+                continue
         return {
             "capsule": cap.model_dump(mode="json"),
             "snapshot": snap.model_dump(mode="json"),
+            "caveat_titles": caveat_titles,
         }
 
     @app.post("/api/capsules/{capsule_id}/expand")

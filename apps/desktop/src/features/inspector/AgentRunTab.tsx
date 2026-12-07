@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
+import type { NodeModel } from "../../api/types";
 import { Button, cn, IconButton, SegmentedControl, SelectMenu } from "../../components/ui";
 import { TRANSLATIONS } from "../../i18n/translations";
 import { useCanvasStore } from "../../stores/useCanvasStore";
@@ -39,15 +40,17 @@ import { QuestionOptionCard } from "./QuestionOptionCard";
 
 export function AgentRunTab() {
   const locale = useWorkspaceStore((s) => s.locale);
+  const client = useWorkspaceStore((s) => s.client);
   const providers = useWorkspaceStore((s) => s.providers);
   const selectedProvider = useWorkspaceStore((s) => s.selectedProvider);
   const selectProvider = useWorkspaceStore((s) => s.selectProvider);
   const models = useWorkspaceStore((s) => s.models);
   const pushToast = useWorkspaceStore((s) => s.pushToast);
-  const gitBound = useWorkspaceStore((s) => Boolean(s.repoStatus?.bound && s.repoStatus.is_git_repo));
+  const gitBound = useWorkspaceStore((s) => Boolean(s.repoStatus?.bound && s.repoStatus.is_git_repo !== false));
   const codingAgents = useWorkspaceStore((s) => s.codingAgents);
 
   const activeCanvasId = useCanvasStore((s) => s.activeCanvasId);
+  const selectCanvas = useCanvasStore((s) => s.selectCanvas);
   const detail = useCanvasStore((s) => s.detail);
   const selectedNodeId = useCanvasStore((s) => s.selectedNodeId);
   const setSelectedNodeId = useCanvasStore((s) => s.setSelectedNodeId);
@@ -57,8 +60,9 @@ export function AgentRunTab() {
   const selectedModel = useInspectorStore((s) => s.selectedModel);
   const agentPrompt = useInspectorStore((s) => s.agentPrompt);
   const activeRunPrompt = useInspectorStore((s) => s.activeRunPrompt);
-  const activeRunId = useInspectorStore((s) => s.activeRunId);
   const agentRunning = useInspectorStore((s) => s.agentRunning);
+  const runScope = useInspectorStore((s) => s.runScope);
+  const activeRunId = runScope?.runId;
   const copilotMode = useInspectorStore((s) => s.copilotMode);
   const selectedCodingAgent = useInspectorStore((s) => s.selectedCodingAgent);
   const liveCodingSummary = useInspectorStore((s) => s.liveCodingSummary);
@@ -88,6 +92,22 @@ export function AgentRunTab() {
   const t = TRANSLATIONS[locale];
   const [promptExpanded, setPromptExpanded] = useState(false);
   const [copiedAnswer, setCopiedAnswer] = useState(false);
+  const [remoteApproval, setRemoteApproval] = useState<{
+    approvalId: string;
+    nodes: NodeModel[];
+  } | null>(null);
+
+  const approvalCanvasId = runScope?.canvasId;
+  const detailCanvasId = detail?.canvas.id;
+  const approvalId = pendingApproval?.approval_id;
+  useEffect(() => {
+    if (!client || !approvalId || !approvalCanvasId || approvalCanvasId === detailCanvasId) return;
+    let current = true;
+    void client.getCanvasDetail(approvalCanvasId).then(({ nodes }) => {
+      if (current) setRemoteApproval({ approvalId, nodes: nodes.filter((node) => node.status !== "archived") });
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [client, approvalId, approvalCanvasId, detailCanvasId]);
 
   useEffect(() => {
     if (activeCanvasId && !useInspectorStore.getState().agentRunning) {
@@ -119,11 +139,11 @@ export function AgentRunTab() {
   );
 
   const zh = locale === "zh";
-  const isCode = gitBound && copilotMode === "code";
+  const isCode = agentRunning && runScope ? runScope.mode === "code" : gitBound && copilotMode === "code";
   const selectedRecord = !draftMode ? runHistory[activeRunIndex] : undefined;
   const savedCodingSummary = selectedRecord?.result.coding_summary ?? selectedRecord?.result.cost?.coding_summary;
   const recordMode = selectedRecord?.mode ?? (savedCodingSummary ? "code" : "architect");
-  const activeRecord = recordMode === copilotMode ? selectedRecord : undefined;
+  const activeRecord = recordMode === (isCode ? "code" : "architect") ? selectedRecord : undefined;
   const codingSummary = isCode && !draftMode ? liveCodingSummary ?? savedCodingSummary : null;
   const summaryCard = codingSummary && (
     <CodingSummaryCard key={activeRecord?.id ?? activeRunId} summary={codingSummary} status={activeRecord?.status} />
@@ -383,8 +403,17 @@ export function AgentRunTab() {
     <div className="flex min-h-0 flex-1 flex-col">
       {header}
 
-      {/* Single Clean Tab-Free Vertical Flow */}
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3.5">
+        {agentRunning && runScope && runScope.canvasId !== activeCanvasId && (
+          <div className="flex items-center justify-between gap-2 rounded-md border border-border-subtle bg-surface-subtle px-3 py-2">
+            <p role="status" className="m-0 min-w-0 truncate text-xs text-ink-secondary" title={runScope.canvasTitle}>
+              {zh ? `运行所在画布 · ${runScope.canvasTitle}` : `Run started on ${runScope.canvasTitle}`}
+            </p>
+            <Button size="sm" className="shrink-0" onClick={() => void selectCanvas(runScope.canvasId)}>
+              {zh ? "返回运行画布" : "Return to run canvas"}
+            </Button>
+          </div>
+        )}
         {isCode && !agentRunning && <CodeModeControls />}
         {isCode && <ManagedWorktrees summaryRunId={codingSummary?.worktree_run_id} />}
         {hasSessionView ? (
@@ -624,7 +653,9 @@ export function AgentRunTab() {
       ) : pendingApproval ? (
         <ApprovalReviewCard
           pending={pendingApproval}
-          nodes={activeNodes}
+          nodes={approvalCanvasId && approvalCanvasId !== detailCanvasId
+            ? (remoteApproval?.approvalId === approvalId ? remoteApproval?.nodes ?? [] : [])
+            : activeNodes}
           locale={locale}
           onRespond={respondApproval}
         />

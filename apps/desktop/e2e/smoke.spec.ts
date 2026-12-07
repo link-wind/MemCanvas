@@ -181,7 +181,7 @@ test.afterAll(async ({}, testInfo) => {
   }
 });
 
-test("repository canvas, workspace settings, drift and a live coding run", async ({ page }) => {
+test("repository canvas, workspace settings, drift and a live coding run", async ({ page, request }) => {
   const nodes = page.locator(".react-flow__node");
   const addedNode = nodes.getByText(addedNodeTitle, { exact: true });
   const settings = page.getByRole("dialog", { name: "Settings" });
@@ -237,6 +237,45 @@ test("repository canvas, workspace settings, drift and a live coding run", async
     await expect(inspector.locator("summary").filter({ hasText: "More types" })).toContainText("Reference");
     await sidebar.getByRole("tab", { name: "Canvases" }).click();
     await inspector.getByRole("button", { name: "Agent", exact: true }).click();
+  });
+
+  await test.step("use Cmd+K to center a matching node on another canvas", async () => {
+    const response = await request.get(`${baseURL}/api/workspace/tree`);
+    const tree = await response.json() as {
+      canvases: Array<{ id: string; title: string; nodes: Array<{ id: string; title: string }> }>;
+    };
+    const target = tree.canvases.find((canvas) => canvas.title === canvasTitle)!;
+    const node = target.nodes.find((item) => item.title === addedNodeTitle)!;
+    const detail = await (await request.get(`${baseURL}/api/canvases/${target.id}`)).json();
+    const edited = await request.post(`${baseURL}/api/canvases/${target.id}/nodes`, {
+      data: {
+        expected_rev: detail.canvas.working_rev, node_id: node.id, kind: "reference",
+        title: node.title, content: "viewport-index-term",
+      },
+    });
+    await expect(edited).toBeOK();
+    const positioned = await request.put(`${baseURL}/api/canvases/${target.id}/view-state`, {
+      data: { items: [{ node_id: node.id, x: 3200, y: 2400, pinned_by_user: true }] },
+    });
+    await expect(positioned).toBeOK();
+    const sidebar = page.getByRole("complementary", { name: "Canvases" });
+    await sidebar.getByRole("button", { name: /^主架构画布/ }).click();
+    await page.keyboard.press("Control+k");
+    const search = page.getByRole("combobox", { name: "Search nodes, canvases, or commands..." });
+    await expect(search).toBeFocused();
+    await page.keyboard.type("viewport-index-term");
+    await expect(page.getByRole("option", { name: new RegExp(addedNodeTitle) })).toBeVisible();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("complementary", { name: "Node details" })).toBeVisible();
+    await expect(async () => {
+      const card = await nodes.filter({ hasText: addedNodeTitle }).boundingBox();
+      const viewport = await page.locator(".react-flow").boundingBox();
+      expect(card && viewport).toBeTruthy();
+      expect(Math.abs(card!.x + card!.width / 2 - (viewport!.x + viewport!.width / 2))).toBeLessThan(35);
+      expect(Math.abs(card!.y + card!.height / 2 - (viewport!.y + viewport!.height / 2))).toBeLessThan(35);
+    }).toPass();
+    await page.getByRole("complementary", { name: "Node details" }).getByRole("button", { name: "Agent", exact: true }).click();
   });
 
   await test.step("persist project memory and download Markdown and ZIP", async () => {
@@ -312,7 +351,8 @@ test("repository canvas, workspace settings, drift and a live coding run", async
     const sidebar = page.getByRole("complementary", { name: "Canvases" });
     await sidebar.getByRole("button", { name: /^主架构画布/ }).click();
     await expect(copilot.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
-    await sidebar.getByRole("button", { name: new RegExp(`^${canvasTitle}`) }).click();
+    await expect(copilot.getByText(`Run started on ${canvasTitle}`)).toBeVisible();
+    await copilot.getByRole("button", { name: "Return to run canvas" }).click();
     await writeFile(releaseFile, "");
 
     const summary = copilot.getByRole("region", { name: "Coding result" });
@@ -361,4 +401,13 @@ test("opens a regular folder and previews an uploaded asset without showing Git 
   await preview.getByRole("button", { name: "Close dialog" }).click();
   await sidebar.getByRole("button", { name: "Add to canvas" }).click();
   await expect(page.locator(".react-flow__node").getByText("review.ts", { exact: true }).first()).toBeVisible();
+
+  await page.setViewportSize({ width: 1024, height: 720 });
+  await expect(sidebar).toBeHidden();
+  await page.getByRole("button", { name: "Toggle left sidebar" }).click();
+  await expect(sidebar).toBeVisible();
+  await expect(page.getByRole("complementary", { name: /Node details|Agent copilot/ })).toBeHidden();
+  await page.getByRole("button", { name: "Toggle right panel" }).click();
+  await expect(sidebar).toBeHidden();
+  await expect(page.getByRole("complementary", { name: /Node details|Agent copilot/ })).toBeVisible();
 });
