@@ -20,6 +20,7 @@ from memcanvas.engine.artifacts import (
     default_allowed_code_roots,
     hydrate_code_ref_attachment,
 )
+from memcanvas.engine.repo_sync import analyze_canvas_drift
 from memcanvas.runtime.protocol import ToolSpec
 from memcanvas.runtime.toolsets import RegisteredTool
 
@@ -455,6 +456,9 @@ def build_desktop_acquisition_tools(
             "note": note,
         }
 
+    def _sync_drift(agent_id: str, args: dict[str, Any]) -> dict[str, Any]:
+        return analyze_canvas_drift(bound_ws, bound_dir, agent_id, str(args["canvas_id"]))
+
     def _ask_user_fallback(_agent_id: str, args: dict[str, Any]) -> dict[str, Any]:
         return {
             "answers": [],
@@ -464,6 +468,23 @@ def build_desktop_acquisition_tools(
         }
 
     return [
+        RegisteredTool(
+            spec=ToolSpec(
+                name="sync_drift",
+                description=(
+                    "Inspect mounted source fingerprints, downstream impact, Git diff stats, "
+                    "and changed source files that are not yet mounted on the canvas."
+                ),
+                parameters_schema={
+                    "type": "object",
+                    "properties": {"canvas_id": {"type": "string"}},
+                    "required": ["canvas_id"],
+                },
+            ),
+            handler=_sync_drift,
+            mutating=False,
+            category="canvas",
+        ),
         RegisteredTool(
             spec=ToolSpec(
                 name="search_corpus",

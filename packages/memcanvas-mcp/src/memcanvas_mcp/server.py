@@ -1,33 +1,65 @@
-"""Lean 6-tool MCP JSON-RPC 2.0 server for Codex & Claude Code (reuses host search/file tools)."""
+"""Lean MCP JSON-RPC 2.0 server for Codex and Claude Code."""
 
 from __future__ import annotations
 
 import json
 import sys
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, Literal, TextIO
 
-from memcanvas.domain.errors import MemCanvasError
+from memcanvas.domain.errors import InvalidReferenceError, MemCanvasError
 from memcanvas.domain.models import CapsuleContract
 from memcanvas.engine.compaction import compact_subcanvas
+from memcanvas.engine.memory import (
+    append_workspace_memory,
+    read_workspace_memory,
+    write_workspace_memory,
+)
+from memcanvas.engine.repo_sync import (
+    analyze_canvas_drift,
+    refresh_canvas_code_refs,
+    write_workspace_meta,
+)
 from memcanvas.runtime.toolsets import build_epistemic_canvas_tools, run_epistemic_lint
 from memcanvas.workspace import MemCanvasWorkspace
+from pydantic import BaseModel
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
 SERVER_INFO = {"name": "memcanvas-mcp", "version": "0.1.0"}
+_MEMORY_URI = "memcanvas://workspace/memory"
+
+
+class _MemoryArguments(BaseModel):
+    action: Literal["read", "append", "replace"]
+    category: str | None = None
+    note: str | None = None
+    content: str | None = None
+
+
+class _SyncDriftArguments(BaseModel):
+    canvas_id: str
+    action: Literal["analyze", "refresh_fingerprints"] = "analyze"
+    node_ids: list[str] | None = None
+    mark_verified: bool = False
 
 
 class MemCanvasMCPServer:
-    """Minimal, high-leverage 6-tool MCP plugin exposing MemCanvas contractual memory."""
+    """MCP plugin exposing MemCanvas contractual memory and coding sync."""
 
     def __init__(
         self,
         workspace: MemCanvasWorkspace,
         *,
         actor_id: str = "mcp_agent",
+        workspace_dir: Path | None = None,
     ) -> None:
         self.workspace = workspace
         self.actor_id = actor_id
+        if workspace_dir is None and workspace.store.db_path != ":memory:":
+            workspace_dir = Path(workspace.store.db_path).expanduser().resolve().parent
+        self.workspace_dir: Path | None = (
+            workspace_dir.expanduser().resolve() if workspace_dir is not None else None
+        )
         self._epistemic = {t.spec.name: t for t in build_epistemic_canvas_tools(workspace)}
 
     @classmethod
@@ -44,9 +76,9 @@ class MemCanvasMCPServer:
         meta_file = path / "workspace.json"
         if not meta_file.exists():
             meta = {"name": path.name, "schema_version": 1, "default_actor": "human"}
-            meta_file.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+            write_workspace_meta(path, meta)
         ws = MemCanvasWorkspace(path / "memcanvas.db")
-        return cls(ws, actor_id=actor_id)
+        return cls(ws, actor_id=actor_id, workspace_dir=path)
 
     def _ensure_access(self, canvas_id: str, role: str = "admin") -> None:
         ws = self.workspace
@@ -54,8 +86,13 @@ class MemCanvasMCPServer:
         if not ws.scope.has_role(self.actor_id, canvas_id, role):  # type: ignore[arg-type]
             ws.scope.grant(self.actor_id, canvas_id, "admin")
 
+    def _require_workspace_dir(self) -> Path:
+        if self.workspace_dir is None:
+            raise InvalidReferenceError("This operation requires a disk-backed workspace.")
+        return self.workspace_dir
+
     def tool_definitions(self) -> list[dict[str, Any]]:
-        """Expose 6 orthogonal cognitive memory primitives (zero overlap with host tools)."""
+        """Expose canvas operations, workspace memory, and code drift sync."""
         return [
             {
                 "name": "memcanvas_overview",
@@ -312,6 +349,22 @@ class MemCanvasMCPServer:
                     "required": ["canvas_id"],
                 },
             },
+            {
+                "name": "memcanvas_memory",
+                "description": (
+                    "Read workspace MEMORY.md, append a durable engineering note, "
+                    "or replace its Markdown content."
+                ),
+                "inputSchema": _MemoryArguments.model_json_schema(),
+            },
+            {
+                "name": "memcanvas_sync_drift",
+                "description": (
+                    "Analyze mounted code drift, Git changes and downstream impact, or "
+                    "refresh fingerprints for changes already reviewed."
+                ),
+                "inputSchema": _SyncDriftArguments.model_json_schema(),
+            },
         ]
 
     def resource_definitions(self) -> list[dict[str, Any]]:
@@ -321,7 +374,13 @@ class MemCanvasMCPServer:
                 "name": "Workspace Summary",
                 "description": "Overview of canvases and published capsules",
                 "mimeType": "application/json",
-            }
+            },
+            {
+                "uri": _MEMORY_URI,
+                "name": "Workspace Memory",
+                "description": "Persistent workspace engineering rules and preferences",
+                "mimeType": "text/markdown",
+            },
         ]
         for cvs in self.workspace.store.list_canvases():
             resources.append(
@@ -556,9 +615,48 @@ class MemCanvasMCPServer:
                 {"canvas_id": canvas_id, "node_id": arguments.get("node_id")},
             )
 
+        if name == "memcanvas_memory":
+            args = _MemoryArguments.model_validate(arguments)
+            directory = self._require_workspace_dir()
+            if args.action == "read":
+                return {"content": read_workspace_memory(directory)}
+            if args.action == "append":
+                if not args.note or not args.note.strip():
+                    raise InvalidReferenceError("Appending memory requires a non-empty note.")
+                added, path = append_workspace_memory(
+                    directory, category=args.category or "Preference", note=args.note
+                )
+                return {"saved": added, "path": str(path)}
+            if args.content is None:
+                raise InvalidReferenceError("Replacing memory requires content.")
+            path = write_workspace_memory(directory, args.content)
+            return {"saved": True, "path": str(path)}
+
+        if name == "memcanvas_sync_drift":
+            args = _SyncDriftArguments.model_validate(arguments)
+            directory = self._require_workspace_dir()
+            if args.action == "analyze":
+                self._ensure_access(args.canvas_id, "read")
+                return analyze_canvas_drift(ws, directory, self.actor_id, args.canvas_id)
+            self._ensure_access(args.canvas_id, "write")
+            return refresh_canvas_code_refs(
+                ws,
+                directory,
+                self.actor_id,
+                args.canvas_id,
+                node_ids=args.node_ids,
+                mark_verified=args.mark_verified,
+            )
+
         raise ValueError(f"Unknown MCP tool: {name}")
 
     def read_resource(self, uri: str) -> dict[str, Any]:
+        if uri == _MEMORY_URI:
+            return {
+                "uri": uri,
+                "mimeType": "text/markdown",
+                "text": read_workspace_memory(self._require_workspace_dir()),
+            }
         if uri == "memcanvas://workspace/summary":
             summary = self.call_tool("memcanvas_overview", {})
             return {

@@ -24,7 +24,7 @@ def test_mcp_server_lean_six_tools_and_resources(tmp_path: Path) -> None:
     # Notification returns None
     assert server.handle_message({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
 
-    # 2. Exactly 6 lean cognitive memory primitives (no web/arxiv bloat duplicating host tools)
+    # 2. Canvas primitives, workspace memory, and drift sync.
     tools_resp = server.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     assert tools_resp is not None
     tool_names = {t["name"] for t in tools_resp["result"]["tools"]}
@@ -35,6 +35,8 @@ def test_mcp_server_lean_six_tools_and_resources(tmp_path: Path) -> None:
         "memcanvas_pack",
         "memcanvas_expand",
         "memcanvas_trace_impact",
+        "memcanvas_memory",
+        "memcanvas_sync_drift",
     }
 
     # 3. Overview (canvas topology + live epistemic lint)

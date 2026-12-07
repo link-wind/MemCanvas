@@ -20,6 +20,30 @@ class OpenWorkspaceRequest(BaseModel):
     workspace_dir: str
 
 
+class BindRepoRequest(BaseModel):
+    repo_root: str | None = None
+    default_execution_mode: Literal["direct", "worktree"] | None = None
+    preferred_coding_agent: str | None = None
+    auto_sync_drift_after_code_run: bool | None = None
+    ignored_globs: list[str] | None = None
+
+
+class InitFromRepoRequest(BaseModel):
+    canvas_id: str | None = None
+    title: str | None = Field(default=None, min_length=1)
+    mode: Literal["auto", "new", "existing"] = "auto"
+    write_agent_guides: bool = False
+    actor_id: str = "human"
+
+
+class SyncDriftRequest(BaseModel):
+    action: Literal["analyze", "refresh_fingerprints"] = "analyze"
+    node_ids: list[str] | None = None
+    expected_rev: int | None = None
+    mark_verified: bool = False
+    actor_id: str = "human"
+
+
 class CreateCanvasRequest(BaseModel):
     title: str = Field(min_length=1)
     description: str = ""

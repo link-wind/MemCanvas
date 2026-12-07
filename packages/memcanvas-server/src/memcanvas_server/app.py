@@ -49,6 +49,12 @@ from memcanvas.engine.artifacts import (
 )
 from memcanvas.engine.compaction import compact_subcanvas
 from memcanvas.engine.composition import trace_canvas_node_impact
+from memcanvas.engine.repo_sync import (
+    analyze_canvas_drift,
+    get_repo_status,
+    init_canvas_from_repo,
+    refresh_canvas_code_refs,
+)
 from memcanvas.runtime import AgentRuntime, TaskState, list_skills, run_epistemic_lint
 from memcanvas.workspace import MemCanvasWorkspace
 
@@ -59,6 +65,7 @@ from memcanvas_server.schemas import (
     AgentRunRequest,
     AnswerQuestionRequest,
     ApproveToolRequest,
+    BindRepoRequest,
     CodePreviewRequest,
     CompactSubcanvasRequest,
     CompileContextRequest,
@@ -66,11 +73,13 @@ from memcanvas_server.schemas import (
     ExpandCapsuleRequest,
     ImportCapsuleRequest,
     IngestArxivRequest,
+    InitFromRepoRequest,
     LinkEdgesRequest,
     OpenWorkspaceRequest,
     PackCanvasRequest,
     SaveViewStateRequest,
     SearchCorpusRequest,
+    SyncDriftRequest,
     TraceImpactRequest,
     UpdateEdgeRequest,
     UpsertNodeRequest,
@@ -338,6 +347,20 @@ def create_app(
     def open_workspace(req: OpenWorkspaceRequest) -> dict[str, Any]:
         return state.switch_workspace(req.workspace_dir)
 
+    @app.post("/api/workspace/bind-repo")
+    def bind_repo(req: BindRepoRequest) -> dict[str, Any]:
+        return state.bind_repo(**req.model_dump())
+
+    @app.get("/api/workspace/repo-status")
+    def repo_status(canvas_id: str | None = None) -> dict[str, Any]:
+        with state.repo_workspace() as (ws, directory):
+            scope_ids = [canvas_id] if canvas_id is not None else [
+                canvas.id for canvas in ws.store.list_canvases()
+            ]
+            for cid in scope_ids:
+                _ensure_canvas_role(ws, "human", cid, "read")
+            return get_repo_status(ws, directory, canvas_id=canvas_id)
+
     @app.post("/api/demo/seed")
     def seed_demo(template: Literal["scientific", "media_app"] = "scientific") -> dict[str, str]:
         if template == "media_app":
@@ -366,6 +389,30 @@ def create_app(
             description=req.description,
         )
         return cvs.model_dump(mode="json")
+
+    @app.post("/api/canvases/init-from-repo")
+    def init_from_repo(req: InitFromRepoRequest) -> dict[str, Any]:
+        with state.repo_workspace() as (ws, directory):
+            if req.canvas_id is not None:
+                _ensure_canvas_role(ws, req.actor_id, req.canvas_id, "admin")
+            return init_canvas_from_repo(ws, directory, **req.model_dump())
+
+    @app.post("/api/canvases/{canvas_id}/sync-drift")
+    def sync_drift(canvas_id: str, req: SyncDriftRequest) -> dict[str, Any]:
+        with state.repo_workspace() as (ws, directory):
+            if req.action == "analyze":
+                _ensure_canvas_role(ws, req.actor_id, canvas_id, "read")
+                return analyze_canvas_drift(ws, directory, req.actor_id, canvas_id)
+            _ensure_canvas_role(ws, req.actor_id, canvas_id, "write")
+            return refresh_canvas_code_refs(
+                ws,
+                directory,
+                req.actor_id,
+                canvas_id,
+                node_ids=req.node_ids,
+                expected_rev=req.expected_rev,
+                mark_verified=req.mark_verified,
+            )
 
     @app.delete("/api/canvases/{canvas_id}")
     def delete_canvas(canvas_id: str, actor_id: str = "human") -> dict[str, Any]:
@@ -492,9 +539,9 @@ def create_app(
     @app.get("/api/canvases/{canvas_id}/lint")
     def lint_canvas_live(canvas_id: str, actor_id: str = "human") -> dict[str, Any]:
         """Run zero-LLM deterministic architecture/epistemic & code_ref drift diagnostics."""
-        ws = state.workspace
-        _ensure_canvas_role(ws, actor_id, canvas_id, "read")
-        return run_epistemic_lint(ws, actor_id, canvas_id, base_dir=state.workspace_dir)
+        with state.repo_workspace() as (ws, directory):
+            _ensure_canvas_role(ws, actor_id, canvas_id, "read")
+            return run_epistemic_lint(ws, actor_id, canvas_id, base_dir=directory)
 
     @app.post("/api/canvases/{canvas_id}/edges")
     def link_edges(canvas_id: str, req: LinkEdgesRequest) -> dict[str, Any]:

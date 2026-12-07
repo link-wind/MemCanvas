@@ -227,6 +227,7 @@ def run_epistemic_lint(
             else:
                 all_workspace_active_ids.add(other_node.id)
     resolved_base = base_dir if base_dir is not None else _default_base_dir(workspace)
+    allowed_code_roots = default_allowed_code_roots(resolved_base)
 
     incoming_by_dst: dict[str, list[tuple[str, str]]] = {}
     outgoing_by_src: dict[str, list[tuple[str, str]]] = {}
@@ -506,7 +507,7 @@ def run_epistemic_lint(
             drift = check_code_ref_drift(
                 att,
                 base_dir=resolved_base,
-                allowed_roots=default_allowed_code_roots(resolved_base),
+                allowed_roots=allowed_code_roots,
             )
             if drift["status"] == "stale":
                 if node.id not in stale_artifact_node_ids:

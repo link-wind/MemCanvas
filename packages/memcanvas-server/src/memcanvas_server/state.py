@@ -6,13 +6,20 @@ import asyncio
 import json
 import os
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import WebSocket
 from memcanvas.domain.errors import PermissionDeniedError
 from memcanvas.domain.models import EventRecord
-from memcanvas.engine.artifacts import default_allowed_code_roots
+from memcanvas.engine.artifacts import default_allowed_code_roots, load_workspace_repo_root
+from memcanvas.engine.repo_sync import (
+    bind_workspace_repo,
+    read_workspace_meta,
+    write_workspace_meta,
+)
 from memcanvas.runtime.gateway import ProviderGateway
 from memcanvas.workspace import MemCanvasWorkspace
 
@@ -107,13 +114,14 @@ class ServerState:
         self.run_manager = RunManager(self)
 
     def _open_workspace(self, directory: Path) -> MemCanvasWorkspace:
+        self._require_repo_in_scope(directory)
         directory.mkdir(parents=True, exist_ok=True)
         (directory / "corpus").mkdir(exist_ok=True)
         (directory / "artifacts").mkdir(exist_ok=True)
         meta_file = directory / "workspace.json"
         if not meta_file.exists():
             meta = {"name": directory.name, "schema_version": 1, "default_actor": "human"}
-            meta_file.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+            write_workspace_meta(directory, meta)
 
         ws = MemCanvasWorkspace(directory / "memcanvas.db")
         try:
@@ -157,6 +165,7 @@ class ServerState:
                 message=f"Workspace must be inside workspaces_root: {self.workspaces_root}"
             )
         with self._switch_lock:
+            self._require_repo_in_scope(target)
             self.run_manager.cancel_all_runs(clear_finished=True)
             self._hybrid_embedder = None
             old = self.workspace
@@ -198,6 +207,8 @@ class ServerState:
     def workspace_info(self) -> dict[str, Any]:
         canvases = self.workspace.store.list_canvases()
         capsules = self.workspace.store.list_capsules()
+        repo = read_workspace_meta(self.workspace_dir).get("repo")
+        repo_root = load_workspace_repo_root(self.workspace_dir)
         return {
             "workspace_dir": str(self.workspace_dir),
             "name": self.workspace_dir.name,
@@ -207,9 +218,54 @@ class ServerState:
             "canvas_stats": self.workspace.store.list_canvas_stats(),
             "workspaces_root": str(self.workspaces_root),
             "known_workspaces": self._discover_known_workspaces(),
+            "repo": repo if isinstance(repo, dict) else None,
+            "repo_root": str(repo_root) if repo_root is not None else None,
         }
 
+    def _require_repo_in_scope(self, directory: Path) -> None:
+        repo_root = load_workspace_repo_root(directory)
+        if (
+            not self.allow_any_workspace
+            and repo_root is not None
+            and not repo_root.is_relative_to(self.workspaces_root)
+        ):
+            raise PermissionDeniedError(
+                message=f"Bound repository must be inside {self.workspaces_root}."
+            )
+
+    @contextmanager
+    def repo_workspace(self) -> Iterator[tuple[MemCanvasWorkspace, Path]]:
+        """Keep a repo operation on the same workspace while it reads or writes."""
+        with self._switch_lock:
+            self._require_repo_in_scope(self.workspace_dir)
+            yield self.workspace, self.workspace_dir
+
+    def bind_repo(
+        self,
+        repo_root: str | Path | None,
+        *,
+        default_execution_mode: Literal["direct", "worktree"] | None = None,
+        preferred_coding_agent: str | None = None,
+        auto_sync_drift_after_code_run: bool | None = None,
+        ignored_globs: list[str] | None = None,
+    ) -> dict[str, Any]:
+        with self._switch_lock:
+            binding = bind_workspace_repo(
+                self.workspace_dir,
+                repo_root,
+                allowed_repo_root=self.workspaces_root,
+                allow_any_repo=self.allow_any_workspace,
+                default_execution_mode=default_execution_mode,
+                preferred_coding_agent=preferred_coding_agent,
+                auto_sync_drift_after_code_run=auto_sync_drift_after_code_run,
+                ignored_globs=ignored_globs,
+            )
+            info = self.workspace_info()
+            self.hub.publish_raw({"event_type": "workspace.repo_updated", "payload": info})
+            return {**info, **binding}
+
     def allowed_code_roots(self) -> list[Path]:
+        self._require_repo_in_scope(self.workspace_dir)
         return default_allowed_code_roots(self.workspace_dir) or [self.workspace_dir]
 
     def close(self) -> None:

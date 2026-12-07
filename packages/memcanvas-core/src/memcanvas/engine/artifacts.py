@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import stat
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -13,18 +15,37 @@ from memcanvas.domain.models import Attachment
 MAX_CODE_REF_BYTES = 5 * 1024 * 1024
 
 
+def load_workspace_repo_root(workspace_dir: Path | None) -> Path | None:
+    """Resolve a valid, non-root repository directory from workspace metadata."""
+    if workspace_dir is None:
+        return None
+    try:
+        meta = json.loads((workspace_dir / "workspace.json").read_text(encoding="utf-8"))
+        repo = meta.get("repo") if isinstance(meta, dict) else None
+        raw_root = repo.get("root") if isinstance(repo, dict) else None
+        if not isinstance(raw_root, str) or not raw_root.strip():
+            return None
+        root = Path(raw_root).expanduser().resolve()
+        return root if root != root.parent and root.is_dir() else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
 def default_allowed_code_roots(base_dir: Path | None = None) -> list[Path] | None:
-    """Return workspace + explicitly configured code roots for safe code_ref resolution."""
+    """Return the workspace, bound repo, and explicitly configured code roots."""
     roots: list[Path] = []
     if base_dir is not None:
         roots.append(base_dir.expanduser().resolve())
+        repo_root = load_workspace_repo_root(base_dir)
+        if repo_root is not None:
+            roots.append(repo_root)
     extra_env = os.environ.get("MEMCANVAS_ALLOWED_CODE_ROOTS", "").strip()
     if extra_env:
         for raw in extra_env.split(os.pathsep):
             cleaned = raw.strip()
             if cleaned:
                 roots.append(Path(cleaned).expanduser().resolve())
-    return roots or None
+    return list(dict.fromkeys(roots)) or None
 
 
 def resolve_code_ref_path(
@@ -40,11 +61,23 @@ def resolve_code_ref_path(
     # Strip trailing #L10-L20 anchor if embedded in URI
     if "#" in cleaned:
         cleaned = cleaned.split("#", 1)[0]
-    path = Path(cleaned).expanduser()
+    try:
+        path = Path(cleaned).expanduser()
+    except RuntimeError as exc:
+        raise PermissionError(f"Invalid home directory in code reference '{uri}'.") from exc
     if not path.is_absolute() and base_dir is not None:
-        path = (base_dir / path).resolve()
-    else:
+        workspace_path = base_dir / path
+        repo_root = load_workspace_repo_root(base_dir)
+        if repo_root is not None and not workspace_path.exists():
+            repo_path = repo_root / path
+            is_workspace_artifact = bool(path.parts) and path.parts[0] in {"artifacts", "corpus"}
+            if repo_path.exists() or not is_workspace_artifact:
+                workspace_path = repo_path
+        path = workspace_path
+    try:
         path = path.resolve()
+    except RuntimeError as exc:
+        raise PermissionError(f"Cannot resolve code reference '{uri}'.") from exc
     if allowed_roots is not None:
         resolved_roots = [r.expanduser().resolve() for r in allowed_roots]
         if not any(path.is_relative_to(root) for root in resolved_roots):
@@ -55,8 +88,10 @@ def resolve_code_ref_path(
 
 
 def _read_text_bounded(resolved: Path, *, max_bytes: int = MAX_CODE_REF_BYTES) -> str:
-    size = resolved.stat().st_size
-    if size > max_bytes:
+    info = resolved.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError(f"Code reference '{resolved.name}' is not a regular file.")
+    if info.st_size > max_bytes:
         raise ValueError(
             f"Code reference '{resolved.name}' exceeds {max_bytes // (1024 * 1024)} MiB limit."
         )
@@ -183,7 +218,7 @@ def check_code_ref_drift(
         resolved = resolve_code_ref_path(
             attachment.uri, base_dir=base_dir, allowed_roots=allowed_roots
         )
-    except PermissionError:
+    except (OSError, ValueError):
         return {
             "status": "missing",
             "current_sha256": None,

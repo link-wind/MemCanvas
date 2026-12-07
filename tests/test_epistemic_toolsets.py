@@ -150,6 +150,7 @@ def test_webpage_html_extraction_ssrf_guard_and_corpus_tool(tmp_path: Path) -> N
             "fetch_webpage",
             "remember_preference",
             "ask_user",
+            "sync_drift",
         }
         search_out = tools["search_corpus"].handler("human", {"query": "silent summary drift"})
         assert len(search_out["hits"]) >= 1
