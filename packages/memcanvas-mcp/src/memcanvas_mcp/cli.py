@@ -5,7 +5,16 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from memcanvas.engine.repo_sync import find_project_workspace
+
 from memcanvas_mcp.server import MemCanvasMCPServer
+
+
+def resolve_default_workspace(cwd: Path | None = None) -> Path:
+    found = find_project_workspace(cwd or Path.cwd())
+    if found is not None:
+        return found
+    return Path.home() / ".memcanvas" / "default_workspace"
 
 
 def main() -> None:
@@ -14,8 +23,11 @@ def main() -> None:
     )
     parser.add_argument(
         "--workspace",
-        default=str(Path.home() / ".memcanvas" / "default_workspace"),
-        help="Path to the local MemCanvas workspace directory.",
+        default=None,
+        help=(
+            "Path to the local MemCanvas workspace directory "
+            "(defaults to nearest `.memcanvas/` or `~/.memcanvas/default_workspace`)."
+        ),
     )
     parser.add_argument(
         "--actor-id",
@@ -23,8 +35,9 @@ def main() -> None:
         help="Actor identifier recorded in MemCanvas audit logs.",
     )
     args = parser.parse_args()
+    workspace_dir = Path(args.workspace) if args.workspace else resolve_default_workspace()
 
-    server = MemCanvasMCPServer.from_workspace_dir(args.workspace, actor_id=args.actor_id)
+    server = MemCanvasMCPServer.from_workspace_dir(workspace_dir, actor_id=args.actor_id)
     try:
         server.run_stdio()
     finally:

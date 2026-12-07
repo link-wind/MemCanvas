@@ -131,7 +131,14 @@ def main() -> None:
     except ValueError as exc:
         parser.exit(2, f"{parser.prog}: error: {exc}\n")
     allow_any_workspace = (
-        args.sidecar or args.allow_any_workspace or _env_flag("MEMCANVAS_ALLOW_ANY_WORKSPACE")
+        args.sidecar
+        or args.allow_any_workspace
+        or _env_flag("MEMCANVAS_ALLOW_ANY_WORKSPACE")
+        or (
+            args.dev
+            and args.host in _LOOPBACK_HOSTS
+            and args.workspaces_root is None
+        )
     )
     app = create_app(
         args.workspace,

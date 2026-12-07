@@ -33,6 +33,7 @@ from memcanvas.engine.artifacts import (
     load_workspace_repo_root,
     resolve_code_ref_path,
 )
+from memcanvas.engine.code_symbols import build_repo_symbol_graph
 from memcanvas.engine.compaction import analyze_canvas_compaction
 from memcanvas.engine.composition import trace_canvas_node_impact
 from memcanvas.engine.memory import memory_file_path
@@ -44,6 +45,7 @@ if TYPE_CHECKING:
 _IGNORED_DIRS = {
     ".cache",
     ".git",
+    ".memcanvas",
     ".venv",
     "__pycache__",
     "build",
@@ -55,6 +57,8 @@ _IGNORED_DIRS = {
 _DEFAULT_IGNORED_GLOBS = [f"{name}/**" for name in sorted(_IGNORED_DIRS - {"workspaces"})]
 _MANIFESTS = {"pyproject.toml", "package.json", "Cargo.toml", "go.mod", "README.md"}
 _PACKAGE_DIRS = {"apps", "crates", "packages", "services"}
+_SOURCE_CONTAINERS = {"src", "lib", "app", "internal", "cmd"}
+PROJECT_WORKSPACE_DIRNAME = ".memcanvas"
 _LANGUAGES = {
     ".c": "C",
     ".h": "C",
@@ -311,6 +315,26 @@ def scan_repository(
     languages: Counter[str] = Counter()
     groups: dict[str, list[str]] = {}
     root_files: list[str] = []
+    # Detect single-package wrappers like `src/my_pkg/api/...` so they expand to sub-modules.
+    nested_source_depth: dict[str, int] = {}
+    for container in _SOURCE_CONTAINERS:
+        second_dirs = {
+            path.split("/")[1]
+            for path in files
+            if path.startswith(f"{container}/") and len(path.split("/")) > 2
+            and _LANGUAGES.get(Path(path).suffix.lower()) is not None
+        }
+        if len(second_dirs) == 1:
+            sole = next(iter(second_dirs))
+            third_dirs = {
+                path.split("/")[2]
+                for path in files
+                if path.startswith(f"{container}/{sole}/") and len(path.split("/")) > 3
+                and _LANGUAGES.get(Path(path).suffix.lower()) is not None
+            }
+            if len(third_dirs) >= 2:
+                nested_source_depth[container] = 3
+
     for path in files:
         parts = path.split("/")
         language = _LANGUAGES.get(Path(path).suffix.lower())
@@ -324,7 +348,14 @@ def scan_repository(
             continue
         if language is None and parts[-1] == "README.md":
             continue
-        depth = 2 if parts[0] in _PACKAGE_DIRS and len(parts) > 2 else 1
+        if parts[0] in _PACKAGE_DIRS and len(parts) > 2:
+            depth = 2
+        elif parts[0] in nested_source_depth and len(parts) > 3:
+            depth = 3
+        elif parts[0] in _SOURCE_CONTAINERS and len(parts) > 2:
+            depth = 2
+        else:
+            depth = 1
         entries = groups.setdefault("/".join(parts[:depth]), [])
         if language is not None:
             entries.append(path)
@@ -335,10 +366,10 @@ def scan_repository(
             groups,
             key=lambda path: (
                 not bool(groups[path]),
-                path.split("/")[0] not in _PACKAGE_DIRS,
+                path.split("/")[0] not in (_PACKAGE_DIRS | _SOURCE_CONTAINERS),
                 path,
             ),
-        )[:8]
+        )[:12]
     ]
     return {
         "manifests": manifests,
@@ -449,6 +480,81 @@ def _agent_guides(repo_root: Path, workspace_dir: Path) -> dict[Path, str]:
     return updates
 
 
+def _readme_excerpt(repo_root: Path, max_chars: int = 280) -> str:
+    readme = repo_root / "README.md"
+    if not readme.is_file() or readme.is_symlink():
+        return ""
+    try:
+        lines = [
+            line.strip()
+            for line in readme.read_text(encoding="utf-8", errors="replace").splitlines()
+            if line.strip() and not line.lstrip().startswith(("#", "![", "[![", "---", "```"))
+        ]
+    except OSError:
+        return ""
+    summary = " ".join(lines[:3]).strip()
+    return summary[:max_chars] + ("…" if len(summary) > max_chars else "") if summary else ""
+
+
+def _creates_cycle(adjacency: dict[str, set[str]], src: str, dst: str) -> bool:
+    if src == dst:
+        return True
+    stack = [dst]
+    seen: set[str] = set()
+    while stack:
+        cur = stack.pop()
+        if cur == src:
+            return True
+        if cur in seen:
+            continue
+        seen.add(cur)
+        stack.extend(adjacency.get(cur, ()))
+    return False
+
+
+def _module_for_file(file_path: str, module_paths: list[str]) -> str | None:
+    for mod in module_paths:
+        if file_path == mod or file_path.startswith(f"{mod}/"):
+            return mod
+    return None
+
+
+def _build_onboarding_prompt(
+    repo_root: Path,
+    canvas_id: str,
+    scan: _RepositoryScan,
+    *,
+    effective_mode: Literal["new", "existing"],
+    recent_commits: list[str],
+    dirty_count: int,
+) -> str:
+    if effective_mode == "new":
+        return (
+            f"We just initialized MemCanvas on `{repo_root.name}` (canvas `{canvas_id}`). "
+            "Help define the initial system boundaries, key architecture decisions, "
+            "engineering constraints in MEMORY.md, and first milestone modules."
+        )
+    modules_str = ", ".join(m["path"] for m in scan["modules"][:8]) or "root files"
+    langs_str = ", ".join(f"{k}({v})" for k, v in scan["language_counts"].items()) or "unknown"
+    wip_note = (
+        f" There are currently {dirty_count} uncommitted file(s) in git."
+        if dirty_count
+        else ""
+    )
+    commits_note = (
+        f" Recent commits: {'; '.join(recent_commits[:3])}." if recent_commits else ""
+    )
+    return (
+        f"Perform a deep mid-project architecture onboarding for `{repo_root.name}` "
+        f"(canvas `{canvas_id}`). Static scan detected languages [{langs_str}] and modules "
+        f"[{modules_str}].{commits_note}{wip_note} "
+        "Please read README.md, key manifests, existing CLAUDE.md/AGENTS.md, and module entry "
+        "files; refine each module node's real responsibility and contracts, record key "
+        "architecture decisions and caveats/tech-debt nodes, fold dense areas into sub-canvases "
+        "if needed, and capture durable project conventions into MEMORY.md."
+    )
+
+
 def _seed_repo_graph(
     workspace: MemCanvasWorkspace,
     workspace_dir: Path,
@@ -458,9 +564,12 @@ def _seed_repo_graph(
     repo_root: Path,
     scan: _RepositoryScan,
     mode: Literal["new", "existing"],
-) -> list[str]:
+    *,
+    ignored_globs: list[str] | None = None,
+) -> tuple[list[str], list[str], int]:
     nodes: list[dict[str, Any]] = []
     links: list[dict[str, Any]] = []
+    dep_adj: dict[str, set[str]] = {}
 
     def add_node(kind: str, title: str, content: str, **fields: Any) -> str:
         node_id = f"n_{uuid4().hex[:10]}"
@@ -469,14 +578,19 @@ def _seed_repo_graph(
         )
         return node_id
 
-    def link(src: str, dst: str, relation: str) -> None:
-        links.append(
-            {
-                "src_ref": NodeRef(canvas_id=canvas_id, node_id=src).to_uri(),
-                "dst_ref": NodeRef(canvas_id=canvas_id, node_id=dst).to_uri(),
-                "relation": relation,
-            }
-        )
+    def link(src: str, dst: str, relation: str, rationale: str = "") -> None:
+        if relation in {"depends_on", "implements", "supersedes"}:
+            if _creates_cycle(dep_adj, src, dst):
+                return
+            dep_adj.setdefault(src, set()).add(dst)
+        item: dict[str, Any] = {
+            "src_ref": NodeRef(canvas_id=canvas_id, node_id=src).to_uri(),
+            "dst_ref": NodeRef(canvas_id=canvas_id, node_id=dst).to_uri(),
+            "relation": relation,
+        }
+        if rationale:
+            item["rationale"] = rationale
+        links.append(item)
 
     allowed_roots = default_allowed_code_roots(workspace_dir)
 
@@ -505,14 +619,22 @@ def _seed_repo_graph(
                 attachments.append(attachment)
         return attachments
 
+    readme_intro = _readme_excerpt(repo_root) if mode == "existing" else ""
+    root_content = (
+        f"{readme_intro}\n\nProject architecture and top-level dependencies."
+        if readme_intro
+        else "Project architecture and top-level dependencies."
+    )
     root_id = add_node(
         "module",
         repo_root.name,
-        "Project architecture and top-level dependencies.",
+        root_content,
         progress="planned" if mode == "new" else "building",
         attachments=mount(scan["root_entry_files"]) if mode == "existing" else [],
         metadata={"repo_init_root": str(repo_root), "repo_init_mode": mode},
     )
+    recent_commits: list[str] = []
+    dirty_count = 0
     if mode == "new":
         decision_id = add_node(
             "decision",
@@ -530,15 +652,60 @@ def _seed_repo_graph(
         link(decision_id, root_id, "depends_on")
         link(evidence_id, decision_id, "supports")
     else:
+        symbol_graph = build_repo_symbol_graph(
+            repo_root, ignored_globs=ignored_globs, max_files=300
+        )
+        sorted_mod_paths = sorted((m["path"] for m in scan["modules"]), key=len, reverse=True)
+        symbols_by_mod: dict[str, list[str]] = {m["path"]: [] for m in scan["modules"]}
+        file_count_by_mod: Counter[str] = Counter()
+        mod_dep_counts: Counter[tuple[str, str]] = Counter()
+        for fpath, summary in symbol_graph["files"].items():
+            owner = _module_for_file(fpath, sorted_mod_paths)
+            if owner is None:
+                continue
+            file_count_by_mod[owner] += 1
+            for sym in summary.get("symbols", ()):
+                if sym.get("parent") is None and sym.get("name"):
+                    symbols_by_mod[owner].append(str(sym["name"]))
+            for target_file in summary.get("imports", ()):
+                target_mod = _module_for_file(target_file, sorted_mod_paths)
+                if target_mod is not None and target_mod != owner:
+                    mod_dep_counts[(owner, target_mod)] += 1
+
+        module_ids: dict[str, str] = {}
         for module in scan["modules"]:
+            mpath = module["path"]
+            top_syms = list(dict.fromkeys(symbols_by_mod.get(mpath, [])))[:6]
+            fcount = file_count_by_mod.get(mpath, 0)
+            parts = [f"Repository module in `{mpath}`."]
+            if fcount:
+                parts.append(f"Indexed {fcount} source file(s).")
+            if top_syms:
+                parts.append(f"Key symbols: {', '.join(top_syms)}.")
             module_id = add_node(
                 "module",
-                module["path"],
-                f"Repository module in {module['path']}.",
+                mpath,
+                " ".join(parts),
                 progress="building",
                 attachments=mount(module["entry_files"]),
             )
+            module_ids[mpath] = module_id
             link(root_id, module_id, "depends_on")
+
+        # Add real cross-module dependency edges detected from static imports (strictly acyclic).
+        for (src_mod, dst_mod), weight in sorted(
+            mod_dep_counts.items(), key=lambda item: (-item[1], item[0])
+        ):
+            src_id = module_ids.get(src_mod)
+            dst_id = module_ids.get(dst_mod)
+            if src_id and dst_id:
+                link(
+                    src_id,
+                    dst_id,
+                    "depends_on",
+                    rationale=f"Detected {weight} static import(s) from {src_mod} to {dst_mod}",
+                )
+
         if scan["manifests"]:
             ref_id = add_node(
                 "reference",
@@ -547,19 +714,79 @@ def _seed_repo_graph(
                 attachments=mount(scan["manifests"][:12]),
             )
             link(root_id, ref_id, "references")
+
+        if _is_git_repo(repo_root):
+            log_out = _git(repo_root, "log", "-n", "5", "--format=%h %s") or ""
+            recent_commits = [line.strip() for line in log_out.splitlines() if line.strip()]
+            dirty_count = len(_dirty_files(repo_root))
+
+        ev_parts = [
+            f"The scan inspected {scan['scanned_file_count']} source and manifest paths "
+            f"({symbol_graph['total_symbols']} symbols indexed).",
+            "Module dependencies reflect static imports and directory layout; "
+            "runtime coupling and design intent should be confirmed.",
+        ]
+        if recent_commits:
+            ev_parts.append("Recent commits: " + " | ".join(recent_commits[:3]) + ".")
+        if dirty_count:
+            ev_parts.append(f"Uncommitted work-in-progress files detected: {dirty_count}.")
         evidence_id = add_node(
             "evidence",
             "Repository scan scope",
-            f"The scan inspected {scan['scanned_file_count']} source and manifest paths. "
-            "The resulting graph describes the directory layout. Runtime coupling and design "
-            "intent require confirmation.",
+            " ".join(ev_parts),
             source_ref=repo_root.as_uri(),
         )
     link(evidence_id, root_id, "qualifies")
     saved, _, _ = workspace.canvas.mutate_graph_batch(
         actor_id, canvas_id, expected_rev=expected_rev, nodes=nodes, links=links
     )
-    return [node.id for node in saved]
+    return [node.id for node in saved], recent_commits, dirty_count
+
+
+def _seed_memory_draft(
+    workspace_dir: Path,
+    repo_root: Path,
+    scan: _RepositoryScan,
+    *,
+    effective_mode: Literal["new", "existing"],
+    default_branch: str,
+) -> None:
+    path = memory_file_path(workspace_dir)
+    if path.exists():
+        return
+    if effective_mode == "new":
+        content = (
+            "# Workspace Memory\n\n## Project constraints\n\n"
+            "Record architecture decisions, quality criteria, and engineering rules here.\n"
+        )
+    else:
+        langs = ", ".join(f"{k} ({v})" for k, v in scan["language_counts"].items()) or "Unknown"
+        manifests = ", ".join(scan["manifests"][:8]) or "None detected"
+        existing_guides = [
+            name for name in ("README.md", "CLAUDE.md", "AGENTS.md", "CONTRIBUTING.md")
+            if (repo_root / name).is_file()
+        ]
+        lines = [
+            f"# Workspace Memory — {repo_root.name}",
+            "",
+            "## Repository baseline",
+            f"- Repository root: `{repo_root}`",
+            f"- Default branch: `{default_branch or 'HEAD'}`",
+            f"- Detected languages: {langs}",
+            f"- Manifests: {manifests}",
+        ]
+        if existing_guides:
+            lines.append(f"- Existing project guides: {', '.join(existing_guides)}")
+        lines.extend([
+            "",
+            "## Architecture rules & caveats",
+            "- Record durable engineering redlines, invariants, and conventions here.",
+            "",
+        ])
+        content = "\n".join(lines)
+    with suppress(FileExistsError):
+        with path.open("x", encoding="utf-8") as memory:
+            memory.write(content)
 
 
 def init_canvas_from_repo(
@@ -598,10 +825,12 @@ def init_canvas_from_repo(
         and node.metadata.get("repo_init_mode") == effective_mode
         for node in existing_nodes
     )
-    seeded_node_ids = (
-        []
-        if initialized
-        else _seed_repo_graph(
+    recent_commits: list[str] = []
+    dirty_count = 0
+    if initialized:
+        seeded_node_ids: list[str] = []
+    else:
+        seeded_node_ids, recent_commits, dirty_count = _seed_repo_graph(
             workspace,
             workspace_dir,
             actor_id,
@@ -610,15 +839,15 @@ def init_canvas_from_repo(
             repo_root,
             scan,
             effective_mode,
+            ignored_globs=binding.ignored_globs,
         )
+    _seed_memory_draft(
+        workspace_dir,
+        repo_root,
+        scan,
+        effective_mode=effective_mode,
+        default_branch=binding.default_branch,
     )
-    if effective_mode == "new":
-        with suppress(FileExistsError):
-            with memory_file_path(workspace_dir).open("x", encoding="utf-8") as memory:
-                memory.write(
-                    "# Workspace Memory\n\n## Project constraints\n\n"
-                    "Record architecture decisions, quality criteria, and engineering rules here.\n"
-                )
     written_guides = []
     for path, content in guide_updates.items():
         atomic_write_text(path, content)
@@ -638,6 +867,142 @@ def init_canvas_from_repo(
         "lint": run_epistemic_lint(workspace, actor_id, canvas_id, base_dir=workspace_dir),
         "compaction": analyze_canvas_compaction(canvas_id, nodes, edges),
         "written_guides": written_guides,
+        "suggested_onboarding_prompt": _build_onboarding_prompt(
+            repo_root,
+            canvas_id,
+            scan,
+            effective_mode=effective_mode,
+            recent_commits=recent_commits,
+            dirty_count=dirty_count,
+        ),
+    }
+
+
+def ensure_project_workspace_gitignore(workspace_dir: Path, repo_root: Path) -> Path | None:
+    """Create `.memcanvas/.gitignore` ignoring runtime files so git status stays clean."""
+    ws = workspace_dir.resolve()
+    repo = repo_root.resolve()
+    if ws != repo / PROJECT_WORKSPACE_DIRNAME:
+        return None
+    ws.mkdir(parents=True, exist_ok=True)
+    gitignore = ws / ".gitignore"
+    if gitignore.is_symlink():
+        raise InvalidReferenceError(".memcanvas/.gitignore must be a regular file.")
+    if not gitignore.exists():
+        atomic_write_text(
+            gitignore,
+            "# Ignore MemCanvas project-local runtime state by default so git status stays clean.\n"
+            "# To share MEMORY.md or skills/ in git, replace '*' with selective ignores.\n"
+            "*\n",
+        )
+    return gitignore
+
+
+def find_project_workspace(start_dir: str | Path) -> Path | None:
+    """Walk upward from start_dir to locate a co-located `.memcanvas/` workspace."""
+    try:
+        current = Path(start_dir).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if current.is_file():
+        current = current.parent
+    if (current / "memcanvas.db").is_file() or (current / "workspace.json").is_file():
+        return current
+    for candidate_root in (current, *current.parents):
+        ws = candidate_root / PROJECT_WORKSPACE_DIRNAME
+        if ws.is_dir() and (
+            (ws / "memcanvas.db").is_file() or (ws / "workspace.json").is_file()
+        ):
+            return ws
+    return None
+
+
+def init_project_workspace(
+    repo_root: str | Path,
+    *,
+    workspace_dir: str | Path | None = None,
+    canvas_id: str | None = None,
+    title: str | None = None,
+    mode: Literal["auto", "new", "existing"] = "auto",
+    write_agent_guides: bool = False,
+    write_gitignore: bool = True,
+    actor_id: str = "human",
+) -> dict[str, Any]:
+    """One-step mid-project initialization creating `<repo>/.memcanvas/` and seeding the canvas."""
+    from memcanvas.workspace import MemCanvasWorkspace
+
+    try:
+        repo = Path(repo_root).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise InvalidReferenceError(f"Invalid repository path: {repo_root}") from exc
+    if repo == repo.parent:
+        raise PermissionDeniedError(message="Cannot initialize MemCanvas at filesystem root.")
+    if not repo.is_dir():
+        raise NotFoundError(f"Repository directory does not exist: {repo}")
+
+    ws_dir = (
+        Path(workspace_dir).expanduser().resolve()
+        if workspace_dir is not None
+        else (repo / PROJECT_WORKSPACE_DIRNAME)
+    )
+    if ws_dir == ws_dir.parent:
+        raise PermissionDeniedError(message="Cannot create workspace at filesystem root.")
+    ws_dir.mkdir(parents=True, exist_ok=True)
+    (ws_dir / "corpus").mkdir(exist_ok=True)
+    (ws_dir / "artifacts").mkdir(exist_ok=True)
+    (ws_dir / "skills").mkdir(exist_ok=True)
+
+    gitignore = ensure_project_workspace_gitignore(ws_dir, repo) if write_gitignore else None
+    meta = read_workspace_meta(ws_dir)
+    if not meta:
+        write_workspace_meta(
+            ws_dir,
+            {
+                "name": repo.name if ws_dir.name == PROJECT_WORKSPACE_DIRNAME else ws_dir.name,
+                "schema_version": 2,
+                "default_actor": actor_id,
+            },
+        )
+    binding = bind_workspace_repo(ws_dir, repo, allow_any_repo=True)
+
+    with MemCanvasWorkspace(ws_dir / "memcanvas.db") as ws:
+        target_canvas_id = canvas_id
+        if target_canvas_id is None:
+            canvases = ws.store.list_canvases()
+            # Reuse an existing already-initialized repo canvas for idempotency,
+            # or a single empty starter canvas to avoid leaving orphan blank canvases.
+            for cvs in canvases:
+                nodes = ws.store.list_working_nodes(cvs.id)
+                if any(
+                    n.status == "active" and n.metadata.get("repo_init_root") == str(repo)
+                    for n in nodes
+                ):
+                    target_canvas_id = cvs.id
+                    break
+            if target_canvas_id is None and len(canvases) == 1:
+                only = canvases[0]
+                if not [n for n in ws.store.list_working_nodes(only.id) if n.status != "archived"]:
+                    target_canvas_id = only.id
+            if target_canvas_id is not None and not ws.scope.has_role(
+                actor_id, target_canvas_id, "admin"
+            ):
+                ws.scope.grant(actor_id, target_canvas_id, "admin")
+
+        init_result = init_canvas_from_repo(
+            ws,
+            ws_dir,
+            actor_id,
+            canvas_id=target_canvas_id,
+            title=title or repo.name,
+            mode=mode,
+            write_agent_guides=write_agent_guides,
+        )
+    return {
+        "workspace_dir": str(ws_dir),
+        "repo_root": str(repo),
+        "is_git_repo": binding["is_git_repo"],
+        "gitignore_path": str(gitignore) if gitignore is not None else None,
+        **init_result,
     }
 
 

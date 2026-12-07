@@ -174,11 +174,17 @@ export function TopBar() {
       };
     }),
     {
+      value: "import_repo",
+      label: locale === "zh" ? "导入已有项目 (.memcanvas/)…" : "Import Existing Repo (.memcanvas/)…",
+      description: locale === "zh" ? "一步初始化并接入代码库" : "One-step mid-project onboarding",
+      icon: <GitBranch size={13} aria-hidden="true" />,
+      dividerBefore: knownWorkspaces.length > 0,
+    },
+    {
       value: "new_project_workspace",
       label: locale === "zh" ? "新建项目工作区…" : "New Project Workspace…",
       description: workspace?.workspaces_root,
       icon: <FolderPlus size={13} aria-hidden="true" />,
-      dividerBefore: knownWorkspaces.length > 0,
     },
     {
       value: "open_workspace",
@@ -239,7 +245,8 @@ export function TopBar() {
           })
           .catch((err) => pushToast(err instanceof Error ? err.message : String(err), "error"));
       }
-    } else if (action === "new_project_workspace") openWorkspaceModal();
+    } else if (action === "import_repo") openWorkspaceModal("import");
+    else if (action === "new_project_workspace") openWorkspaceModal();
     else if (action === "open_workspace") void handleOpenWorkspace();
     else if (action === "bind_repo") openWorkspaceModal("repo");
     else if (action === "demo_media") void handleSeedDemo("media_app");

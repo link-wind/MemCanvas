@@ -100,6 +100,7 @@ from memcanvas_server.schemas import (
     CreateCanvasRequest,
     ExpandCapsuleRequest,
     ImportCapsuleRequest,
+    ImportRepoRequest,
     IngestArxivRequest,
     InitFromRepoRequest,
     LinkEdgesRequest,
@@ -472,6 +473,12 @@ def create_app(
     @app.post("/api/workspace/bind-repo")
     def bind_repo(req: BindRepoRequest) -> dict[str, Any]:
         return state.bind_repo(**req.model_dump())
+
+    @app.post("/api/workspace/import-repo")
+    async def import_repo(req: ImportRepoRequest) -> dict[str, Any]:
+        async with workspace_change_lock:
+            await state.run_manager.stop_workspace_runs()
+            return await asyncio.to_thread(state.import_repo_workspace, **req.model_dump())
 
     @app.get("/api/workspace/worktrees")
     def get_worktrees() -> dict[str, Any]:

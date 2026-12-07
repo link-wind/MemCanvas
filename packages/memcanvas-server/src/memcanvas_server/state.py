@@ -20,8 +20,11 @@ from memcanvas.domain.models import EventRecord
 from memcanvas.engine.artifacts import default_allowed_code_roots, load_workspace_repo_root
 from memcanvas.engine.export_backup import safe_download_stem
 from memcanvas.engine.repo_sync import (
+    PROJECT_WORKSPACE_DIRNAME,
     RepoBindingConfig,
     bind_workspace_repo,
+    ensure_project_workspace_gitignore,
+    init_canvas_from_repo,
     read_workspace_meta,
     write_workspace_meta,
 )
@@ -42,6 +45,12 @@ _REPO_PREFERENCES = (
     "default_execution_mode",
     "auto_sync_drift_after_code_run",
 )
+
+
+def _workspace_display_name(directory: Path) -> str:
+    if directory.name == PROJECT_WORKSPACE_DIRNAME and directory.parent.name:
+        return directory.parent.name
+    return directory.name
 
 
 class WebSocketEventHub:
@@ -108,6 +117,7 @@ class ServerState:
         self._switch_lock = threading.RLock()
         self._closed = False
         self._hybrid_embedder: Any | None = None
+        self._recent_workspaces: list[Path] = []
         env_providers = os.environ.get("MEMCANVAS_PROVIDERS_TOML")
         home_providers = Path.home() / ".memcanvas" / "providers.toml"
         if providers_toml or env_providers:
@@ -150,7 +160,11 @@ class ServerState:
         (directory / "artifacts").mkdir(exist_ok=True)
         meta_file = directory / "workspace.json"
         if not meta_file.exists():
-            meta = {"name": directory.name, "schema_version": 1, "default_actor": "human"}
+            meta = {
+                "name": _workspace_display_name(directory),
+                "schema_version": 1,
+                "default_actor": "human",
+            }
             write_workspace_meta(directory, meta)
 
         ws = MemCanvasWorkspace(directory / "memcanvas.db")
@@ -194,8 +208,29 @@ class ServerState:
             raise PermissionDeniedError(
                 message=f"Workspace must be inside workspaces_root: {self.workspaces_root}"
             )
+        # If the user selects a project folder that contains `.memcanvas/`, open it directly.
+        nested = target / PROJECT_WORKSPACE_DIRNAME
+        if (
+            target.is_dir()
+            and not (target / "memcanvas.db").is_file()
+            and not (target / "workspace.json").is_file()
+            and not nested.is_symlink()
+            and nested.is_dir()
+            and ((nested / "memcanvas.db").is_file() or (nested / "workspace.json").is_file())
+        ):
+            resolved_nested = nested.resolve()
+            if self.allow_any_workspace or resolved_nested.is_relative_to(self.workspaces_root):
+                target = resolved_nested
         self._require_repo_in_scope(target)
         return target
+
+    def _remember_recent_workspace(self, directory: Path) -> None:
+        resolved = directory.resolve()
+        self._recent_workspaces = [
+            p for p in self._recent_workspaces if p != resolved
+        ]
+        self._recent_workspaces.insert(0, resolved)
+        self._recent_workspaces = self._recent_workspaces[:12]
 
     def switch_workspace(self, new_dir: str | Path) -> dict[str, Any]:
         with self._switch_lock:
@@ -205,6 +240,7 @@ class ServerState:
             old = self.workspace
             self.workspace = self._open_workspace(target)
             self.workspace_dir = target
+            self._remember_recent_workspace(target)
             try:
                 old.close()
             except Exception:
@@ -219,6 +255,95 @@ class ServerState:
             info = self.workspace_info()
             self.hub.publish_raw({"event_type": "workspace.switched", "payload": info})
             return info
+
+    def import_repo_workspace(
+        self,
+        repo_root: str | Path,
+        *,
+        workspace_strategy: Literal["in_repo", "central"] = "in_repo",
+        mode: Literal["auto", "new", "existing"] = "auto",
+        title: str | None = None,
+        write_agent_guides: bool = False,
+        actor_id: str = "human",
+    ) -> dict[str, Any]:
+        """One-step onboarding: create/open `<repo>/.memcanvas/` (or central), bind & init."""
+        try:
+            repo = Path(repo_root).expanduser().resolve()
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise InvalidReferenceError(f"Invalid repository path: {repo_root}") from exc
+        if repo == repo.parent:
+            raise PermissionDeniedError(message="Cannot import the filesystem root as a repo.")
+        if not self.allow_any_workspace and not repo.is_relative_to(self.workspaces_root):
+            raise PermissionDeniedError(
+                message=f"Repository must be inside {self.workspaces_root}."
+            )
+        if not repo.is_dir():
+            from memcanvas.domain.errors import NotFoundError
+
+            raise NotFoundError(f"Repository directory does not exist: {repo}")
+
+        if workspace_strategy == "in_repo":
+            ws_dir = repo / PROJECT_WORKSPACE_DIRNAME
+            if ws_dir.is_symlink():
+                raise PermissionDeniedError(message=".memcanvas must be a local directory.")
+            ws_dir = ws_dir.resolve()
+            ensure_project_workspace_gitignore(ws_dir, repo)
+        else:
+            ws_dir = (self.workspaces_root / safe_download_stem(repo.name, "project")).resolve()
+
+        with self._switch_lock:
+            self.run_manager.cancel_all_runs(clear_finished=True)
+            self._hybrid_embedder = None
+            old = self.workspace
+            self.workspace = self._open_workspace(ws_dir)
+            self.workspace_dir = ws_dir
+            self._remember_recent_workspace(ws_dir)
+            try:
+                old.close()
+            except Exception:
+                pass
+
+            bind_workspace_repo(
+                ws_dir,
+                repo,
+                allowed_repo_root=self.workspaces_root,
+                allow_any_repo=self.allow_any_workspace,
+            )
+            target_canvas_id: str | None = None
+            canvases = self.workspace.store.list_canvases()
+            for cvs in canvases:
+                nodes = self.workspace.store.list_working_nodes(cvs.id)
+                if any(
+                    n.status == "active" and n.metadata.get("repo_init_root") == str(repo)
+                    for n in nodes
+                ):
+                    target_canvas_id = cvs.id
+                    break
+            if target_canvas_id is None and len(canvases) == 1:
+                only = canvases[0]
+                active_nodes = [
+                    n for n in self.workspace.store.list_working_nodes(only.id)
+                    if n.status != "archived"
+                ]
+                if not active_nodes:
+                    target_canvas_id = only.id
+            if target_canvas_id is not None and not self.workspace.scope.has_role(
+                actor_id, target_canvas_id, "admin"
+            ):
+                self.workspace.scope.grant(actor_id, target_canvas_id, "admin")
+
+            init_result = init_canvas_from_repo(
+                self.workspace,
+                ws_dir,
+                actor_id,
+                canvas_id=target_canvas_id,
+                title=title or repo.name,
+                mode=mode,
+                write_agent_guides=write_agent_guides,
+            )
+            info = self.workspace_info()
+            self.hub.publish_raw({"event_type": "workspace.switched", "payload": info})
+            return {**info, "init": init_result}
 
     def restore_target(self, name: str | None, overwrite_current: bool) -> Path:
         if overwrite_current:
@@ -319,7 +444,18 @@ class ServerState:
         except OSError:
             pass
         cur = str(directory)
-        discovered.setdefault(cur, {"name": directory.name, "workspace_dir": cur})
+        discovered.setdefault(
+            cur, {"name": _workspace_display_name(directory), "workspace_dir": cur}
+        )
+        if self.allow_any_workspace:
+            for recent in self._recent_workspaces:
+                if recent.is_dir() and (
+                    (recent / "memcanvas.db").exists() or (recent / "workspace.json").exists()
+                ):
+                    key = str(recent)
+                    discovered.setdefault(
+                        key, {"name": _workspace_display_name(recent), "workspace_dir": key}
+                    )
         return sorted(discovered.values(), key=lambda item: item["name"].lower())
 
     def workspace_info(self) -> dict[str, Any]:
@@ -331,7 +467,7 @@ class ServerState:
         repo_root = load_workspace_repo_root(directory)
         return {
             "workspace_dir": str(directory),
-            "name": directory.name,
+            "name": _workspace_display_name(directory),
             "canvas_count": len(workspace.store.list_canvases()),
             "capsule_count": len(workspace.store.list_capsules()),
             "hierarchy_edges": workspace.store.list_active_hierarchy_edges(),

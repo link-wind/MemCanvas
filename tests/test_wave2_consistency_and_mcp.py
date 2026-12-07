@@ -291,7 +291,7 @@ def test_mcp_six_tool_parity_import_compact_delete_search_and_structured_errors(
     tmp_path: Path,
 ) -> None:
     mcp = MemCanvasMCPServer.from_workspace_dir(tmp_path / "mcp_ws")
-    assert len(mcp.tool_definitions()) == 8
+    assert len(mcp.tool_definitions()) == 9
 
     # Create sub-canvas, populate, and pack
     mcp.call_tool(

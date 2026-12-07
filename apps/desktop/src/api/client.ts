@@ -25,6 +25,8 @@ import type {
   EdgeModel,
   EdgeRelation,
   ExpandResult,
+  ImportRepoRequest,
+  ImportRepoResponse,
   InitFromRepoRequest,
   InitFromRepoResponse,
   ManagedWorktreeItem,
@@ -113,6 +115,13 @@ export class MemCanvasApiClient {
     body: BindRepoRequest
   ): Promise<WorkspaceInfo & ({ bound: true; is_git_repo: boolean } | { bound: false })> {
     return this.request("/api/workspace/bind-repo", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  importRepo(body: ImportRepoRequest): Promise<ImportRepoResponse> {
+    return this.request("/api/workspace/import-repo", {
       method: "POST",
       body: JSON.stringify(body),
     });

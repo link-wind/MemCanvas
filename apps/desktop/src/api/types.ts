@@ -190,6 +190,20 @@ export interface InitFromRepoResponse {
     suggestions: CompactionSuggestion[];
   };
   written_guides: string[];
+  suggested_onboarding_prompt?: string;
+}
+
+export interface ImportRepoRequest {
+  repo_root: string;
+  workspace_strategy?: "in_repo" | "central";
+  mode?: "auto" | "new" | "existing";
+  title?: string | null;
+  write_agent_guides?: boolean;
+  actor_id?: string;
+}
+
+export interface ImportRepoResponse extends WorkspaceInfo {
+  init: InitFromRepoResponse;
 }
 
 export interface DriftItem {

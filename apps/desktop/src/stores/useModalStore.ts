@@ -1,6 +1,6 @@
 import { create } from "zustand";
 
-export type WorkspaceModalTab = "create" | "open" | "repo";
+export type WorkspaceModalTab = "import" | "create" | "open" | "repo";
 
 export type SettingsModalTab = "providers" | "memory" | "coding" | "backup";
 

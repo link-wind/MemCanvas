@@ -22,7 +22,7 @@ _LANGUAGES.update({
     ".py": "python", ".rs": "rust", ".go": "go",
 })
 _IGNORED_PARTS = frozenset({
-    ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "dist", "target", "build",
+    ".git", ".hg", ".svn", ".memcanvas", "node_modules", ".venv", "venv", "dist", "target", "build",
     "__pycache__", ".cache", ".next", ".nuxt", ".pytest_cache", ".ruff_cache", ".mypy_cache",
     "coverage", "vendor",
 })

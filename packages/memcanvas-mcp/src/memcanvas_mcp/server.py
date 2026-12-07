@@ -17,6 +17,9 @@ from memcanvas.engine.memory import (
 )
 from memcanvas.engine.repo_sync import (
     analyze_canvas_drift,
+    bind_workspace_repo,
+    ensure_project_workspace_gitignore,
+    init_canvas_from_repo,
     refresh_canvas_code_refs,
     write_workspace_meta,
 )
@@ -41,6 +44,14 @@ class _SyncDriftArguments(BaseModel):
     action: Literal["analyze", "refresh_fingerprints"] = "analyze"
     node_ids: list[str] | None = None
     mark_verified: bool = False
+
+
+class _InitRepoArguments(BaseModel):
+    repo_root: str | None = None
+    canvas_id: str | None = None
+    title: str | None = None
+    mode: Literal["auto", "new", "existing"] = "auto"
+    write_agent_guides: bool = False
 
 
 class MemCanvasMCPServer:
@@ -365,6 +376,15 @@ class MemCanvasMCPServer:
                 ),
                 "inputSchema": _SyncDriftArguments.model_json_schema(),
             },
+            {
+                "name": "memcanvas_init_repo",
+                "description": (
+                    "Bind a local repository (optional if already bound) and initialize a "
+                    "starter or existing-codebase architecture canvas with static import edges, "
+                    "code_ref SHA-256 fingerprints, MEMORY.md draft, and onboarding prompt."
+                ),
+                "inputSchema": _InitRepoArguments.model_json_schema(),
+            },
         ]
 
     def resource_definitions(self) -> list[dict[str, Any]]:
@@ -646,6 +666,25 @@ class MemCanvasMCPServer:
                 args.canvas_id,
                 node_ids=args.node_ids,
                 mark_verified=args.mark_verified,
+            )
+
+        if name == "memcanvas_init_repo":
+            args = _InitRepoArguments.model_validate(arguments)
+            directory = self._require_workspace_dir()
+            if args.repo_root is not None:
+                binding = bind_workspace_repo(directory, args.repo_root, allow_any_repo=True)
+                if binding.get("repo_root"):
+                    ensure_project_workspace_gitignore(directory, Path(binding["repo_root"]))
+            if args.canvas_id is not None:
+                self._ensure_access(args.canvas_id, "admin")
+            return init_canvas_from_repo(
+                ws,
+                directory,
+                self.actor_id,
+                canvas_id=args.canvas_id,
+                title=args.title,
+                mode=args.mode,
+                write_agent_guides=args.write_agent_guides,
             )
 
         raise ValueError(f"Unknown MCP tool: {name}")

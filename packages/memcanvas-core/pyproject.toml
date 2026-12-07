@@ -14,5 +14,8 @@ dependencies = [
     "tomli-w>=1.2,<2",
 ]
 
+[project.scripts]
+memcanvas = "memcanvas.cli:main"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/memcanvas"]

@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 
-import type { InitFromRepoRequest } from "../../api/types";
+import type { ImportRepoRequest, InitFromRepoRequest } from "../../api/types";
 import { buildCanvasHierarchyTree } from "../../components/canvasHierarchy";
 import { Button, Dialog, Input, SegmentedControl } from "../../components/ui";
 import { TRANSLATIONS } from "../../i18n/translations";
 import { isTauriRuntime, pickWorkspaceFolder } from "../../platform/bridge";
 import { useCanvasStore } from "../../stores/useCanvasStore";
+import { useInspectorStore } from "../../stores/useInspectorStore";
 import { useModalStore } from "../../stores/useModalStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 
@@ -46,7 +47,7 @@ export function WorkspaceModal() {
   const targetDir = mode === "create" ? resolvedCreatePath : path.trim();
 
   const handleSubmit = async () => {
-    if (!targetDir || mode === "repo") return;
+    if (!targetDir || mode === "repo" || mode === "import") return;
     setSubmitting(true);
     try {
       const canvases = await openWorkspaceDir(targetDir);
@@ -74,15 +75,15 @@ export function WorkspaceModal() {
     <Dialog
       open={open}
       onClose={close}
-      title={locale === "zh" ? "项目工作区管理" : mode === "repo" ? "Project Workspaces" : t.workspaceModalTitle}
+      title={locale === "zh" ? "项目工作区管理" : mode === "repo" || mode === "import" ? "Project Workspaces" : t.workspaceModalTitle}
       description={
-        mode === "repo" ? undefined : locale === "zh"
+        mode === "repo" || mode === "import" ? undefined : locale === "zh"
           ? "每个项目建议使用独立工作区文件夹，避免不同项目的画布混在一起。"
           : t.workspaceModalDesc
       }
       size="sm"
       footer={
-        mode !== "repo" && <>
+        mode !== "repo" && mode !== "import" && <>
           <Button variant="secondary" size="md" onClick={close} disabled={submitting}>
             {t.cancel}
           </Button>
@@ -110,12 +111,16 @@ export function WorkspaceModal() {
           size="sm"
           options={[
             {
+              value: "import",
+              label: locale === "zh" ? "导入项目" : "Import Repo",
+            },
+            {
               value: "create",
-              label: locale === "zh" ? "新建独立项目" : "New Project",
+              label: locale === "zh" ? "新建项目" : "New Project",
             },
             {
               value: "open",
-              label: locale === "zh" ? "切换/打开目录" : "Open Folder",
+              label: locale === "zh" ? "打开目录" : "Open Folder",
             },
             {
               value: "repo",
@@ -124,7 +129,9 @@ export function WorkspaceModal() {
           ]}
         />
 
-        {mode === "create" ? (
+        {mode === "import" ? (
+          <ImportRepoSettings key={workspaceDir} submitting={submitting} setSubmitting={setSubmitting} />
+        ) : mode === "create" ? (
           <div className="space-y-2">
             <Input
               autoFocus
@@ -357,5 +364,174 @@ function RepoWorkspaceSettings({
       {submitting && <p role="status" className="m-0 text-xs text-ink-secondary">{zh ? "正在处理…" : "Working…"}</p>}
       {error && <p role="alert" className="m-0 break-words text-xs text-danger-ink">{error}</p>}
     </div>
+  );
+}
+
+function ImportRepoSettings({
+  submitting,
+  setSubmitting,
+}: {
+  submitting: boolean;
+  setSubmitting: (value: boolean) => void;
+}) {
+  const zh = useWorkspaceStore((s) => s.locale === "zh");
+  const client = useWorkspaceStore((s) => s.client);
+  const importRepo = useWorkspaceStore((s) => s.importRepo);
+  const pushToast = useWorkspaceStore((s) => s.pushToast);
+  const selectCanvas = useCanvasStore((s) => s.selectCanvas);
+  const prepareAgentSyncPrompt = useInspectorStore((s) => s.prepareAgentSyncPrompt);
+  const close = useModalStore((s) => s.closeWorkspaceModal);
+
+  const [repoPath, setRepoPath] = useState("");
+  const [strategy, setStrategy] = useState<NonNullable<ImportRepoRequest["workspace_strategy"]>>("in_repo");
+  const [initMode, setInitMode] = useState<NonNullable<ImportRepoRequest["mode"]>>("auto");
+  const [writeGuides, setWriteGuides] = useState(false);
+  const [prepareOnboarding, setPrepareOnboarding] = useState(true);
+  const [error, setError] = useState("");
+  const blocked = submitting || !client || !repoPath.trim();
+
+  const pickRepo = async () => {
+    try {
+      const selected = await pickWorkspaceFolder(zh ? "选择已有项目仓库目录" : "Select Existing Project Folder");
+      if (selected) setRepoPath(selected);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleImport = async () => {
+    if (blocked) return;
+    setError("");
+    setSubmitting(true);
+    try {
+      const res = await importRepo({
+        repo_root: repoPath.trim(),
+        workspace_strategy: strategy,
+        mode: initMode,
+        write_agent_guides: writeGuides,
+      });
+      if (!res) return;
+      await selectCanvas(res.init.canvas_id);
+      if (prepareOnboarding && res.init.suggested_onboarding_prompt?.trim()) {
+        prepareAgentSyncPrompt(res.init.suggested_onboarding_prompt);
+      }
+      const count = res.init.seeded_node_ids.length;
+      pushToast(
+        zh
+          ? `已初始化项目「${res.name}」（${count} 个初始节点）`
+          : `Initialized "${res.name}" · ${count} nodes seeded`,
+        "success"
+      );
+      close();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <form
+      className="space-y-3"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void handleImport();
+      }}
+    >
+      <p className="m-0 text-xs leading-relaxed text-ink-secondary">
+        {zh
+          ? "适合开发中途接入现有项目：一步创建 .memcanvas/ 工作区（自带 .gitignore 不污染 git status）、扫描子模块与真实导入依赖，并生成初始架构画布。"
+          : "Adopt MemCanvas mid-development: create a project-local .memcanvas/ workspace (auto-gitignored), scan modules & static import edges, and seed the architecture canvas in one step."}
+      </p>
+
+      <div className="space-y-1.5">
+        <label htmlFor="import-repo-directory" className="text-xs font-medium text-ink-secondary">
+          {zh ? "已有项目仓库目录" : "Existing project folder"}
+        </label>
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            id="import-repo-directory"
+            autoFocus
+            value={repoPath}
+            onChange={(e) => setRepoPath(e.target.value)}
+            placeholder="/path/to/my-project"
+            className="min-w-0 flex-1 font-mono"
+            disabled={submitting}
+          />
+          {isTauriRuntime() && (
+            <Button size="md" disabled={submitting} onClick={() => void pickRepo()}>
+              {zh ? "浏览…" : "Browse…"}
+            </Button>
+          )}
+        </div>
+      </div>
+
+      <div className="space-y-1">
+        <span className="text-xs font-medium text-ink-secondary">
+          {zh ? "工作区存放位置" : "Workspace location"}
+        </span>
+        <SegmentedControl
+          ariaLabel={zh ? "工作区存放位置" : "Workspace location"}
+          value={strategy}
+          onChange={(next) => { if (!submitting) setStrategy(next); }}
+          size="sm"
+          fullWidth
+          options={[
+            { value: "in_repo", label: zh ? "仓库内 .memcanvas/" : "In-repo .memcanvas/" },
+            { value: "central", label: zh ? "集中 ~/.memcanvas/" : "Central ~/.memcanvas/" },
+          ]}
+        />
+      </div>
+
+      <SegmentedControl
+        ariaLabel={zh ? "导入初始化模式" : "Import initialization mode"}
+        value={initMode}
+        onChange={(next) => { if (!submitting) setInitMode(next); }}
+        size="sm"
+        fullWidth
+        options={[
+          { value: "auto", label: zh ? "自动识别" : "Auto-detect" },
+          { value: "existing", label: zh ? "已有仓库" : "Existing Repo" },
+          { value: "new", label: zh ? "新项目" : "New Project" },
+        ]}
+      />
+
+      <div className="space-y-1.5">
+        <label className="flex items-center gap-2 text-xs text-ink-secondary">
+          <input
+            type="checkbox"
+            className="size-4 shrink-0 accent-accent-primary"
+            checked={prepareOnboarding}
+            disabled={submitting}
+            onChange={(e) => setPrepareOnboarding(e.target.checked)}
+          />
+          <span>
+            {zh
+              ? "初始化后预填 Architect Agent 深度梳理提示词"
+              : "Prepare Architect Agent deep-onboarding prompt"}
+          </span>
+        </label>
+        <label className="flex items-center gap-2 text-xs text-ink-secondary">
+          <input
+            type="checkbox"
+            className="size-4 shrink-0 accent-accent-primary"
+            checked={writeGuides}
+            disabled={submitting}
+            onChange={(e) => setWriteGuides(e.target.checked)}
+          />
+          <span>{zh ? "写入 Agent 指南" : "Write agent guides"} (.mcp.json, MEMCANVAS.md)</span>
+        </label>
+      </div>
+
+      <div className="flex justify-end">
+        <Button size="sm" type="submit" variant="primary" disabled={blocked}>
+          {submitting
+            ? (zh ? "正在初始化…" : "Initializing…")
+            : (zh ? "初始化并打开项目" : "Initialize & Open")}
+        </Button>
+      </div>
+
+      {error && <p role="alert" className="m-0 break-words text-xs text-danger-ink">{error}</p>}
+    </form>
   );
 }

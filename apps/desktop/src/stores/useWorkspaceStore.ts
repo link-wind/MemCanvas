@@ -12,6 +12,8 @@ import type {
   CodingExecutionMode,
   DiscoveredModel,
   DocumentModel,
+  ImportRepoRequest,
+  ImportRepoResponse,
   InitFromRepoRequest,
   InitFromRepoResponse,
   ManagedWorktreeItem,
@@ -83,6 +85,7 @@ interface WorkspaceState {
   cleanupWorktree: (runId: string, opts?: CleanupWorktreeRequest) => Promise<void>;
   mergeWorktree: (runId: string, opts?: WorktreeMergeRequest) => Promise<WorktreeMergeResult | null>;
   bindRepo: (body: BindRepoRequest) => Promise<void>;
+  importRepo: (body: ImportRepoRequest) => Promise<ImportRepoResponse | null>;
   initFromRepo: (body: InitFromRepoRequest) => Promise<InitFromRepoResponse | null>;
   openWorkspaceDir: (dir: string) => Promise<CanvasModel[]>;
   seedDemo: (template?: "scientific" | "media_app") => Promise<string | null>;
@@ -457,6 +460,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   initFromRepo: async (body) => {
     const api = get().client;
     return api ? api.initFromRepo(body) : null;
+  },
+
+  importRepo: async (body) => {
+    const api = get().client;
+    if (!api) return null;
+    const res = await api.importRepo(body);
+    if (get().client === api) {
+      await get().refreshWorkspaceLists(api);
+    }
+    return res;
   },
 
   openWorkspaceDir: async (dir) => {

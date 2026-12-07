@@ -49,6 +49,7 @@ const canvas: CanvasModel = {
 describe("WorkspaceModal repository tab", () => {
   const client = {
     bindRepo: vi.fn(),
+    importRepo: vi.fn(),
     getRepoStatus: vi.fn(),
     initFromRepo: vi.fn(),
     getWorkspace: vi.fn(),
@@ -161,5 +162,52 @@ describe("WorkspaceModal repository tab", () => {
     expect(client.getRepoStatus).toHaveBeenCalledWith(canvas.id);
     expect(useCanvasStore.getState().lintResult).toEqual(lint);
     expect(screen.getByRole("tab", { name: "Bind Repo" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("imports an existing project into in-repo .memcanvas/ in one step and prepares onboarding prompt", async () => {
+    const importedWs: WorkspaceInfo = {
+      workspace_dir: `${repoDir}/.memcanvas`,
+      name: "audio-player",
+      canvas_count: 1,
+      capsule_count: 0,
+      repo_root: repoDir,
+    };
+    client.importRepo.mockResolvedValue({
+      ...importedWs,
+      init: {
+        canvas_id: canvas.id,
+        canvas,
+        working_rev: 1,
+        effective_mode: "existing",
+        repo_root: repoDir,
+        seeded_node_ids: ["root", "src_api", "src_auth"],
+        written_guides: [],
+        suggested_onboarding_prompt: "Deep onboard audio-player modules.",
+      },
+    });
+    client.getWorkspace.mockResolvedValue(importedWs);
+    client.listCanvases.mockResolvedValue([canvas]);
+    client.getCanvasDetail.mockResolvedValue({
+      canvas, nodes: [], edges: [], imports: [], imported_capsules: {}, view_states: [],
+    });
+
+    useModalStore.getState().openWorkspaceModal("import");
+    render(<WorkspaceModal />);
+
+    fireEvent.change(screen.getByLabelText("Existing project folder"), { target: { value: repoDir } });
+    fireEvent.click(screen.getByRole("button", { name: "Initialize & Open" }));
+
+    await waitFor(() => expect(useModalStore.getState().workspaceModalOpen).toBe(false));
+    expect(client.importRepo).toHaveBeenCalledWith({
+      repo_root: repoDir,
+      workspace_strategy: "in_repo",
+      mode: "auto",
+      write_agent_guides: false,
+    });
+    expect(useCanvasStore.getState().detail?.canvas).toEqual(canvas);
+    expect(useWorkspaceStore.getState().pushToast).toHaveBeenCalledWith(
+      'Initialized "audio-player" · 3 nodes seeded',
+      "success"
+    );
   });
 });

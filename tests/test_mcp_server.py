@@ -37,6 +37,7 @@ def test_mcp_server_lean_six_tools_and_resources(tmp_path: Path) -> None:
         "memcanvas_trace_impact",
         "memcanvas_memory",
         "memcanvas_sync_drift",
+        "memcanvas_init_repo",
     }
 
     # 3. Overview (canvas topology + live epistemic lint)

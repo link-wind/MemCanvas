@@ -73,6 +73,15 @@ class BindRepoRequest(BaseModel):
     ignored_globs: list[str] | None = None
 
 
+class ImportRepoRequest(BaseModel):
+    repo_root: str = Field(min_length=1)
+    workspace_strategy: Literal["in_repo", "central"] = "in_repo"
+    mode: Literal["auto", "new", "existing"] = "auto"
+    title: str | None = Field(default=None, min_length=1)
+    write_agent_guides: bool = False
+    actor_id: str = "human"
+
+
 class InitFromRepoRequest(BaseModel):
     canvas_id: str | None = None
     title: str | None = Field(default=None, min_length=1)
