@@ -1,6 +1,7 @@
 import { Search } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
+import { downloadBlob } from "../../api/client";
 import { Badge, Dialog } from "../../components/ui";
 import { TRANSLATIONS } from "../../i18n/translations";
 import { useCanvasStore } from "../../stores/useCanvasStore";
@@ -22,11 +23,16 @@ export function CommandPalette() {
   const openCreateCanvasModal = useModalStore((s) => s.openCreateCanvasModal);
   const openQuickAddNodeModal = useModalStore((s) => s.openQuickAddNodeModal);
   const openWorkspaceTreeModal = useModalStore((s) => s.openWorkspaceTreeModal);
+  const openSettingsModal = useModalStore((s) => s.openSettingsModal);
   const openWorkspaceModal = useModalStore((s) => s.openWorkspaceModal);
   const openDriftSyncPanel = useModalStore((s) => s.openDriftSyncPanel);
 
   const locale = useWorkspaceStore((s) => s.locale);
   const canvases = useWorkspaceStore((s) => s.canvases);
+  const client = useWorkspaceStore((s) => s.client);
+  const backupWorkspace = useWorkspaceStore((s) => s.backupWorkspace);
+  const exportMarkdown = useWorkspaceStore((s) => s.exportActiveCanvasMarkdown);
+  const pushToast = useWorkspaceStore((s) => s.pushToast);
   const repoRoot = useWorkspaceStore((s) => s.workspace?.repo_root);
   const setRightSidebarOpen = useWorkspaceStore((s) => s.setRightSidebarOpen);
   const setLeftSidebarOpen = useWorkspaceStore((s) => s.setLeftSidebarOpen);
@@ -52,7 +58,15 @@ export function CommandPalette() {
   }, [open]);
 
   const items = useMemo<PaletteItem[]>(() => {
+    const group = locale === "zh" ? "工作区" : "Workspace";
+    const showError = (err: unknown) => pushToast(err instanceof Error ? err.message : String(err), "error");
     const actions: PaletteItem[] = [
+      {
+        id: "act-settings",
+        label: locale === "zh" ? "打开设置" : "Open Settings",
+        group,
+        run: () => openSettingsModal(),
+      },
       {
         id: "act-new-node",
         label: t.newNode,
@@ -131,6 +145,21 @@ export function CommandPalette() {
       },
     ];
 
+    if (client) actions.push({
+      id: "act-backup-workspace",
+      label: locale === "zh" ? "备份工作区 ZIP" : "Backup Workspace ZIP",
+      group,
+      run: () => void backupWorkspace().catch(showError),
+    });
+    if (client && activeCanvasId) actions.push({
+      id: "act-export-canvas",
+      label: locale === "zh" ? "导出画布 Markdown" : "Export Canvas Markdown",
+      group,
+      run: () => void exportMarkdown(activeCanvasId).then(({ markdown, filename }) => {
+        downloadBlob(new Blob([markdown], { type: "text/markdown;charset=utf-8" }), filename);
+      }).catch(showError),
+    });
+
     if (activeCanvasId && detail?.canvas.id === activeCanvasId &&
       (repoRoot || lintResult?.stale_artifact_node_ids?.length)) {
       actions.unshift({
@@ -174,6 +203,11 @@ export function CommandPalette() {
     openPackModal,
     openWorkspaceTreeModal,
     openWorkspaceModal,
+    openSettingsModal,
+    client,
+    backupWorkspace,
+    exportMarkdown,
+    pushToast,
     openDriftSyncPanel,
     runTraceImpact,
     openCreateCanvasModal,

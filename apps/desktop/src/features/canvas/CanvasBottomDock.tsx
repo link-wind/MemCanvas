@@ -1,7 +1,9 @@
-import { LayoutGrid, Link2, PackagePlus, Plus, Zap } from "lucide-react";
+import { LayoutGrid, Link2, PackagePlus, Plus, Redo2, Undo2, Zap } from "lucide-react";
 
-import { Button } from "../../components/ui";
+import { Button, IconButton } from "../../components/ui";
 import { TRANSLATIONS, type Locale } from "../../i18n/translations";
+
+import { useCanvasStore } from "../../stores/useCanvasStore";
 
 interface CanvasBottomDockProps {
   locale: Locale;
@@ -23,6 +25,13 @@ export function CanvasBottomDock({
   onTraceImpact,
 }: CanvasBottomDockProps) {
   const t = TRANSLATIONS[locale];
+  const canUndo = useCanvasStore((s) => s.canUndo);
+  const canRedo = useCanvasStore((s) => s.canRedo);
+  const applying = useCanvasStore((s) => s.isApplyingHistory);
+  const undo = useCanvasStore((s) => s.undo);
+  const redo = useCanvasStore((s) => s.redo);
+  const undoLabel = locale === "zh" ? "撤销" : "Undo";
+  const redoLabel = locale === "zh" ? "重做" : "Redo";
 
   return (
     <div
@@ -30,6 +39,16 @@ export function CanvasBottomDock({
       aria-label="Canvas actions"
       className="absolute bottom-5 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-full border border-border-default bg-surface p-1.5 shadow-sm"
     >
+      <IconButton size="sm" className="rounded-full" aria-label={undoLabel} title={undoLabel}
+        disabled={!canUndo || applying} onClick={() => void undo()}>
+        <Undo2 size={15} aria-hidden="true" />
+      </IconButton>
+      <IconButton size="sm" className="rounded-full" aria-label={redoLabel} title={redoLabel}
+        disabled={!canRedo || applying} onClick={() => void redo()}>
+        <Redo2 size={15} aria-hidden="true" />
+      </IconButton>
+      <div className="mx-0.5 h-4 w-px bg-border-subtle" aria-hidden="true" />
+
       <Button variant="primary" size="sm" onClick={onAddNode} className="rounded-full px-3.5">
         <Plus size={15} aria-hidden="true" />
         <span>{locale === "zh" ? "新建" : "Add"}</span>

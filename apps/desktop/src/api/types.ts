@@ -405,6 +405,8 @@ export interface ProviderInfo {
   name: string;
   base_url: string;
   configured: boolean;
+  source: "builtin" | "custom";
+  has_override_key: boolean;
 }
 
 export interface ProvidersResponse {
@@ -671,4 +673,72 @@ export interface ToastItem {
   id: string;
   message: string;
   tone: ToastTone;
+}
+
+export interface ConfigureProviderRequest {
+  name: string;
+  base_url?: string;
+  api_key?: string;
+  api_key_env?: string;
+  clear_api_key?: boolean;
+  persist?: boolean;
+}
+
+export interface PingProviderRequest {
+  provider: string;
+  model?: string;
+  test_tool_call?: boolean;
+}
+
+export interface ProviderProbe {
+  ok: boolean;
+  provider: string;
+  base_url: string;
+  configured: boolean;
+  model_count: number;
+  sample_models: string[];
+  latency_ms: number;
+  tool_call_ok: boolean | null;
+  resolved_model_id?: string;
+  error: string | null;
+}
+
+export interface WorkspaceMemory {
+  content: string;
+  path: string;
+  exists: boolean;
+}
+
+export interface SaveSkillRequest {
+  slug?: string;
+  name: string;
+  description?: string;
+  prompt_guidance: string;
+}
+
+export interface CodingPreferences {
+  preferred_coding_agent: CodingAgentId;
+  default_execution_mode: CodingExecutionMode;
+  auto_sync_drift_after_code_run: boolean;
+  cli_overrides: Partial<Record<CodingAgentId, string>>;
+}
+
+export interface CanvasMarkdownExport {
+  canvas_id: string;
+  filename: string;
+  markdown: string;
+  mermaid: string;
+  node_count: number;
+  edge_count: number;
+}
+
+export interface RestoreWorkspaceOptions {
+  target_name?: string;
+  overwrite_current?: boolean;
+}
+
+export interface RestoreWorkspaceResponse extends WorkspaceInfo {
+  file_count: number;
+  repo_binding_cleared?: boolean;
+  cli_overrides_cleared?: boolean;
 }

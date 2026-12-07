@@ -261,7 +261,7 @@ export function SelectMenu<T extends string = string>({
               );
             })}
           </div>,
-          document.body
+          triggerRef.current?.closest("dialog") ?? document.body
         )}
     </>
   );

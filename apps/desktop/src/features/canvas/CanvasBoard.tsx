@@ -98,6 +98,7 @@ function CanvasBoardInner() {
   const setRightSidebarOpen = useWorkspaceStore((s) => s.setRightSidebarOpen);
 
   const detail = useCanvasStore((s) => s.detail);
+  const applyingHistory = useCanvasStore((s) => s.isApplyingHistory);
   const lintResult = useCanvasStore((s) => s.lintResult);
   const selectedNodeId = useCanvasStore((s) => s.selectedNodeId);
   const nodeFocusRequest = useCanvasStore((s) => s.nodeFocusRequest);
@@ -194,22 +195,14 @@ function CanvasBoardInner() {
   const [canvasDragOver, setCanvasDragOver] = useState(false);
   const [dismissedCompactRev, setDismissedCompactRev] = useState<string | null>(null);
   const [compacting, setCompacting] = useState(false);
-  const saveTimerRef = useRef<number | null>(null);
-  const pendingMovesRef = useRef<Map<string, { x: number; y: number }>>(new Map());
+  const dragStartPositions = useRef(new Map<string, { x: number; y: number }>());
   const autoPosCacheRef = useRef<Map<string, { x: number; y: number }>>(new Map());
   const lastPaneClickRef = useRef<{ time: number; x: number; y: number }>({ time: 0, x: 0, y: 0 });
 
-  // Cancel any pending drag-save timer & auto-layout cache on canvas switch or unmount.
   useEffect(() => {
     setEditingEdgeId(null);
     autoPosCacheRef.current.clear();
-    return () => {
-      if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
-      pendingMovesRef.current.clear();
-    };
+    dragStartPositions.current.clear();
   }, [detail?.canvas.id]);
 
   const handleDropFileOnNode = useCallback(
@@ -277,7 +270,7 @@ function CanvasBoardInner() {
           }
         }
         if (toPersist.length > 0) {
-          void saveViewStates(toPersist);
+          void saveViewStates(toPersist, { recordHistory: false, onlyMissing: true });
         }
       }
       if (cancelled) return;
@@ -461,29 +454,31 @@ function CanvasBoardInner() {
   const handleNodesChange = useCallback(
     (changes: NodeChange<Node<CanvasFlowNodeData>>[]) => {
       setFlowNodes((curr) => applyNodeChanges(changes, curr));
-      for (const ch of changes) {
-        if (ch.type === "position" && ch.position && ch.dragging === false) {
-          pendingMovesRef.current.set(ch.id, {
-            x: Math.round(ch.position.x),
-            y: Math.round(ch.position.y),
-          });
+      const items = [];
+      const baseline = [];
+      for (const change of changes) {
+        if (change.type !== "position" || !change.position) continue;
+        const previous = flowNodes.find((node) => node.id === change.id)?.position;
+        if (change.dragging) {
+          if (previous && !dragStartPositions.current.has(change.id)) {
+            dragStartPositions.current.set(change.id, previous);
+          }
+          continue;
         }
+        if (change.dragging !== false) continue;
+        const start = dragStartPositions.current.get(change.id) ?? previous;
+        if (start) baseline.push({ node_id: change.id, ...start, pinned_by_user: false });
+        dragStartPositions.current.delete(change.id);
+        items.push({
+          node_id: change.id,
+          x: Math.round(change.position.x),
+          y: Math.round(change.position.y),
+          pinned_by_user: true,
+        });
       }
-      if (pendingMovesRef.current.size > 0) {
-        if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = window.setTimeout(() => {
-          const items = Array.from(pendingMovesRef.current.entries()).map(([node_id, pt]) => ({
-            node_id,
-            x: pt.x,
-            y: pt.y,
-            pinned_by_user: true,
-          }));
-          pendingMovesRef.current.clear();
-          void saveViewStates(items);
-        }, 280);
-      }
+      if (items.length) void saveViewStates(items, { baseline });
     },
-    [saveViewStates]
+    [flowNodes, saveViewStates]
   );
 
   const handleConnect = useCallback((conn: Connection) => {
@@ -503,6 +498,7 @@ function CanvasBoardInner() {
         };
       }
     }
+    const workspaceDir = useWorkspaceStore.getState().workspace?.workspace_dir;
     const positions = await computeAutoLayout(
       detail.canvas.id,
       activeNodes,
@@ -511,6 +507,10 @@ function CanvasBoardInner() {
       true,
       measuredDims
     );
+    const current = useCanvasStore.getState();
+    if (current.activeCanvasId !== detail.canvas.id || current.isApplyingHistory ||
+      current.detail?.canvas.working_rev !== detail.canvas.working_rev ||
+      useWorkspaceStore.getState().workspace?.workspace_dir !== workspaceDir) return;
     setFlowNodes((curr) =>
       curr.map((n) => (positions[n.id] ? { ...n, position: positions[n.id] } : n))
     );
@@ -520,7 +520,10 @@ function CanvasBoardInner() {
         x: pt.x,
         y: pt.y,
         pinned_by_user: false,
-      }))
+      })),
+      { baseline: flowNodes.map((node) => ({
+        node_id: node.id, x: node.position.x, y: node.position.y, pinned_by_user: false,
+      })) }
     );
     window.requestAnimationFrame(() => {
       void fitView({
@@ -734,6 +737,7 @@ function CanvasBoardInner() {
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         zoomOnDoubleClick={false}
+        nodesDraggable={!applyingHistory}
         onNodesChange={handleNodesChange}
         onConnect={handleConnect}
         onEdgeClick={(_, edge) => {

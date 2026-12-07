@@ -238,15 +238,13 @@ flowchart TB
 ---
 
 ### Phase 3：v1.0 生产交付闭环（4–5 天）
-- [ ] **Settings Center（零配置文件体验）**：
-  - 前端新增 `SettingsModal`，接通 Tauri OS Keychain（`getSecret`/`setSecret`）与后端 `POST /api/providers/config`、`POST /api/providers/ping`；
-  - 内置 `MEMORY.md`、`skills/*.md` 与 Coding CLI 路径/默认策略可视化管理。
-- [ ] **防误操作与可迁移性**：
-  - 实现画布操作 **Undo / Redo**（节点增删改、边增删改、位置/属性变更）；
-  - 实现一键导出画布为 `Markdown + Mermaid` 以及工作区 ZIP 完整备份/恢复。
-- [ ] **独立桌面打包与 E2E 回归**：
-  - 搭建 `memcanvas-sidecar` 独立二进制构建脚本并放入 `apps/desktop/src-tauri/binaries/`，验证脱离 `.venv`/`uv` 的 `.app`/`.dmg` 冷启动与退出清理；
-  - 增加 Playwright E2E 回归测试覆盖核心用户旅程。
+- [x] **设置中心**。支持服务商配置和连通性测试、Tauri 系统钥匙串同步、`MEMORY.md`、工作区技能及 Coding CLI 路径和默认策略。
+- [x] **画布撤销与重做**。覆盖节点创建和语义编辑、连线增删改，以及拖动、整理和固定状态变更。节点手动归档仍沿用单独的归档流程。
+- [x] **导出与迁移**。支持复制或下载包含 Mermaid 图的画布 Markdown、下载工作区 ZIP 及恢复工作区。
+- [x] **独立 sidecar 构建脚本**。`scripts/build_sidecar.py` 构建可由 Tauri 打包的独立二进制。
+- [x] **API 端到端旅程**。`tests/test_phase3_e2e_journey.py` 覆盖临时 Git 仓库初始化、设置、真实 Python 子进程运行、漂移检测与刷新、无警告打包、导出及 ZIP 恢复。设置中心和画布历史另有 Vitest 回归测试。
+- [ ] **桌面安装验收**。仍需对包含本阶段界面的 `.dmg` 在无 `.venv` 和 `uv` 的环境执行冷启动和退出清理验证。
+- [ ] **浏览器 Playwright 回归**。仍需为桌面前端安装 Playwright 测试依赖与浏览器，再补齐浏览器界面的核心用户旅程。
 
 > **验收标准**：在无 Python 开发环境的干净目录启动打包后的桌面 App，通过界面完成 API Key 配置、绑定仓库、初始化画布、执行 Code Mode 任务、同步漂移并导出备份，全流程零命令行介入。
 

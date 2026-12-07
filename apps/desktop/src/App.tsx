@@ -13,6 +13,7 @@ import { CommandPalette } from "./features/modals/CommandPalette";
 import { CreateCanvasModal } from "./features/modals/CreateCanvasModal";
 import { PackCapsuleModal } from "./features/modals/PackCapsuleModal";
 import { QuickAddNodeModal } from "./features/modals/QuickAddNodeModal";
+import { SettingsModal } from "./features/modals/SettingsModal";
 import { WorkspaceModal } from "./features/modals/WorkspaceModal";
 import { WorkspaceTreeModal } from "./features/modals/WorkspaceTreeModal";
 import { TRANSLATIONS } from "./i18n/translations";
@@ -98,7 +99,21 @@ export function App() {
   // Global keyboard shortcuts (Cmd/Ctrl+K command palette, Esc clears overlays).
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      const key = e.key.toLowerCase();
+      const undo = (e.metaKey || e.ctrlKey) && key === "z" && !e.shiftKey;
+      const redo = ((e.metaKey || e.ctrlKey) && key === "z" && e.shiftKey) ||
+        (e.ctrlKey && !e.metaKey && key === "y" && !e.shiftKey);
+      if (undo || redo) {
+        const focused = document.activeElement;
+        if (e.defaultPrevented || e.altKey || e.isComposing ||
+          focused?.matches("input, textarea, select") ||
+          (focused instanceof HTMLElement && focused.isContentEditable) ||
+          document.querySelector("dialog[open]")) return;
+        const history = useCanvasStore.getState();
+        if (history.isApplyingHistory || !(undo ? history.canUndo : history.canRedo)) return;
+        e.preventDefault();
+        void (undo ? history.undo() : history.redo());
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         openCommandPalette();
       } else if (e.key === "Escape") {
@@ -177,6 +192,7 @@ export function App() {
       <CreateCanvasModal />
       <QuickAddNodeModal />
       <WorkspaceModal />
+      <SettingsModal />
       <WorkspaceTreeModal />
       <CapsuleDiffModal />
       <CommandPalette />

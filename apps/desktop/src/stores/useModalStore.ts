@@ -2,7 +2,13 @@ import { create } from "zustand";
 
 export type WorkspaceModalTab = "create" | "open" | "repo";
 
+export type SettingsModalTab = "providers" | "memory" | "coding" | "backup";
+
 interface ModalState {
+  settingsModalOpen: boolean;
+  settingsModalTab: SettingsModalTab;
+  openSettingsModal: (tab?: SettingsModalTab) => void;
+  closeSettingsModal: () => void;
   packModalOpen: boolean;
   createCanvasModalOpen: boolean;
   quickAddNodeModalOpen: boolean;
@@ -34,6 +40,10 @@ interface ModalState {
 }
 
 export const useModalStore = create<ModalState>((set) => ({
+  settingsModalOpen: false,
+  settingsModalTab: "providers",
+  openSettingsModal: (settingsModalTab = "providers") => set({ settingsModalOpen: true, settingsModalTab }),
+  closeSettingsModal: () => set({ settingsModalOpen: false }),
   packModalOpen: false,
   createCanvasModalOpen: false,
   quickAddNodeModalOpen: false,
@@ -64,6 +74,7 @@ export const useModalStore = create<ModalState>((set) => ({
   closeDiffModal: () => set({ diffCapsulePair: null }),
   closeAllModals: () =>
     set({
+      settingsModalOpen: false,
       packModalOpen: false,
       createCanvasModalOpen: false,
       quickAddNodeModalOpen: false,

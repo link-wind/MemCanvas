@@ -1,4 +1,4 @@
-import { create } from "zustand";
+import { create, type StoreApi } from "zustand";
 
 import type {
   AttachmentModel,
@@ -14,13 +14,71 @@ import type {
   NodeProgress,
   ServerEvent,
   TraceImpactResult,
+  ViewStateModel,
 } from "../api/types";
-import { useWorkspaceStore } from "./useWorkspaceStore";
+import { rootCanvasId, useWorkspaceStore } from "./useWorkspaceStore";
 
 let selectCanvasRequestSeq = 0;
 let refreshCanvasRequestSeq = 0;
 let refreshLintRequestSeq = 0;
 let wsRefreshDebounceTimer: number | null = null;
+const HISTORY_LIMIT = 30;
+type LayoutItem = Pick<ViewStateModel, "node_id" | "x" | "y" | "pinned_by_user" | "pinned_to_context">;
+type NodeFields = Pick<NodeModel, "kind" | "title" | "content" | "source_ref" | "status" | "progress" | "attachments" | "metadata">;
+type EdgeFields = Pick<EdgeModel, "relation" | "rationale" | "status">;
+type HistoryEntry =
+  | { type: "node_create"; id: string }
+  | { type: "node_update"; id: string; before: NodeFields; after: NodeFields }
+  | { type: "edge_create" | "edge_delete"; edge: EdgeModel }
+  | { type: "edge_update"; id: string; before: EdgeFields; after: EdgeFields }
+  | { type: "layout_move"; before: LayoutItem[]; after: LayoutItem[] };
+
+function nodeFields(node: NodeModel): NodeFields {
+  const { kind, title, content, source_ref, status, progress, attachments, metadata } = node;
+  return { kind, title, content, source_ref, status, progress, attachments, metadata };
+}
+
+function sameValue(left: unknown, right: unknown): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function edgeFields(edge: EdgeFields): EdgeFields {
+  const { relation, rationale, status } = edge;
+  return { relation, rationale, status };
+}
+
+function replaceById<T extends { id: string }>(items: T[], item: T): T[] {
+  return items.some((current) => current.id === item.id)
+    ? items.map((current) => current.id === item.id ? item : current)
+    : [...items, item];
+}
+
+function layoutPayload(detail: CanvasDetailResponse, items: LayoutItem[]) {
+  const views = new Map(detail.view_states.map((view) => [view.node_id, view]));
+  return items.map((item) => {
+    const view = views.get(item.node_id);
+    if (!view) return item;
+    const { width, height, color, collapsed } = view;
+    return { ...item, width, height, color, collapsed };
+  });
+}
+
+function applyLayout(detail: CanvasDetailResponse, items: LayoutItem[]): CanvasDetailResponse {
+  const views = new Map(detail.view_states.map((view) => [view.node_id, view]));
+  for (const item of items) {
+    const previous = views.get(item.node_id);
+    views.set(item.node_id, {
+      canvas_id: detail.canvas.id,
+      width: previous?.width ?? null,
+      height: previous?.height ?? null,
+      collapsed: previous?.collapsed ?? false,
+      color: previous?.color ?? null,
+      ...item,
+      pinned_to_context: item.pinned_to_context ?? previous?.pinned_to_context ?? false,
+    });
+  }
+  return { ...detail, view_states: [...views.values()] };
+}
 
 /** Local BFS fallback if backend /trace-impact is unavailable. */
 export function computeLocalImpact(
@@ -81,6 +139,12 @@ interface CanvasState {
   lintResult: CanvasLintResponse | null;
   linkSourceNodeId: string | null;
   lastEventSeq: number;
+  canUndo: boolean;
+  canRedo: boolean;
+  isApplyingHistory: boolean;
+  undo: () => Promise<void>;
+  redo: () => Promise<void>;
+  reset: () => Promise<void>;
 
   selectCanvas: (canvasId: string | null, opts?: { keepBreadcrumbs?: boolean }) => Promise<void>;
   drillIntoCanvas: (targetCanvasId: string) => Promise<void>;
@@ -130,17 +194,12 @@ interface CanvasState {
   }) => Promise<EdgeModel[] | null>;
   updateEdge: (
     edgeId: string,
-    payload: { relation?: EdgeRelation; rationale?: string }
+    payload: Partial<EdgeFields>
   ) => Promise<EdgeModel | null>;
   deleteEdge: (edgeId: string) => Promise<boolean>;
   saveViewStates: (
-    items: Array<{
-      node_id: string;
-      x: number;
-      y: number;
-      pinned_by_user: boolean;
-      pinned_to_context?: boolean;
-    }>
+    items: LayoutItem[],
+    opts?: { recordHistory?: boolean; baseline?: LayoutItem[]; onlyMissing?: boolean }
   ) => Promise<void>;
   toggleNodePinToContext: (nodeId: string) => Promise<void>;
   packActiveCanvas: (contract: CapsuleContract) => Promise<boolean>;
@@ -159,7 +218,202 @@ interface CanvasState {
   resyncMissedEvents: () => Promise<void>;
 }
 
-export const useCanvasStore = create<CanvasState>((set, get) => ({
+type CanvasStoreApi = StoreApi<CanvasState>;
+
+function createCanvasHistory(set: CanvasStoreApi["setState"], get: CanvasStoreApi["getState"]) {
+  let undoStack: HistoryEntry[] = [];
+  let redoStack: HistoryEntry[] = [];
+  let pendingWrites = 0;
+  let pendingLayout = Promise.resolve();
+
+  const clearHistory = () => {
+    undoStack = [];
+    redoStack = [];
+    pendingWrites = 0;
+    pendingLayout = Promise.resolve();
+    set({ canUndo: false, canRedo: false, isApplyingHistory: false });
+  };
+
+  const record = (entry: HistoryEntry) => {
+    if (get().isApplyingHistory) return;
+    undoStack = [...undoStack.slice(1 - HISTORY_LIMIT), entry];
+    redoStack = [];
+    set({ canUndo: true, canRedo: false });
+  };
+
+  const write = async <T,>(operation: () => Promise<T>): Promise<T> => {
+    const scope = selectCanvasRequestSeq;
+    pendingWrites += 1;
+    try {
+      return await operation();
+    } finally {
+      if (scope === selectCanvasRequestSeq) pendingWrites -= 1;
+    }
+  };
+
+  const currentDetail = () => {
+    const state = get();
+    return state.detail?.canvas.id === state.activeCanvasId ? state.detail : null;
+  };
+
+  const applyChange = (scope: number, rev: number, update: (detail: CanvasDetailResponse) => CanvasDetailResponse) => {
+    const detail = currentDetail();
+    if (scope !== selectCanvasRequestSeq || !detail) return false;
+    if (rev >= detail.canvas.working_rev) {
+      refreshCanvasRequestSeq += 1;
+      set({ detail: update({ ...detail, canvas: { ...detail.canvas, working_rev: rev } }) });
+    }
+    return true;
+  };
+
+  const applyNode = (scope: number, node: NodeModel, rev: number) =>
+    applyChange(scope, rev, (detail) => ({
+      ...detail,
+      nodes: replaceById(detail.nodes, node),
+      edges: node.status !== "archived" ? detail.edges : detail.edges.map((edge) => {
+        const ref = `${detail.canvas.id}@HEAD:${node.id}`;
+        return edge.status === "active" && (edge.src_ref === ref || edge.dst_ref === ref)
+          ? { ...edge, status: "archived" }
+          : edge;
+      }),
+    }));
+
+  const applyEdge = (scope: number, edge: EdgeModel, rev: number) =>
+    applyChange(scope, rev, (detail) => ({ ...detail, edges: replaceById(detail.edges, edge) }));
+
+  const replay = async (undo: boolean) => {
+    const { client, pushToast, locale } = useWorkspaceStore.getState();
+    const from = undo ? undoStack : redoStack;
+    const entry = from.at(-1);
+    const detail = currentDetail();
+    if (!client || !detail || !entry || get().isApplyingHistory || pendingWrites) return;
+    const scope = selectCanvasRequestSeq;
+    const { id: canvasId, working_rev: expected_rev } = detail.canvas;
+    const missing = locale === "zh" ? "找不到原操作的节点或连线" : "The original node or edge is missing";
+    const changed = locale === "zh" ? "原操作涉及的内容已发生更改" : "The content affected by this action has changed";
+    let edgeRebind: { oldId: string; edge: EdgeModel } | undefined;
+    set({ isApplyingHistory: true });
+    try {
+      switch (entry.type) {
+        case "node_create":
+        case "node_update": {
+          const node = detail.nodes.find((item) => item.id === entry.id);
+          if (!node) throw new Error(missing);
+          const fields = nodeFields(node);
+          if (entry.type === "node_create") {
+            if (undo ? node.status === "archived" : node.status !== "archived") throw new Error(changed);
+            const ref = `${canvasId}@HEAD:${node.id}`;
+            if (undo && detail.edges.some((edge) => edge.status === "active" && (edge.src_ref === ref || edge.dst_ref === ref))) {
+              throw new Error(changed);
+            }
+            fields.status = undo ? "archived" : "active";
+            // Omitted attachments retain their existing fingerprints on a status-only update.
+            delete fields.attachments;
+          } else {
+            const source = undo ? entry.after : entry.before;
+            const target = undo ? entry.before : entry.after;
+            if (fields.status !== source.status) throw new Error(changed);
+            const restoreField = <K extends keyof NodeFields>(key: K) => {
+              if (sameValue(source[key], target[key])) return;
+              if (!sameValue(fields[key], source[key])) throw new Error(changed);
+              fields[key] = target[key];
+            };
+            for (const key of Object.keys(source) as Array<keyof NodeFields>) restoreField(key);
+            if (sameValue(source.attachments, target.attachments)) delete fields.attachments;
+          }
+          const result = await client.upsertNode(canvasId, { expected_rev, node_id: entry.id, ...fields });
+          if (applyNode(scope, result.node, result.working_rev) &&
+            result.node.status === "archived" && get().selectedNodeId === entry.id) {
+            set({ selectedNodeId: null });
+          }
+          break;
+        }
+        case "edge_update": {
+          const edge = detail.edges.find((item) => item.id === entry.id);
+          if (!edge) throw new Error(missing);
+          if (!sameValue(edgeFields(edge), undo ? entry.after : entry.before)) throw new Error(changed);
+          const result = await client.updateEdge(canvasId, entry.id, {
+            expected_rev, ...(undo ? entry.before : entry.after),
+          });
+          applyEdge(scope, result.edge, result.working_rev);
+          break;
+        }
+        case "edge_create":
+        case "edge_delete": {
+          const { id, src_ref, dst_ref, relation } = entry.edge;
+          if (undo === (entry.type === "edge_create")) {
+            const edge = detail.edges.find((item) => item.id === id && item.status !== "archived");
+            if (!edge) throw new Error(missing);
+            if (!sameValue(edgeFields(edge), edgeFields(entry.edge))) throw new Error(changed);
+            const result = await client.deleteEdge(canvasId, id, expected_rev);
+            applyEdge(scope, result.edge, result.working_rev);
+          } else {
+            if (detail.edges.some((edge) => edge.status === "active" &&
+              edge.src_ref === src_ref && edge.dst_ref === dst_ref && edge.relation === relation)) {
+              throw new Error(changed);
+            }
+            const result = await client.linkEdge(canvasId, expected_rev, { src_ref, dst_ref, ...edgeFields(entry.edge) });
+            const recreated = result.edges[0];
+            if (!recreated) throw new Error(missing);
+            applyEdge(scope, recreated, result.working_rev);
+            edgeRebind = { oldId: id, edge: recreated };
+          }
+          break;
+        }
+        case "layout_move": {
+          const items = undo ? entry.before : entry.after;
+          if (items.some((item) => !detail.nodes.some((node) => node.id === item.node_id && node.status !== "archived"))) {
+            throw new Error(missing);
+          }
+          await client.saveViewStates(canvasId, layoutPayload(detail, items));
+          const current = currentDetail();
+          if (current && scope === selectCanvasRequestSeq) {
+            refreshCanvasRequestSeq += 1;
+            set({ detail: applyLayout(current, items) });
+          }
+          break;
+        }
+      }
+      if (scope !== selectCanvasRequestSeq) return;
+      from.pop();
+      (undo ? redoStack : undoStack).push(entry);
+      if (edgeRebind) {
+        const { oldId, edge } = edgeRebind;
+        const rebind = (item: HistoryEntry): HistoryEntry => {
+          if (item.type === "edge_update" && item.id === oldId) return { ...item, id: edge.id };
+          if ((item.type === "edge_create" || item.type === "edge_delete") && item.edge.id === oldId) {
+            return { ...item, edge: { ...item.edge, id: edge.id } };
+          }
+          return item;
+        };
+        undoStack = undoStack.map(rebind);
+        redoStack = redoStack.map(rebind);
+      }
+      set({ canUndo: undoStack.length > 0, canRedo: redoStack.length > 0 });
+      void get().refreshLint();
+    } catch (error) {
+      if (scope !== selectCanvasRequestSeq) return;
+      const action = undo ? (locale === "zh" ? "撤销失败" : "Undo failed") : (locale === "zh" ? "重做失败" : "Redo failed");
+      pushToast(`${action} · ${error instanceof Error ? error.message : String(error)}`, "error");
+      void get().refreshActiveCanvas().catch(() => {});
+    } finally {
+      if (scope === selectCanvasRequestSeq) set({ isApplyingHistory: false });
+    }
+  };
+
+  const queueLayout = (operation: () => Promise<void>) => write(() => {
+    pendingLayout = pendingLayout.then(operation);
+    return pendingLayout;
+  });
+
+  return { clearHistory, record, write, currentDetail, applyNode, applyEdge, replay, queueLayout };
+}
+
+const createCanvasState = (
+  set: CanvasStoreApi["setState"],
+  get: CanvasStoreApi["getState"],
+  history: ReturnType<typeof createCanvasHistory>,
+): CanvasState => ({
   activeCanvasId: null,
   breadcrumbs: [],
   detail: null,
@@ -173,13 +427,27 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   lintResult: null,
   linkSourceNodeId: null,
   lastEventSeq: 0,
+  canUndo: false,
+  canRedo: false,
+  isApplyingHistory: false,
+  undo: () => history.replay(true),
+  redo: () => history.replay(false),
+  reset: async () => {
+    set({ lastEventSeq: 0 });
+    await get().selectCanvas(null);
+  },
 
   selectCanvas: async (canvasId, opts) => {
     const { client, pushToast, refreshRepoStatus } = useWorkspaceStore.getState();
     const keepBreadcrumbs = Boolean(opts?.keepBreadcrumbs);
+    const reqSeq = ++selectCanvasRequestSeq;
+    refreshCanvasRequestSeq += 1;
+    refreshLintRequestSeq += 1;
+    history.clearHistory();
     if (!canvasId) {
       set({
         activeCanvasId: null,
+        loadingCanvas: false,
         breadcrumbs: [],
         detail: null,
         selectedNodeId: null,
@@ -194,14 +462,12 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       return;
     }
     if (!client) return;
-    const reqSeq = ++selectCanvasRequestSeq;
-    refreshCanvasRequestSeq += 1;
-
     if (canvasId !== get().activeCanvasId) {
       useWorkspaceStore.setState({ repoStatus: null });
     }
     set((state) => ({
       activeCanvasId: canvasId,
+      detail: canvasId === state.detail?.canvas.id ? state.detail : null,
       breadcrumbs: keepBreadcrumbs ? state.breadcrumbs : [],
       loadingCanvas: true,
       selectedNodeId: null,
@@ -263,6 +529,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       client.lintCanvas(canvasId).catch(() => null),
     ]);
     if (reqSeq !== refreshCanvasRequestSeq || get().activeCanvasId !== canvasId) return;
+    if (det.canvas.working_rev < (get().detail?.canvas.working_rev ?? 0)) return;
     set({ detail: det, lintResult: lint });
   },
 
@@ -290,6 +557,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   cancelLinkMode: () => set({ linkSourceNodeId: null }),
 
   createNodeAt: async (pos, payload) => {
+    const scope = selectCanvasRequestSeq;
     const created = await get().upsertNode({
       kind: payload.kind,
       title: payload.title,
@@ -297,7 +565,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       progress: payload.progress ?? "planned",
       attachments: payload.attachments,
     });
-    if (!created) return null;
+    if (!created || scope !== selectCanvasRequestSeq) return null;
     await get().saveViewStates([
       {
         node_id: created.id,
@@ -305,7 +573,8 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
         y: Math.round(pos.y),
         pinned_by_user: true,
       },
-    ]);
+    ], { recordHistory: false });
+    if (scope !== selectCanvasRequestSeq) return null;
     set((state) => ({
       selectedNodeId: created.id,
       focusTitleToken: state.focusTitleToken + 1,
@@ -313,38 +582,36 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     return created;
   },
 
-  upsertNode: async (payload) => {
+  upsertNode: (payload) => history.write(async () => {
     const { client, pushToast } = useWorkspaceStore.getState();
-    const detail = get().detail;
-    if (!client || !detail) return null;
+    const detail = history.currentDetail();
+    if (!client || !detail || get().isApplyingHistory) return null;
+    const scope = selectCanvasRequestSeq;
+    const previous = detail.nodes.find((node) => node.id === payload.node_id);
     try {
-      const res = await client.upsertNode(detail.canvas.id, {
+      const result = await client.upsertNode(detail.canvas.id, {
         expected_rev: detail.canvas.working_rev,
+        metadata: previous?.metadata,
         ...payload,
       });
-      // Optimistically apply returned node + working_rev without full workspace reload.
-      set((state) => {
-        if (!state.detail || state.detail.canvas.id !== detail.canvas.id) return state;
-        const exists = state.detail.nodes.some((n) => n.id === res.node.id);
-        const nextNodes = exists
-          ? state.detail.nodes.map((n) => (n.id === res.node.id ? res.node : n))
-          : [...state.detail.nodes, res.node];
-        return {
-          detail: {
-            ...state.detail,
-            canvas: { ...state.detail.canvas, working_rev: res.working_rev },
-            nodes: nextNodes,
-          },
-          selectedNodeId: res.node.id,
-        };
-      });
-      void get().refreshLint();
-      return res.node;
+      if (history.applyNode(scope, result.node, result.working_rev)) {
+        if (!previous) history.record({ type: "node_create", id: result.node.id });
+        else {
+          const before = nodeFields(previous);
+          const after = nodeFields(result.node);
+          if (!sameValue(before, after)) {
+            history.record({ type: "node_update", id: result.node.id, before, after });
+          }
+        }
+        set({ selectedNodeId: result.node.id });
+        void get().refreshLint();
+      }
+      return result.node;
     } catch (err) {
       pushToast(err instanceof Error ? err.message : String(err), "error");
       return null;
     }
-  },
+  }),
 
   archiveNode: async (nodeId) => {
     const { client, pushToast, refreshWorkspaceLists, locale } = useWorkspaceStore.getState();
@@ -435,75 +702,82 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     }
   },
 
-  linkEdge: async ({ srcNodeId, dstNodeId, relation, rationale }) => {
+  linkEdge: ({ srcNodeId, dstNodeId, relation, rationale }) => history.write(async () => {
     const { client, pushToast } = useWorkspaceStore.getState();
-    const detail = get().detail;
-    if (!client || !detail) return null;
+    const detail = history.currentDetail();
+    if (!client || !detail || get().isApplyingHistory) return null;
+    const scope = selectCanvasRequestSeq;
     const canvasId = detail.canvas.id;
     try {
-      const res = await client.linkEdge(canvasId, detail.canvas.working_rev, {
+      const result = await client.linkEdge(canvasId, detail.canvas.working_rev, {
         src_ref: `${canvasId}@HEAD:${srcNodeId}`,
         dst_ref: `${canvasId}@HEAD:${dstNodeId}`,
         relation,
         rationale: rationale || "",
       });
-      set((state) => {
-        if (!state.detail || state.detail.canvas.id !== canvasId) return state;
-        const existingIds = new Set(state.detail.edges.map((e) => e.id));
-        const mergedEdges = [
-          ...state.detail.edges,
-          ...res.edges.filter((e) => !existingIds.has(e.id)),
-        ];
-        return {
-          detail: {
-            ...state.detail,
-            canvas: { ...state.detail.canvas, working_rev: res.working_rev },
-            edges: mergedEdges,
-          },
-          linkSourceNodeId: null,
-        };
-      });
-      return res.edges;
+      for (const edge of result.edges) {
+        if (!history.applyEdge(scope, edge, result.working_rev)) break;
+        const previous = detail.edges.find((item) => item.id === edge.id);
+        if (!previous) history.record({ type: "edge_create", edge });
+        else {
+          const before = edgeFields(previous);
+          const after = edgeFields(edge);
+          if (!sameValue(before, after)) {
+            history.record({ type: "edge_update", id: edge.id, before, after });
+          }
+        }
+      }
+      if (scope === selectCanvasRequestSeq) set({ linkSourceNodeId: null });
+      return result.edges;
     } catch (err) {
       pushToast(err instanceof Error ? err.message : String(err), "error");
       return null;
     }
-  },
+  }),
 
-  saveViewStates: async (items) => {
-    const { client } = useWorkspaceStore.getState();
-    const detail = get().detail;
-    if (!client || !detail || items.length === 0) return;
-    try {
-      await client.saveViewStates(detail.canvas.id, items);
-      set((state) => {
-        if (!state.detail || state.detail.canvas.id !== detail.canvas.id) return state;
-        const map = new Map(state.detail.view_states.map((v) => [v.node_id, v]));
-        for (const it of items) {
-          const prev = map.get(it.node_id);
-          map.set(it.node_id, {
-            canvas_id: detail.canvas.id,
-            node_id: it.node_id,
-            x: it.x,
-            y: it.y,
-            width: prev?.width ?? null,
-            height: prev?.height ?? null,
-            collapsed: prev?.collapsed ?? false,
-            pinned_by_user: it.pinned_by_user,
-            pinned_to_context: it.pinned_to_context ?? prev?.pinned_to_context ?? false,
-            color: prev?.color ?? null,
-          });
+  saveViewStates: (requested, opts) => {
+    if (get().isApplyingHistory || !requested.length) return Promise.resolve();
+    const scope = selectCanvasRequestSeq;
+    return history.queueLayout(async () => {
+      const { client, pushToast } = useWorkspaceStore.getState();
+      const detail = history.currentDetail();
+      if (!client || !detail || scope !== selectCanvasRequestSeq) return;
+      const items = opts?.onlyMissing
+        ? requested.filter((item) => !detail.view_states.some((view) => view.node_id === item.node_id))
+        : requested;
+      if (!items.length) return;
+      const updated = applyLayout(detail, items);
+      const before: LayoutItem[] = [];
+      const after: LayoutItem[] = [];
+      if (opts?.recordHistory !== false) {
+        const baselines = new Map((opts?.baseline ?? []).map((view) => [view.node_id, view]));
+        for (const item of items) {
+          const previous = detail.view_states.find((view) => view.node_id === item.node_id) ?? baselines.get(item.node_id);
+          const next = updated.view_states.find((view) => view.node_id === item.node_id)!;
+          const prior = previous ?? { ...item, pinned_by_user: false, pinned_to_context: false };
+          const { node_id, x, y, pinned_by_user } = prior;
+          const pinned_to_context = prior.pinned_to_context ?? false;
+          if (x !== next.x || y !== next.y || pinned_by_user !== next.pinned_by_user || pinned_to_context !== next.pinned_to_context) {
+            before.push({ node_id, x, y, pinned_by_user, pinned_to_context });
+            after.push({ ...item, pinned_to_context: next.pinned_to_context });
+          }
         }
-        return {
-          detail: {
-            ...state.detail,
-            view_states: Array.from(map.values()),
-          },
-        };
-      });
-    } catch {
-      // Non-critical UI coordinate persistence error.
-    }
+      }
+      try {
+        await client.saveViewStates(detail.canvas.id, layoutPayload(detail, items));
+        const current = history.currentDetail();
+        if (current && scope === selectCanvasRequestSeq) {
+          refreshCanvasRequestSeq += 1;
+          set({ detail: applyLayout(current, items) });
+          if (before.length) history.record({ type: "layout_move", before, after });
+        }
+      } catch (err) {
+        if (opts?.recordHistory !== false && scope === selectCanvasRequestSeq) {
+          pushToast(err instanceof Error ? err.message : String(err), "error");
+          void get().refreshActiveCanvas().catch(() => {});
+        }
+      }
+    });
   },
 
   toggleNodePinToContext: async (nodeId) => {
@@ -570,7 +844,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
         if (nextId) {
           await get().selectCanvas(nextId);
         } else {
-          set({ activeCanvasId: null, detail: null, lintResult: null });
+          await get().selectCanvas(null);
         }
       }
       pushToast(
@@ -584,37 +858,51 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     }
   },
 
-  updateEdge: async (edgeId, payload) => {
+  updateEdge: (edgeId, payload) => history.write(async () => {
     const { client, pushToast } = useWorkspaceStore.getState();
-    const detail = get().detail;
-    if (!client || !detail) return null;
+    const detail = history.currentDetail();
+    const previous = detail?.edges.find((edge) => edge.id === edgeId);
+    if (!client || !detail || !previous || get().isApplyingHistory) return null;
+    const scope = selectCanvasRequestSeq;
     try {
-      const res = await client.updateEdge(detail.canvas.id, edgeId, {
+      const result = await client.updateEdge(detail.canvas.id, edgeId, {
         expected_rev: detail.canvas.working_rev,
         ...payload,
       });
-      await get().refreshActiveCanvas();
-      return res.edge;
+      if (history.applyEdge(scope, result.edge, result.working_rev)) {
+        const before = edgeFields(previous);
+        const after = edgeFields(result.edge);
+        if (!sameValue(before, after)) {
+          history.record({ type: "edge_update", id: edgeId, before, after });
+        }
+        void get().refreshLint();
+      }
+      return result.edge;
     } catch (err) {
       pushToast(err instanceof Error ? err.message : String(err), "error");
       return null;
     }
-  },
+  }),
 
-  deleteEdge: async (edgeId) => {
+  deleteEdge: (edgeId) => history.write(async () => {
     const { client, pushToast, locale } = useWorkspaceStore.getState();
-    const detail = get().detail;
-    if (!client || !detail) return false;
+    const detail = history.currentDetail();
+    const edge = detail?.edges.find((item) => item.id === edgeId && item.status !== "archived");
+    if (!client || !detail || !edge || get().isApplyingHistory) return false;
+    const scope = selectCanvasRequestSeq;
     try {
-      await client.deleteEdge(detail.canvas.id, edgeId, detail.canvas.working_rev);
-      await get().refreshActiveCanvas();
-      pushToast(locale === "zh" ? "已删除连线" : "Edge removed", "info");
+      const result = await client.deleteEdge(detail.canvas.id, edgeId, detail.canvas.working_rev);
+      if (history.applyEdge(scope, result.edge, result.working_rev)) {
+        history.record({ type: "edge_delete", edge });
+        void get().refreshLint();
+        pushToast(locale === "zh" ? "已删除连线" : "Edge removed", "info");
+      }
       return true;
     } catch (err) {
       pushToast(err instanceof Error ? err.message : String(err), "error");
       return false;
     }
-  },
+  }),
 
   importCapsule: async (capsuleId, targetNodeId) => {
     const { client, refreshWorkspaceLists, pushToast } = useWorkspaceStore.getState();
@@ -719,11 +1007,16 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     };
 
     if (ev.event_type === "workspace.switched") {
-      set({ lastEventSeq: 0 });
+      void get().reset();
+      const workspaceDir = ev.payload?.workspace_dir;
       void refreshWorkspaceLists().then((canvases) => {
-        const nextId = canvases[0]?.id ?? null;
-        void get().selectCanvas(nextId);
-      });
+        const { workspace } = useWorkspaceStore.getState();
+        const expectedWorkspace = typeof workspaceDir !== "string" || workspace?.workspace_dir === workspaceDir;
+        if (!get().activeCanvasId && expectedWorkspace) {
+          void get().selectCanvas(rootCanvasId(canvases, workspace));
+        }
+      }).catch(() => {});
+
       return;
     }
 
@@ -820,4 +1113,8 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       // ignore resync error
     }
   },
-}));
+});
+
+export const useCanvasStore = create<CanvasState>((set, get) =>
+  createCanvasState(set, get, createCanvasHistory(set, get))
+);

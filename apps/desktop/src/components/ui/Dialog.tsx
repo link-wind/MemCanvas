@@ -8,6 +8,7 @@ export interface DialogProps {
   open: boolean;
   onClose: () => void;
   title: string;
+  closeLabel?: string;
   description?: string;
   size?: "sm" | "md" | "lg";
   children: ReactNode;
@@ -30,6 +31,7 @@ export function Dialog({
   open,
   onClose,
   title,
+  closeLabel = "Close dialog",
   description,
   size = "md",
   children,
@@ -76,11 +78,11 @@ export function Dialog({
     };
 
     const handlePointerDown = (ev: PointerEvent) => {
-      pressedOutsideRef.current = isOutside(ev);
+      pressedOutsideRef.current = ev.target === el && isOutside(ev);
     };
 
     const handlePointerUp = (ev: PointerEvent) => {
-      if (pressedOutsideRef.current && isOutside(ev) && el.open) {
+      if (pressedOutsideRef.current && ev.target === el && isOutside(ev) && el.open) {
         el.close();
       }
       pressedOutsideRef.current = false;
@@ -126,7 +128,7 @@ export function Dialog({
             </p>
           )}
         </div>
-        <IconButton aria-label="Close dialog" size="sm" onClick={() => dialogRef.current?.close()}>
+        <IconButton aria-label={closeLabel} size="sm" onClick={() => dialogRef.current?.close()}>
           <X size={14} aria-hidden="true" />
         </IconButton>
       </div>

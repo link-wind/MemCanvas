@@ -1,7 +1,9 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { CanvasDetailResponse } from "../api/types";
+import type { MemCanvasApiClient } from "../api/client";
+import type { CanvasDetailResponse, EdgeModel, NodeModel, ViewStateModel } from "../api/types";
 import { computeLocalImpact, useCanvasStore } from "./useCanvasStore";
+import { useWorkspaceStore } from "./useWorkspaceStore";
 
 const mockDetail: CanvasDetailResponse = {
   canvas: {
@@ -123,5 +125,164 @@ describe("useCanvasStore & local impact", () => {
     expect(state.lastEventSeq).toBe(12);
     expect(state.detail?.canvas.working_rev).toBe(4);
     expect(state.detail?.nodes.some((n) => n.id === "ev_new")).toBe(true);
+  });
+});
+
+describe("canvas undo and redo", () => {
+  const state = useCanvasStore.getState;
+  const nodeId = "ev_1";
+  const toast = vi.fn();
+  const api = {
+    upsertNode: vi.fn<MemCanvasApiClient["upsertNode"]>(),
+    linkEdge: vi.fn<MemCanvasApiClient["linkEdge"]>(),
+    updateEdge: vi.fn<MemCanvasApiClient["updateEdge"]>(),
+    deleteEdge: vi.fn<MemCanvasApiClient["deleteEdge"]>(),
+    saveViewStates: vi.fn<MemCanvasApiClient["saveViewStates"]>(),
+    lintCanvas: vi.fn().mockResolvedValue(null),
+    getCanvasDetail: vi.fn(),
+  };
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    useWorkspaceStore.setState({ client: api as unknown as MemCanvasApiClient, locale: "en", pushToast: toast });
+    await state().reset();
+    useCanvasStore.setState({ activeCanvasId: "c_demo", detail: structuredClone(mockDetail) });
+  });
+
+  it("archives and restores a new node using the current revision", async () => {
+    const created = { ...mockDetail.nodes[0], id: "new-node", title: "New" };
+    const archived: NodeModel = { ...created, status: "archived" };
+    api.upsertNode
+      .mockResolvedValueOnce({ node: created, working_rev: 4 })
+      .mockResolvedValueOnce({ node: archived, working_rev: 5 })
+      .mockResolvedValueOnce({ node: created, working_rev: 6 });
+    api.saveViewStates.mockResolvedValue({ saved: 1 });
+
+    await state().createNodeAt({ x: 40, y: 80 }, { kind: created.kind, title: "New" });
+    expect(state()).toMatchObject({ canUndo: true, canRedo: false });
+    await state().undo();
+    expect(api.upsertNode).toHaveBeenNthCalledWith(2, "c_demo", expect.objectContaining({
+      expected_rev: 4, node_id: "new-node", status: "archived",
+    }));
+    expect(state().detail?.nodes.find((node) => node.id === created.id)?.status).toBe("archived");
+    expect(state()).toMatchObject({ canUndo: false, canRedo: true, selectedNodeId: null });
+    await state().redo();
+    expect(api.upsertNode).toHaveBeenNthCalledWith(3, "c_demo", expect.objectContaining({
+      expected_rev: 5, node_id: "new-node", status: "active",
+    }));
+    expect(state()).toMatchObject({ canUndo: true, canRedo: false, isApplyingHistory: false });
+    expect(state().detail?.view_states.find((item) => item.node_id === created.id)?.x).toBe(40);
+  });
+
+  it("restores semantic snapshots for edits and invalidates redo on a new edit", async () => {
+    const [original] = mockDetail.nodes;
+    const edited: NodeModel = { ...original, title: "Updated", content: "Changed", progress: "verified" };
+    api.upsertNode
+      .mockResolvedValueOnce({ node: edited, working_rev: 4 })
+      .mockResolvedValueOnce({ node: original, working_rev: 5 })
+      .mockResolvedValueOnce({ node: edited, working_rev: 6 })
+      .mockResolvedValueOnce({ node: original, working_rev: 7 })
+      .mockResolvedValueOnce({ node: { ...original, title: "Another edit" }, working_rev: 8 });
+
+    await state().upsertNode({ ...edited, node_id: nodeId });
+    await state().undo();
+    expect(state().detail?.nodes[0]).toEqual(original);
+    await state().redo();
+    expect(api.upsertNode).toHaveBeenNthCalledWith(3, "c_demo", expect.objectContaining({
+      expected_rev: 5, title: "Updated", progress: "verified",
+    }));
+    expect(state().detail?.nodes[0]).toEqual(edited);
+    await state().undo();
+    await state().upsertNode({ ...original, title: "Another edit", node_id: nodeId });
+    expect(state()).toMatchObject({ canUndo: true, canRedo: false });
+  });
+
+  it("rebinds the ID across create, update and delete entries in both stacks", async () => {
+    const created: EdgeModel = {
+      id: "created", canvas_id: "c_demo", src_ref: "c_demo@HEAD:ev_1",
+      dst_ref: "c_demo@HEAD:cl_1", relation: "supports", rationale: "Original", status: "active",
+    };
+    const edited: EdgeModel = { ...created, relation: "qualifies", rationale: "Updated", status: "proposed" };
+    const archived = (edge: EdgeModel): EdgeModel => ({ ...edge, status: "archived" });
+    const reattached = { ...edited, id: "recreated-on-undo" };
+    const recreated = { ...created, id: "recreated-on-redo" };
+    api.linkEdge
+      .mockResolvedValueOnce({ edges: [created], working_rev: 4 })
+      .mockResolvedValueOnce({ edges: [reattached], working_rev: 7 })
+      .mockResolvedValueOnce({ edges: [recreated], working_rev: 10 });
+    api.updateEdge
+      .mockResolvedValueOnce({ edge: edited, working_rev: 5 })
+      .mockResolvedValueOnce({ edge: { ...created, id: reattached.id }, working_rev: 8 })
+      .mockResolvedValueOnce({ edge: { ...edited, id: recreated.id }, working_rev: 11 });
+    api.deleteEdge
+      .mockResolvedValueOnce({ edge: archived(edited), working_rev: 6 })
+      .mockResolvedValueOnce({ edge: archived({ ...created, id: reattached.id }), working_rev: 9 })
+      .mockResolvedValueOnce({ edge: archived({ ...edited, id: recreated.id }), working_rev: 12 });
+
+    await state().linkEdge({ srcNodeId: nodeId, dstNodeId: "cl_1", relation: "supports", rationale: "Original" });
+    await state().updateEdge(created.id, { relation: edited.relation, rationale: edited.rationale, status: edited.status });
+    await state().deleteEdge(created.id);
+    await state().undo();
+    expect(api.linkEdge).toHaveBeenNthCalledWith(2, "c_demo", 6, expect.objectContaining({
+      relation: "qualifies", rationale: "Updated", status: "proposed",
+    }));
+    await state().undo();
+    expect(api.updateEdge).toHaveBeenNthCalledWith(2, "c_demo", reattached.id, {
+      expected_rev: 7, relation: "supports", rationale: "Original", status: "active",
+    });
+    await state().undo();
+    expect(api.deleteEdge).toHaveBeenNthCalledWith(2, "c_demo", reattached.id, 8);
+    expect(state()).toMatchObject({ canUndo: false, canRedo: true });
+
+    await state().redo();
+    expect(api.linkEdge).toHaveBeenNthCalledWith(3, "c_demo", 9, expect.objectContaining({ status: "active" }));
+    await state().redo();
+    expect(api.updateEdge).toHaveBeenNthCalledWith(3, "c_demo", recreated.id, {
+      expected_rev: 10, relation: "qualifies", rationale: "Updated", status: "proposed",
+    });
+    await state().redo();
+    expect(api.deleteEdge).toHaveBeenNthCalledWith(3, "c_demo", recreated.id, 11);
+    expect(state()).toMatchObject({ canUndo: true, canRedo: false });
+  });
+
+  it("replays coordinates and both pin flags and clears history on canvas selection", async () => {
+    const original: ViewStateModel = {
+      canvas_id: "c_demo", node_id: nodeId, x: 10, y: 20, pinned_by_user: false, pinned_to_context: true,
+      width: null, height: null, collapsed: false, color: null,
+    };
+    useCanvasStore.setState({ detail: { ...mockDetail, view_states: [original] } });
+    api.saveViewStates.mockResolvedValue({ saved: 1 });
+    const moved = { node_id: nodeId, x: 100, y: 200, pinned_by_user: true, pinned_to_context: false };
+    await state().saveViewStates([moved]);
+    await state().undo();
+    expect(state().detail?.view_states).toEqual([original]);
+    expect(api.saveViewStates).toHaveBeenLastCalledWith("c_demo", [
+      { node_id: nodeId, x: 10, y: 20, pinned_by_user: false, pinned_to_context: true,
+        width: null, height: null, collapsed: false, color: null },
+    ]);
+    await state().redo();
+    expect(state().detail?.view_states[0]).toMatchObject(moved);
+    expect(state()).toMatchObject({ canUndo: true, canRedo: false });
+    await state().selectCanvas(null);
+    expect(state()).toMatchObject({ canUndo: false, canRedo: false, detail: null });
+  });
+
+  it("bounds history to 30 entries and leaves a failed replay available to retry", async () => {
+    api.saveViewStates.mockResolvedValue({ saved: 1 });
+    const place = (x: number) => [{ node_id: nodeId, x, y: 50, pinned_by_user: true }];
+    await state().saveViewStates(place(0), { recordHistory: false });
+    for (let i = 1; i <= 31; i += 1) await state().saveViewStates(place(i));
+    expect(state().detail?.view_states[0].x).toBe(31);
+
+    api.getCanvasDetail.mockRejectedValueOnce(new Error("offline"));
+    api.saveViewStates.mockRejectedValueOnce(new Error("conflict"));
+    await state().undo();
+    expect(toast).toHaveBeenCalledWith("Undo failed · conflict", "error");
+    expect(state()).toMatchObject({ canUndo: true, canRedo: false, isApplyingHistory: false });
+    expect(state().detail?.view_states[0].x).toBe(31);
+
+    for (let i = 0; i < 30; i += 1) await state().undo();
+    expect(state().detail?.view_states[0].x).toBe(1);
+    expect(state()).toMatchObject({ canUndo: false, canRedo: true });
   });
 });

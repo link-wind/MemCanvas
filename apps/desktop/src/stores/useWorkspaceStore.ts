@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { MemCanvasApiClient } from "../api/client";
 import type {
   BindRepoRequest,
+  CanvasMarkdownExport,
   CanvasModel,
   CapsuleModel,
   CleanupWorktreeRequest,
@@ -16,6 +17,8 @@ import type {
   ManagedWorktreeItem,
   ProviderInfo,
   RepoStatusResponse,
+  RestoreWorkspaceOptions,
+  RestoreWorkspaceResponse,
   SkillTemplateModel,
   ToastItem,
   ToastTone,
@@ -23,7 +26,8 @@ import type {
   WorkspaceInfo,
 } from "../api/types";
 import type { Locale } from "../i18n/translations";
-import { getServerConnection } from "../platform/bridge";
+import { buildCanvasHierarchyTree } from "../components/canvasHierarchy";
+import { getSecret, getServerConnection, isTauriRuntime } from "../platform/bridge";
 import { useCanvasStore } from "./useCanvasStore";
 
 interface WorkspaceState {
@@ -67,7 +71,12 @@ interface WorkspaceState {
   bootstrap: () => Promise<MemCanvasApiClient | null>;
   refreshWorkspaceLists: (apiOverride?: MemCanvasApiClient) => Promise<CanvasModel[]>;
   refreshRepoStatus: (canvasId?: string) => Promise<void>;
-  refreshCodingAgents: () => Promise<void>;
+  refreshProviders: () => Promise<void>;
+  refreshSkills: () => Promise<void>;
+  exportActiveCanvasMarkdown: (canvasId: string) => Promise<CanvasMarkdownExport>;
+  backupWorkspace: () => Promise<void>;
+  restoreWorkspace: (file: File, opts?: RestoreWorkspaceOptions) => Promise<RestoreWorkspaceResponse>;
+  refreshCodingAgents: (force?: boolean) => Promise<void>;
   refreshWorktrees: () => Promise<void>;
   cleanupWorktree: (runId: string, opts?: CleanupWorktreeRequest) => Promise<void>;
   bindRepo: (body: BindRepoRequest) => Promise<void>;
@@ -79,6 +88,13 @@ interface WorkspaceState {
 
 const toastTimers = new Map<string, number>();
 let workspaceListsRequestSeq = 0;
+let providerRequestSeq = 0;
+let modelRequestSeq = 0;
+let skillsRequestSeq = 0;
+
+export function rootCanvasId(canvases: CanvasModel[], workspace: WorkspaceInfo | null): string | null {
+  return buildCanvasHierarchyTree(canvases, workspace?.hierarchy_edges)[0]?.canvas.id ?? null;
+}
 let repoStatusRequestSeq = 0;
 let codingAgentsRequestSeq = 0;
 let pendingCodingAgents: {
@@ -163,10 +179,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   selectProvider: async (provider) => {
     set({ selectedProvider: provider, models: [] });
     const api = get().client;
+    const seq = ++modelRequestSeq;
     if (!api) return;
     try {
       const res = await api.listModels(provider);
-      if (get().selectedProvider === provider) {
+      if (get().client === api && seq === modelRequestSeq) {
         set({ models: res.models });
       }
     } catch {
@@ -181,24 +198,27 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       const api = new MemCanvasApiClient(conn);
       set({ client: api, runtimeMode: conn.mode });
       await get().refreshWorkspaceLists(api);
-      api
-        .listProviders()
-        .then(async (provRes) => {
-          const chosen = provRes.default_provider || "magpie";
-          set({ providers: provRes.providers, selectedProvider: chosen });
-          const modelRes = await api.listModels(chosen);
-          if (get().selectedProvider === chosen) {
-            set({ models: modelRes.models });
+      try {
+        const initial = await api.listProviders();
+        const synced = isTauriRuntime() && (await Promise.all(initial.providers.map(async (provider) => {
+          if (provider.has_override_key) return false;
+          try {
+            const secret = await getSecret(`provider_api_key:${provider.name}`);
+            if (!secret?.trim() || get().client !== api) return false;
+            await api.configureProvider({ name: provider.name, api_key: secret, persist: false });
+            return true;
+          } catch {
+            return false;
           }
-        })
-        .catch(() => {
-          api
-            .listModels("magpie")
-            .then((res) => set({ models: res.models }))
-            .catch(() => {
-              // Gateway may be offline in pure local mode; fail quietly.
-            });
-        });
+        }))).some(Boolean);
+        const result = synced ? await api.listProviders().catch(() => initial) : initial;
+        if (get().client === api) {
+          set({ providers: result.providers });
+          void get().selectProvider(result.default_provider || "magpie");
+        }
+      } catch {
+        if (get().client === api) void get().selectProvider("magpie");
+      }
       set({ initializing: false });
       return api;
     } catch (err) {
@@ -213,6 +233,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const api = apiOverride || get().client;
     if (!api) return [];
     const requestSeq = ++workspaceListsRequestSeq;
+    const skillsSeq = ++skillsRequestSeq;
     const [workspace, canvases, capsules, documents, artifacts, skills] = await Promise.all([
       api.getWorkspace(),
       api.listCanvases(),
@@ -224,13 +245,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (requestSeq !== workspaceListsRequestSeq) return canvases;
     const previous = get().workspace;
     const sameWorkspace = workspace.workspace_dir === previous?.workspace_dir;
+    if (previous && !sameWorkspace) void useCanvasStore.getState().reset();
     set({
       workspace,
       canvases,
       capsules,
       documents,
       artifacts,
-      skills,
+      ...(skillsSeq === skillsRequestSeq ? { skills } : {}),
       ...(sameWorkspace ? {} : { worktrees: [], codingAgents: [] }),
       repoStatus: sameWorkspace && workspace.repo_root === previous?.repo_root
         ? get().repoStatus
@@ -268,13 +290,64 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 
-  refreshCodingAgents: async () => {
+  refreshProviders: async () => {
+    const { client } = get();
+    if (!client) return;
+    const seq = ++providerRequestSeq;
+    const result = await client.listProviders();
+    if (get().client !== client || seq !== providerRequestSeq) return;
+    const current = get().selectedProvider;
+    set({ providers: result.providers });
+    void get().selectProvider(result.providers.some((p) => p.name === current)
+      ? current
+      : result.default_provider);
+  },
+
+  refreshSkills: async () => {
+    const { client, workspace } = get();
+    if (!client) return;
+    const seq = ++skillsRequestSeq;
+    const skills = await client.listSkills();
+    if (seq === skillsRequestSeq && client === get().client &&
+      workspace?.workspace_dir === get().workspace?.workspace_dir) set({ skills });
+  },
+
+  exportActiveCanvasMarkdown: async (canvasId) => {
+    const { client } = get();
+    if (!client) throw new Error(get().locale === "zh" ? "服务尚未连接" : "Server unavailable");
+    return client.exportCanvas(canvasId);
+  },
+
+  backupWorkspace: async () => {
+    const { client } = get();
+    if (!client) throw new Error(get().locale === "zh" ? "服务尚未连接" : "Server unavailable");
+    await client.downloadWorkspaceBackup();
+  },
+
+  restoreWorkspace: async (file, opts) => {
+    const { client } = get();
+    if (!client) throw new Error(get().locale === "zh" ? "服务尚未连接" : "Server unavailable");
+    const restored = await client.restoreWorkspaceBackup(file, opts);
+    if (get().client === client) {
+      const canvas = useCanvasStore.getState();
+      await canvas.reset();
+      const canvases = await get().refreshWorkspaceLists(client);
+      const workspace = get().workspace;
+      if (workspace?.workspace_dir === restored.workspace_dir) {
+        await canvas.selectCanvas(rootCanvasId(canvases, workspace));
+        void get().refreshCodingAgents(true);
+      }
+    }
+    return restored;
+  },
+
+  refreshCodingAgents: async (force = false) => {
     const { client, workspace } = get();
     if (!client) return;
     const workspaceDir = workspace?.workspace_dir;
     const repoRoot = workspace?.repo_root;
     if (
-      pendingCodingAgents?.client === client &&
+      !force && pendingCodingAgents?.client === client &&
       pendingCodingAgents.workspaceDir === workspaceDir &&
       pendingCodingAgents.repoRoot === repoRoot
     ) return pendingCodingAgents.promise;

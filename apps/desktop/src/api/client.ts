@@ -7,11 +7,14 @@ import type {
   CanvasDetailResponse,
   CanvasLintResponse,
   CanvasModel,
+  CanvasMarkdownExport,
   CapsuleContract,
   CapsuleModel,
   CleanupWorktreeRequest,
   CodePreviewResponse,
   CodingAgentsResponse,
+  CodingPreferences,
+  ConfigureProviderRequest,
   CodingRunRequest,
   CompiledContext,
   CorpusSearchHit,
@@ -29,15 +32,23 @@ import type {
   NodeProgress,
   PersistedAgentRun,
   ProvidersResponse,
+  PingProviderRequest,
+  ProviderInfo,
+  ProviderProbe,
   RefreshFingerprintsResponse,
   RepoStatusResponse,
   ResolvedSourceRef,
+  RestoreWorkspaceOptions,
+  RestoreWorkspaceResponse,
+  SaveSkillRequest,
   ServerEvent,
   SkillTemplateModel,
   SyncDriftRequest,
   TraceImpactResult,
+  ViewStateModel,
   WorkspaceArtifactItem,
   WorkspaceInfo,
+  WorkspaceMemory,
   WorkspaceTreeResponse,
 } from "./types";
 
@@ -48,9 +59,9 @@ export class MemCanvasApiClient {
     this.conn = conn;
   }
 
-  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  private async fetchResponse(path: string, init: RequestInit = {}): Promise<Response> {
     const headers: Record<string, string> = {
-      "Content-Type": "application/json",
+      ...(typeof init.body === "string" ? { "Content-Type": "application/json" } : {}),
       ...((init.headers as Record<string, string>) || {}),
     };
     if (this.conn.token) {
@@ -66,13 +77,17 @@ export class MemCanvasApiClient {
         const body = (await res.json()) as { message?: string; code?: string; detail?: string };
         detail = body.message
           ? `[${body.code || res.status}] ${body.message}`
-          : body.detail || detail;
+          : typeof body.detail === "string" ? body.detail : detail;
       } catch {
         // ignore parse error
       }
       throw new Error(detail);
     }
-    return (await res.json()) as T;
+    return res;
+  }
+
+  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    return (await (await this.fetchResponse(path, init)).json()) as T;
   }
 
   getWorkspace(): Promise<WorkspaceInfo> {
@@ -284,6 +299,7 @@ export class MemCanvasApiClient {
       status?: "active" | "proposed" | "archived";
       progress?: NodeProgress | null;
       attachments?: AttachmentModel[];
+      metadata?: NodeModel["metadata"];
     }
   ): Promise<{ node: NodeModel; working_rev: number }> {
     return this.request(`/api/canvases/${encodeURIComponent(canvasId)}/nodes`, {
@@ -295,7 +311,7 @@ export class MemCanvasApiClient {
   linkEdge(
     canvasId: string,
     expectedRev: number,
-    edge: { src_ref: string; dst_ref: string; relation: EdgeRelation; rationale?: string }
+    edge: { src_ref: string; dst_ref: string; relation: EdgeRelation; rationale?: string; status?: EdgeModel["status"] }
   ): Promise<{ edges: EdgeModel[]; working_rev: number }> {
     return this.request(`/api/canvases/${encodeURIComponent(canvasId)}/edges`, {
       method: "POST",
@@ -335,13 +351,8 @@ export class MemCanvasApiClient {
 
   saveViewStates(
     canvasId: string,
-    items: Array<{
-      node_id: string;
-      x: number;
-      y: number;
-      pinned_by_user: boolean;
-      pinned_to_context?: boolean;
-    }>
+    items: Array<Pick<ViewStateModel, "node_id" | "x" | "y" | "pinned_by_user" | "pinned_to_context"> &
+      Partial<Pick<ViewStateModel, "width" | "height" | "collapsed" | "color">>>
   ): Promise<{ saved: number }> {
     return this.request(`/api/canvases/${encodeURIComponent(canvasId)}/view-state`, {
       method: "PUT",
@@ -437,6 +448,56 @@ export class MemCanvasApiClient {
 
   listProviders(): Promise<ProvidersResponse> {
     return this.request("/api/providers");
+  }
+
+  configureProvider(body: ConfigureProviderRequest): Promise<ProviderInfo> {
+    return this.request("/api/providers/config", { method: "POST", body: JSON.stringify(body) });
+  }
+
+  pingProvider(body: PingProviderRequest): Promise<ProviderProbe> {
+    return this.request("/api/providers/ping", { method: "POST", body: JSON.stringify(body) });
+  }
+
+  getWorkspaceMemory(): Promise<WorkspaceMemory> {
+    return this.request("/api/workspace/memory");
+  }
+
+  updateWorkspaceMemory(content: string): Promise<Omit<WorkspaceMemory, "exists"> & { bytes: number }> {
+    return this.request("/api/workspace/memory", { method: "PUT", body: JSON.stringify({ content }) });
+  }
+
+  saveSkill(body: SaveSkillRequest): Promise<SkillTemplateModel> {
+    return this.request("/api/skills", { method: "POST", body: JSON.stringify(body) });
+  }
+
+  deleteSkill(skillId: string): Promise<{ id: string; deleted: true }> {
+    return this.request(`/api/skills/${encodeURIComponent(skillId)}`, { method: "DELETE" });
+  }
+
+  getCodingPreferences(): Promise<CodingPreferences> {
+    return this.request("/api/workspace/coding-preferences");
+  }
+
+  updateCodingPreferences(body: Partial<CodingPreferences>): Promise<CodingPreferences> {
+    return this.request("/api/workspace/coding-preferences", { method: "PUT", body: JSON.stringify(body) });
+  }
+
+  exportCanvas(canvasId: string): Promise<CanvasMarkdownExport> {
+    return this.request(`/api/canvases/${encodeURIComponent(canvasId)}/export?format=markdown&download=false`);
+  }
+
+  async downloadWorkspaceBackup(): Promise<void> {
+    const response = await this.fetchResponse("/api/workspace/backup");
+    const filename = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/i)?.[1];
+    downloadBlob(await response.blob(), filename ?? "memcanvas_backup.zip");
+  }
+
+  restoreWorkspaceBackup(file: File, options: RestoreWorkspaceOptions = {}): Promise<RestoreWorkspaceResponse> {
+    const body = new FormData();
+    body.append("file", file);
+    if (options.target_name) body.append("target_name", options.target_name);
+    if (options.overwrite_current) body.append("overwrite_current", "true");
+    return this.request("/api/workspace/restore", { method: "POST", body });
   }
 
   listModels(provider?: string): Promise<{ provider: string; models: DiscoveredModel[] }> {
@@ -714,5 +775,19 @@ export class MemCanvasApiClient {
       clearTimers();
       ws?.close();
     };
+  }
+}
+
+export function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  try {
+    link.click();
+  } finally {
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 }

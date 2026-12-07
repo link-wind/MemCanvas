@@ -12,6 +12,7 @@ import {
   PanelLeft,
   PanelRight,
   Search,
+  Settings,
   Sparkles,
   WifiOff,
 } from "lucide-react";
@@ -56,6 +57,8 @@ export function TopBar() {
   const setRightPanelMode = useInspectorStore((s) => s.setRightPanelMode);
 
   const openCommandPalette = useModalStore((s) => s.openCommandPalette);
+  const openSettings = useModalStore((s) => s.openSettingsModal);
+  const settingsLabel = locale === "zh" ? "设置" : "Settings";
   const openWorkspaceModal = useModalStore((s) => s.openWorkspaceModal);
   const openWorkspaceTreeModal = useModalStore((s) => s.openWorkspaceTreeModal);
   const driftSyncCanvasId = useModalStore((s) => s.driftSyncCanvasId);
@@ -212,6 +215,11 @@ export function TopBar() {
       dividerBefore: true,
     },
     {
+      value: "settings",
+      label: settingsLabel,
+      icon: <Settings size={13} aria-hidden="true" />,
+    },
+    {
       value: "toggle_locale",
       label: locale === "zh" ? "Switch to English" : "切换为中文",
       icon: <Languages size={13} aria-hidden="true" />,
@@ -237,6 +245,7 @@ export function TopBar() {
     else if (action === "demo_media") void handleSeedDemo("media_app");
     else if (action === "demo_research") void handleSeedDemo("scientific");
     else if (action === "toggle_minimap") toggleMiniMap();
+    else if (action === "settings") openSettings();
     else if (action === "toggle_locale") toggleLocale();
   };
 
@@ -465,6 +474,10 @@ export function TopBar() {
           <Search size={14} aria-hidden="true" />
           <kbd className="font-mono text-xs text-ink-muted">⌘K</kbd>
         </button>
+
+        <IconButton aria-label={settingsLabel} title={settingsLabel} size="sm" onClick={() => openSettings()}>
+          <Settings size={16} aria-hidden="true" />
+        </IconButton>
 
         <IconButton
           aria-label="Toggle right panel"
