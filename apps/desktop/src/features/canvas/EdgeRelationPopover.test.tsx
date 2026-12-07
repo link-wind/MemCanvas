@@ -24,8 +24,11 @@ describe("EdgeRelationPopover", () => {
     );
 
     expect(screen.getByText("Edit or Delete Edge")).toBeInTheDocument();
-    // Includes 'cites' among all 8 semantic edge relations
-    expect(screen.getByRole("button", { name: "cites" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "supports" })).toBeInTheDocument();
+    const more = screen.getByText("More relations");
+    expect(more.closest("details")).not.toHaveAttribute("open");
+    fireEvent.click(more);
+    expect(screen.getByRole("button", { name: "cites" })).toBeVisible();
 
     const rationaleInput = screen.getByDisplayValue("Initial dependency");
     fireEvent.change(rationaleInput, { target: { value: "Updated rationale" } });

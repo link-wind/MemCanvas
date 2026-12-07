@@ -122,7 +122,6 @@ describe("DriftSyncPanel", () => {
       permissionMode: "auto",
       rightPanelMode: "auto",
       draftMode: false,
-      compilerLensOpen: true,
     });
   });
 
@@ -197,7 +196,6 @@ describe("DriftSyncPanel", () => {
       permissionMode: "ask",
       draftMode: true,
       agentRunning: false,
-      compilerLensOpen: false,
     });
     expect(useWorkspaceStore.getState().rightSidebarOpen).toBe(true);
     expect(close).toHaveBeenCalledOnce();

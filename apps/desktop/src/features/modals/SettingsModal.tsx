@@ -9,8 +9,6 @@ import type {
   ProviderAdapter,
   ProviderInfo,
   ProviderProbe,
-  SaveSkillRequest,
-  SkillTemplateModel,
 } from "../../api/types";
 import { Badge, Button, Dialog, Input, SegmentedControl, SelectMenu, Textarea } from "../../components/ui";
 import { isTauriRuntime, setSecret } from "../../platform/bridge";
@@ -209,73 +207,6 @@ function ProvidersTab({ api, t }: TabProps) {
   );
 }
 
-const emptySkill: SaveSkillRequest = { name: "", description: "", prompt_guidance: "" };
-
-function SkillsEditor({ api, t }: TabProps) {
-  const skills = useWorkspaceStore((s) => s.skills);
-  const refreshSkills = useWorkspaceStore((s) => s.refreshSkills);
-  const [draft, setDraft] = useState<SaveSkillRequest | null>(null);
-  const { busy, error, run } = useTask();
-  const edit = (skill: SkillTemplateModel) => setDraft({
-    slug: skill.id.slice("ws:".length), name: skill.name, description: skill.description, prompt_guidance: skill.prompt_guidance,
-  });
-  const save = (event: FormEvent) => {
-    event.preventDefault();
-    if (!draft) return;
-    void run(async () => {
-      const saved = await api.saveSkill({ ...draft, name: draft.name.trim() });
-      await refreshSkills();
-      edit(saved);
-    });
-  };
-  return (
-    <section className={divider}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className={heading}>{t("工作区技能", "Workspace skills")}</h2>
-        <Button size="sm" disabled={busy} onClick={() => setDraft(emptySkill)}>{t("新建技能", "New skill")}</Button>
-      </div>
-      <ul className="divide-y divide-border-subtle">
-        {skills.filter((skill) => skill.source === "workspace").map((skill) => (
-          <li key={skill.id} className="flex items-center justify-between gap-2 py-1.5">
-            <div className="min-w-0 break-words">
-              <p className="text-[13px] font-medium">{skill.name}</p>
-              {skill.description && <p className={hint}>{skill.description}</p>}
-            </div>
-            <div className="flex shrink-0 gap-1">
-              <Button size="sm" variant="ghost" disabled={busy} onClick={() => edit(skill)}>{t("编辑", "Edit")}</Button>
-              <Button size="sm" variant="danger" disabled={busy} onClick={() => void run(async () => {
-                await api.deleteSkill(skill.id);
-                await refreshSkills();
-                if (draft?.slug === skill.id.slice("ws:".length)) setDraft(null);
-              })}>{t("删除", "Delete")}</Button>
-            </div>
-          </li>
-        ))}
-      </ul>
-      {draft && (
-        <form className="space-y-3 rounded-md border border-border-subtle p-3" onSubmit={save}>
-          <Field label={t("技能名称", "Skill name")}><Input required value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></Field>
-          <Field label={t("技能描述", "Skill description")}><Input value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} /></Field>
-          <Field label={t("提示词指南", "Prompt guidance")}><Textarea required rows={4} value={draft.prompt_guidance} onChange={(e) => setDraft({ ...draft, prompt_guidance: e.target.value })} /></Field>
-          <div className="flex gap-2">
-            <Button size="sm" variant="primary" type="submit" disabled={busy || !draft.name.trim() || !draft.prompt_guidance.trim()}>{t("保存技能", "Save skill")}</Button>
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDraft(null)}>{t("取消", "Cancel")}</Button>
-          </div>
-        </form>
-      )}
-      <Feedback error={error} />
-      <details className="text-[13px] text-ink-secondary">
-        <summary className="cursor-pointer font-medium">{t("内置技能（只读）", "Built-in skills (read-only)")}</summary>
-        <ul className="space-y-2 py-2">
-          {skills.filter((skill) => skill.source === "builtin").map((skill) => (
-            <li key={skill.id}><p className="font-medium text-ink-primary">{skill.name}</p><p className={hint}>{skill.description}</p></li>
-          ))}
-        </ul>
-      </details>
-    </section>
-  );
-}
-
 function MemoryTab({ api, t }: TabProps) {
   const [content, setContent] = useState<string | null>(null);
   const [savedBytes, setSavedBytes] = useState<number | null>(null);
@@ -311,7 +242,6 @@ function MemoryTab({ api, t }: TabProps) {
           ? t("正在读取记忆…", "Loading memory…")
           : savedBytes === null ? undefined : t(`已保存 ${savedBytes} 字节`, `Saved ${savedBytes} bytes`)} />
       </form>
-      <SkillsEditor api={api} t={t} />
     </>
   );
 }
@@ -504,6 +434,23 @@ function BackupTab({ t }: { t: Translate }) {
   );
 }
 
+function AdvancedTab({ api, t }: TabProps) {
+  const [codingOpened, setCodingOpened] = useState(false);
+  return (
+    <>
+      <BackupTab t={t} />
+      <details className="border-t border-border-subtle pt-3" onToggle={(event) => {
+        if (event.currentTarget.open) setCodingOpened(true);
+      }}>
+        <summary className="cursor-pointer rounded-sm text-sm font-semibold text-ink-primary">
+          {t("编码工具默认设置", "Coding CLI defaults")}
+        </summary>
+        {codingOpened && <div className="pt-3"><CodingTab api={api} t={t} /></div>}
+      </details>
+    </>
+  );
+}
+
 export function SettingsModal() {
   const open = useModalStore((s) => s.settingsModalOpen);
   const tab = useModalStore((s) => s.settingsModalTab);
@@ -515,10 +462,9 @@ export function SettingsModal() {
   const t: Translate = (zh, en) => locale === "zh" ? zh : en;
   const title = t("设置", "Settings");
   const tabs: Array<{ value: SettingsModalTab; label: string }> = [
-    { value: "providers", label: t("服务商", "Providers") },
-    { value: "memory", label: t("记忆与技能", "Memory & skills") },
-    { value: "coding", label: t("编码代理", "Coding agents") },
-    { value: "backup", label: t("导出与备份", "Export & backup") },
+    { value: "providers", label: t("模型服务", "Providers & Models") },
+    { value: "memory", label: t("项目记忆", "Project Memory") },
+    { value: "advanced", label: t("导出与高级", "Export & Advanced") },
   ];
   return (
     <Dialog open={open} onClose={close} title={title} closeLabel={t("关闭设置", "Close settings")}>
@@ -529,8 +475,7 @@ export function SettingsModal() {
         {!api ? <Feedback message={t("正在连接服务…", "Connecting to server…")} /> : <>
           {tab === "providers" && <ProvidersTab api={api} t={t} />}
           {tab === "memory" && <MemoryTab api={api} t={t} />}
-          {tab === "coding" && <CodingTab api={api} t={t} />}
-          {tab === "backup" && <BackupTab t={t} />}
+          {tab === "advanced" && <AdvancedTab api={api} t={t} />}
         </>}
       </div>
     </Dialog>

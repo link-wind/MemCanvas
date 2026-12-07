@@ -107,6 +107,11 @@ function event(event_type: AgentStreamEvent["event_type"], payload: AgentStreamE
   return { event_type, payload, run_id: runId, step: 1, timestamp: "2026-12-07T10:01:00Z" };
 }
 
+const gitStatus = {
+  bound: true, is_git_repo: true, repo: null, repo_root: repoRoot, branch: "main", head_sha: "",
+  dirty_files: [], stale_code_ref_count: 0, missing_code_ref_count: 0,
+};
+
 describe("Code Mode Copilot", () => {
   const client = {
     listAgentRuns: vi.fn<MemCanvasApiClient["listAgentRuns"]>(),
@@ -180,14 +185,14 @@ describe("Code Mode Copilot", () => {
     });
     client.cancelAgentRun.mockResolvedValue({ run_id: runId, cancelled: true });
     client.getCanvasDetail.mockResolvedValue(detail);
-    client.getRepoStatus.mockResolvedValue(null);
+    client.getRepoStatus.mockResolvedValue(gitStatus);
     client.lintCanvas.mockResolvedValue(null);
     useInspectorStore.setState(useInspectorStore.getInitialState());
     useModalStore.setState(useModalStore.getInitialState());
     useWorkspaceStore.setState({
       ...useWorkspaceStore.getInitialState(),
       client: client as unknown as MemCanvasApiClient,
-      workspace, codingAgents: agents, locale: "en", pushToast: vi.fn(),
+      workspace, repoStatus: gitStatus, codingAgents: agents, locale: "en", pushToast: vi.fn(),
     });
     useCanvasStore.setState({ ...useCanvasStore.getInitialState(), activeCanvasId: canvasId, detail });
   });
@@ -197,20 +202,12 @@ describe("Code Mode Copilot", () => {
     useInspectorStore.getState().resetForContextSwitch();
   });
 
-  it("switches modes and opens repository binding when no repo is bound", () => {
-    useWorkspaceStore.setState({ workspace: { ...workspace, repo_root: null } });
+  it("shows the Architect composer without a mode switch for a non-Git project", () => {
+    useWorkspaceStore.setState({ repoStatus: { ...gitStatus, is_git_repo: false } });
     render(<AgentRunTab />);
-    expect(screen.getByRole("tab", { name: "Architect" })).toHaveAttribute("aria-selected", "true");
-
-    fireEvent.click(screen.getByRole("tab", { name: "Code" }));
-    expect(screen.getByRole("tab", { name: "Code" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.queryByRole("textbox", { name: "Coding task" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Bind Code Repo" }));
-    expect(useModalStore.getState()).toMatchObject({ workspaceModalOpen: true, workspaceModalTab: "repo" });
-
-    fireEvent.click(screen.getByRole("tab", { name: "Architect" }));
-    expect(screen.getByRole("tab", { name: "Architect" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByRole("tablist", { name: "Copilot mode" })).not.toBeInTheDocument();
     expect(screen.getByRole("textbox")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Safety mode" })).toBeInTheDocument();
     expect(client.listAgentRuns).toHaveBeenCalledWith(canvasId, 15);
   });
 
@@ -231,7 +228,8 @@ describe("Code Mode Copilot", () => {
     expect(screen.getByTitle("1.2.3")).toBeVisible();
 
     fireEvent.click(screen.getByRole("tab", { name: execution }));
-    fireEvent.click(screen.getByRole("tab", { name: safety }));
+    fireEvent.click(screen.getByRole("button", { name: "Safety mode" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: safety }));
     fireEvent.click(screen.getByText("Advanced options"));
     const dangerous = screen.queryByRole("checkbox", { name: /bypass permission checks/ });
     if (permission === "auto") expect(dangerous).not.toBeChecked();

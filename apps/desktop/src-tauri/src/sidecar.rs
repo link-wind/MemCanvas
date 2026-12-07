@@ -82,9 +82,6 @@ impl SidecarState {
             "--port",
             "0",
             "--sidecar",
-            "--seed-demo",
-            "--seed-template",
-            "media_app",
             "--parent-pid",
             &parent_pid,
         ])
@@ -230,7 +227,7 @@ fn find_venv_server(root: &PathBuf) -> Option<PathBuf> {
     }
 }
 
-fn user_home_dir() -> Option<PathBuf> {
+pub(crate) fn user_home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)

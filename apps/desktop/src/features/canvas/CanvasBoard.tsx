@@ -15,7 +15,7 @@ import {
   applyNodeChanges,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { Layers, Upload } from "lucide-react";
+import { Upload } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { EdgeRelation } from "../../api/types";
@@ -110,7 +110,6 @@ function CanvasBoardInner() {
   const lintResult = useCanvasStore((s) => s.lintResult);
   const selectedNodeId = useCanvasStore((s) => s.selectedNodeId);
   const nodeFocusRequest = useCanvasStore((s) => s.nodeFocusRequest);
-  const highlightedNodeIds = useCanvasStore((s) => s.highlightedNodeIds);
   const expandedResult = useCanvasStore((s) => s.expandedResult);
   const impactResult = useCanvasStore((s) => s.impactResult);
   const linkSourceNodeId = useCanvasStore((s) => s.linkSourceNodeId);
@@ -129,7 +128,6 @@ function CanvasBoardInner() {
   const linkEdge = useCanvasStore((s) => s.linkEdge);
   const updateEdge = useCanvasStore((s) => s.updateEdge);
   const deleteEdge = useCanvasStore((s) => s.deleteEdge);
-  const compactSubcanvas = useCanvasStore((s) => s.compactSubcanvas);
 
   const resolveSourceRef = useInspectorStore((s) => s.resolveSourceRef);
   const setRightPanelMode = useInspectorStore((s) => s.setRightPanelMode);
@@ -201,8 +199,6 @@ function CanvasBoardInner() {
   const [pendingLink, setPendingLink] = useState<{ src: string; dst: string } | null>(null);
   const [editingEdgeId, setEditingEdgeId] = useState<string | null>(null);
   const [canvasDragOver, setCanvasDragOver] = useState(false);
-  const [dismissedCompactRev, setDismissedCompactRev] = useState<string | null>(null);
-  const [compacting, setCompacting] = useState(false);
   const dragStartPositions = useRef(new Map<string, { x: number; y: number }>());
   const autoPosCacheRef = useRef<Map<string, { x: number; y: number }>>(new Map());
   const lastAutoLaidOutSigRef = useRef<string | null>(null);
@@ -368,7 +364,6 @@ function CanvasBoardInner() {
           data: {
             node: n,
             capsule: capId ? detail.imported_capsules[capId] : undefined,
-            highlighted: highlightedNodeIds.has(n.id),
             isApprovalTarget: approvalTargetIds.has(n.id),
             impactRole,
             isStale: staleSet.has(n.id),
@@ -413,7 +408,6 @@ function CanvasBoardInner() {
     client,
     locale,
     selectedNodeId,
-    highlightedNodeIds,
     impactResult,
     linkSourceNodeId,
     expandCapsule,
@@ -724,15 +718,6 @@ function CanvasBoardInner() {
   if (!detail) return null;
 
   const nodeTitleById = new Map(activeNodes.map((n) => [n.id, n.title]));
-  const compactKey = `${detail.canvas.id}:${detail.canvas.working_rev}`;
-  const topCompaction = lintResult?.compaction_suggestions?.[0];
-  const showCompactionPill = Boolean(
-    !linkSourceNodeId &&
-      lintResult?.compact_recommended &&
-      topCompaction &&
-      dismissedCompactRev !== compactKey
-  );
-
   return (
     <div
       className="relative h-full w-full bg-surface-subtle"
@@ -778,50 +763,6 @@ function CanvasBoardInner() {
             className="font-medium text-ink-faint hover:text-white cursor-pointer"
           >
             Esc
-          </button>
-        </div>
-      )}
-
-      {/* Subtle Canvas Compaction Advisory Pill when canvas grows dense */}
-      {showCompactionPill && topCompaction && (
-        <div className="absolute left-1/2 top-3.5 z-30 flex max-w-[92%] -translate-x-1/2 items-center gap-2.5 rounded-full border border-capsule-border bg-surface/95 px-3.5 py-1.5 text-xs text-ink-primary shadow-sm backdrop-blur-xs">
-          <Layers size={14} className="shrink-0 text-capsule-ink" aria-hidden="true" />
-          <span className="truncate">
-            {locale === "zh"
-              ? `画布较拥挤（${activeNodes.length} 节点）· 建议将「${topCompaction.suggested_title}」等 ${topCompaction.node_ids.length} 个节点分层打包`
-              : `Dense canvas (${activeNodes.length} nodes) · Fold "${topCompaction.suggested_title}" (${topCompaction.node_ids.length} nodes) into a Capsule`}
-          </span>
-          <button
-            type="button"
-            disabled={compacting}
-            onClick={async () => {
-              if (compacting) return;
-              setCompacting(true);
-              try {
-                await compactSubcanvas({
-                  node_ids: topCompaction.node_ids,
-                  subcanvas_title: topCompaction.suggested_title,
-                });
-              } finally {
-                setCompacting(false);
-              }
-            }}
-            className="shrink-0 rounded-full bg-capsule-ink px-2.5 py-0.5 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
-          >
-            {compacting
-              ? locale === "zh"
-                ? "打包中…"
-                : "Packing…"
-              : locale === "zh"
-                ? "一键分层"
-                : "Compact"}
-          </button>
-          <button
-            type="button"
-            onClick={() => setDismissedCompactRev(compactKey)}
-            className="shrink-0 rounded-full px-1.5 py-0.5 text-xs text-ink-muted hover:bg-surface-hover hover:text-ink-primary cursor-pointer"
-          >
-            {locale === "zh" ? "忽略" : "Dismiss"}
           </button>
         </div>
       )}

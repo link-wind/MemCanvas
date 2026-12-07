@@ -133,7 +133,6 @@ interface CanvasState {
   selectedNodeId: string | null;
   nodeFocusRequest: { nodeId: string } | null;
   focusTitleToken: number;
-  highlightedNodeIds: Set<string>;
   expandedResult: ExpandResult | null;
   impactResult: TraceImpactResult | null;
   lintResult: CanvasLintResponse | null;
@@ -153,7 +152,6 @@ interface CanvasState {
   refreshLint: () => Promise<void>;
   setSelectedNodeId: (nodeId: string | null) => void;
   focusCanvasNode: (nodeId: string) => void;
-  setHighlightedNodeIds: (ids: Set<string>) => void;
   clearExpandedResult: () => void;
   clearImpact: () => void;
   startLinkMode: (sourceNodeId: string) => void;
@@ -421,7 +419,6 @@ const createCanvasState = (
   selectedNodeId: null,
   nodeFocusRequest: null,
   focusTitleToken: 0,
-  highlightedNodeIds: new Set(),
   expandedResult: null,
   impactResult: null,
   lintResult: null,
@@ -452,7 +449,6 @@ const createCanvasState = (
         detail: null,
         selectedNodeId: null,
         nodeFocusRequest: null,
-        highlightedNodeIds: new Set(),
         expandedResult: null,
         impactResult: null,
         lintResult: null,
@@ -462,9 +458,6 @@ const createCanvasState = (
       return;
     }
     if (!client) return;
-    if (canvasId !== get().activeCanvasId) {
-      useWorkspaceStore.setState({ repoStatus: null });
-    }
     set((state) => ({
       activeCanvasId: canvasId,
       detail: canvasId === state.detail?.canvas.id ? state.detail : null,
@@ -472,7 +465,6 @@ const createCanvasState = (
       loadingCanvas: true,
       selectedNodeId: null,
       nodeFocusRequest: null,
-      highlightedNodeIds: new Set(),
       expandedResult: null,
       impactResult: null,
       lintResult: null,
@@ -550,7 +542,6 @@ const createCanvasState = (
 
   setSelectedNodeId: (selectedNodeId) => set({ selectedNodeId }),
   focusCanvasNode: (nodeId) => set({ selectedNodeId: nodeId, nodeFocusRequest: { nodeId } }),
-  setHighlightedNodeIds: (highlightedNodeIds) => set({ highlightedNodeIds }),
   clearExpandedResult: () => set({ expandedResult: null }),
   clearImpact: () => set({ impactResult: null }),
   startLinkMode: (linkSourceNodeId) => set({ linkSourceNodeId, impactResult: null }),

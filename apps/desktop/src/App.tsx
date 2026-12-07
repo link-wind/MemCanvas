@@ -1,4 +1,4 @@
-import { Box, Sparkles } from "lucide-react";
+import { Box } from "lucide-react";
 import { useEffect, useRef } from "react";
 
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -27,8 +27,6 @@ export function App() {
   const workspaceDir = useWorkspaceStore((s) => s.workspace?.workspace_dir ?? null);
   const bootstrap = useWorkspaceStore((s) => s.bootstrap);
   const setWsConnected = useWorkspaceStore((s) => s.setWsConnected);
-  const seedDemo = useWorkspaceStore((s) => s.seedDemo);
-  const pushToast = useWorkspaceStore((s) => s.pushToast);
 
   const activeCanvasId = useCanvasStore((s) => s.activeCanvasId);
   const detail = useCanvasStore((s) => s.detail);
@@ -43,6 +41,7 @@ export function App() {
   const resetForContextSwitch = useInspectorStore((s) => s.resetForContextSwitch);
   const openCommandPalette = useModalStore((s) => s.openCommandPalette);
   const openWorkspaceModal = useModalStore((s) => s.openWorkspaceModal);
+  const openCreateCanvasModal = useModalStore((s) => s.openCreateCanvasModal);
 
   const prevWorkspaceDirRef = useRef<string | null>(null);
   const prevCanvasIdRef = useRef<string | null>(null);
@@ -74,11 +73,7 @@ export function App() {
       if (!api || !active) return;
 
       const canvases = useWorkspaceStore.getState().canvases;
-      const defaultId =
-        canvases.find((c) => c.id === "media_app_arch")?.id ||
-        canvases.find((c) => c.id === "comp_retrieval_proposal")?.id ||
-        canvases[0]?.id ||
-        null;
+      const defaultId = canvases[0]?.id;
       if (defaultId) {
         await selectCanvas(defaultId);
       }
@@ -149,24 +144,16 @@ export function App() {
                       <Button
                         variant="primary"
                         size="md"
-                        onClick={() => openWorkspaceModal("import")}
+                        onClick={() => openWorkspaceModal()}
                       >
-                        {locale === "zh" ? "导入已有项目 (.memcanvas/)" : "Import Existing Repo"}
+                        {locale === "zh" ? "打开项目" : "Open Project"}
                       </Button>
                       <Button
                         variant="secondary"
                         size="md"
-                        onClick={async () => {
-                          try {
-                            const defaultId = await seedDemo("media_app");
-                            if (defaultId) await selectCanvas(defaultId);
-                          } catch (err) {
-                            pushToast(err instanceof Error ? err.message : String(err), "error");
-                          }
-                        }}
+                        onClick={openCreateCanvasModal}
                       >
-                        <Sparkles size={14} aria-hidden="true" />
-                        {locale === "zh" ? "加载音视频 App 架构示例" : "Load Media App Demo"}
+                        {t.newCanvas}
                       </Button>
                     </div>
                   }

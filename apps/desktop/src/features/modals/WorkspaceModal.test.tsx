@@ -10,7 +10,7 @@ import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import { WorkspaceModal } from "./WorkspaceModal";
 
 const repoDir = "/projects/audio-player";
-const workspace: WorkspaceInfo = { workspace_dir: "/work", name: "Work", canvas_count: 0, capsule_count: 0 };
+const workspace: WorkspaceInfo = { workspace_dir: "/work", name: "Work", workspaces_root: "/workspaces", canvas_count: 0, capsule_count: 0 };
 const boundWorkspace = {
   ...workspace,
   repo_root: repoDir,
@@ -47,18 +47,17 @@ const canvas: CanvasModel = {
   updated_at: "",
 };
 
-describe("WorkspaceModal repository tab", () => {
+describe("Open Project", () => {
   const client = {
     bindRepo: vi.fn(),
     importRepo: vi.fn(),
+    openWorkspace: vi.fn(),
     getRepoStatus: vi.fn(),
     initFromRepo: vi.fn(),
     getWorkspace: vi.fn(),
     listCanvases: vi.fn(),
     listCapsules: vi.fn(),
-    listDocuments: vi.fn(),
     listArtifacts: vi.fn(),
-    listSkills: vi.fn(),
     getCanvasDetail: vi.fn(),
     listCanvasEvents: vi.fn(),
     lintCanvas: vi.fn(),
@@ -71,7 +70,7 @@ describe("WorkspaceModal repository tab", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     for (const list of [
-      client.listCapsules, client.listDocuments, client.listArtifacts, client.listSkills, client.listCanvasEvents,
+      client.listCapsules, client.listArtifacts, client.listCanvasEvents,
     ]) list.mockResolvedValue([]);
     client.getRepoStatus.mockResolvedValue(repoStatus);
     client.lintCanvas.mockResolvedValue(null);
@@ -87,7 +86,7 @@ describe("WorkspaceModal repository tab", () => {
       locale: "en",
     });
     useModalStore.setState(useModalStore.getInitialState(), true);
-    useModalStore.getState().openWorkspaceModal("repo");
+    useModalStore.getState().openWorkspaceModal(true);
   });
 
   it("binds a folder and initializes a canvas with the chosen options", async () => {
@@ -103,18 +102,17 @@ describe("WorkspaceModal repository tab", () => {
     });
     render(<WorkspaceModal />);
 
-    const directory = screen.getByRole("textbox", { name: "Local repository folder" });
+    const directory = screen.getByRole("textbox", { name: "Local project folder" });
     fireEvent.change(directory, { target: { value: `  ${repoDir}  ` } });
-    fireEvent.click(screen.getByRole("button", { name: "Bind" }));
+    fireEvent.click(screen.getByRole("button", { name: "Bind folder to current project" }));
 
-    expect(await screen.findByText("feature/player")).toBeInTheDocument();
-    expect(screen.getByText("Changed files: 1")).toBeInTheDocument();
-    expect(screen.getByText("Stale refs: 2")).toBeInTheDocument();
+    expect(await screen.findByText(repoDir)).toBeInTheDocument();
     expect(client.bindRepo).toHaveBeenCalledWith({ repo_root: repoDir });
 
     const writeGuides = screen.getByRole("checkbox", { name: /Write agent guides/ });
     expect(writeGuides).not.toBeChecked();
-    fireEvent.click(screen.getByRole("tab", { name: "Existing Repo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Scan mode" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Scan existing project" }));
     fireEvent.change(screen.getByLabelText("Canvas title (optional)"), { target: { value: canvas.title } });
     fireEvent.click(writeGuides);
     fireEvent.click(screen.getByRole("button", { name: "Initialize Canvas" }));
@@ -128,7 +126,7 @@ describe("WorkspaceModal repository tab", () => {
     expect(useWorkspaceStore.getState().canvases).toEqual([canvas]);
     expect(useCanvasStore.getState().detail?.canvas).toEqual(canvas);
     expect(useWorkspaceStore.getState().pushToast).toHaveBeenCalledWith(
-      "Canvas initialized · 2 nodes added", "success"
+      "Project canvas is ready", "success"
     );
   });
 
@@ -149,7 +147,7 @@ describe("WorkspaceModal repository tab", () => {
 
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: "Initialize Canvas" })).not.toBeInTheDocument();
-      expect(screen.getByRole("textbox", { name: "Local repository folder" })).toHaveValue("");
+      expect(screen.getByRole("textbox", { name: "Local project folder" })).toHaveValue("");
     });
     expect(client.bindRepo).toHaveBeenCalledWith({ repo_root: null });
   });
@@ -164,10 +162,10 @@ describe("WorkspaceModal repository tab", () => {
 
     useCanvasStore.getState().handleServerEvent({ event_type: "workspace.repo_updated" });
 
-    expect(await screen.findByText("feature/player")).toBeInTheDocument();
+    expect(await screen.findByText(repoDir)).toBeInTheDocument();
     expect(client.getRepoStatus).toHaveBeenCalledWith(canvas.id);
     expect(useCanvasStore.getState().lintResult).toEqual(lint);
-    expect(screen.getByRole("tab", { name: "Bind Repo" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("button", { name: "Initialize Canvas" })).toBeInTheDocument();
   });
 
   it("imports an existing project into .memcanvas/ and auto-runs AI analysis when a provider is configured", async () => {
@@ -219,7 +217,7 @@ describe("WorkspaceModal repository tab", () => {
       ],
     });
 
-    useModalStore.getState().openWorkspaceModal("import");
+    useModalStore.getState().openWorkspaceModal();
     const { container } = render(<WorkspaceModal />);
 
     // Guard against WebKit/WKWebView collapsing `flex: 1 1 0%` dialog bodies to 0px height.
@@ -229,8 +227,8 @@ describe("WorkspaceModal repository tab", () => {
     expect(dialogBody?.className).toContain("min-h-0");
     expect(dialogBody?.className).not.toMatch(/\bflex-1\b/);
 
-    fireEvent.change(screen.getByLabelText("Existing project folder"), { target: { value: repoDir } });
-    fireEvent.click(screen.getByRole("button", { name: "Initialize & Run AI Analysis" }));
+    fireEvent.change(screen.getByLabelText("Local project folder"), { target: { value: repoDir } });
+    fireEvent.click(screen.getByRole("button", { name: "Open Project" }));
 
     await waitFor(() => expect(useModalStore.getState().workspaceModalOpen).toBe(false));
     expect(client.importRepo).toHaveBeenCalledWith({
@@ -247,7 +245,7 @@ describe("WorkspaceModal repository tab", () => {
         prompt: "Deep onboard audio-player modules.",
         provider: "anthropic",
         model: "claude-sonnet-4-5",
-        permission_mode: "auto",
+        permission_mode: "ask",
         max_steps: 32,
       }),
       expect.any(Function),
@@ -282,16 +280,48 @@ describe("WorkspaceModal repository tab", () => {
       canvas, nodes: [], edges: [], imports: [], imported_capsules: {}, view_states: [],
     });
 
-    useModalStore.getState().openWorkspaceModal("import");
+    useModalStore.getState().openWorkspaceModal();
     render(<WorkspaceModal />);
 
-    expect(screen.getByRole("button", { name: "Configure AI…" })).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Existing project folder"), { target: { value: repoDir } });
-    fireEvent.click(screen.getByRole("button", { name: "Initialize & Open" }));
+    fireEvent.click(screen.getByText("Advanced", { selector: "summary" }));
+    expect(screen.getByRole("button", { name: "Configure models" })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Local project folder"), { target: { value: repoDir } });
+    fireEvent.click(screen.getByRole("button", { name: "Open Project" }));
 
     await waitFor(() => expect(useModalStore.getState().workspaceModalOpen).toBe(false));
     expect(client.streamAgent).not.toHaveBeenCalled();
     expect(useInspectorStore.getState().agentPrompt).toBe("Deep onboard audio-player modules.");
     expect(useWorkspaceStore.getState().rightSidebarOpen).toBe(true);
+  });
+
+  it("reopens an existing project without importing or scanning it again", async () => {
+    const existing = { ...workspace, workspace_dir: `${repoDir}/.memcanvas`, name: "Audio Player" };
+    useWorkspaceStore.setState({ workspace: { ...workspace, known_workspaces: [existing] } });
+    client.openWorkspace.mockResolvedValue(existing);
+    client.getWorkspace.mockResolvedValue(existing);
+    client.listCanvases.mockResolvedValue([canvas]);
+    client.getCanvasDetail.mockResolvedValue({ canvas, nodes: [], edges: [] });
+    render(<WorkspaceModal />);
+
+    fireEvent.change(screen.getByLabelText("Local project folder"), { target: { value: repoDir } });
+    fireEvent.click(screen.getByRole("button", { name: "Open Project" }));
+    await waitFor(() => expect(useModalStore.getState().workspaceModalOpen).toBe(false));
+    expect(client.openWorkspace).toHaveBeenCalledWith(existing.workspace_dir);
+    expect(client.importRepo).not.toHaveBeenCalled();
+  });
+
+  it("creates a blank project without a source folder", async () => {
+    const created = { ...workspace, workspace_dir: "/workspaces/Ideas", name: "Ideas" };
+    client.openWorkspace.mockResolvedValue(created);
+    client.getWorkspace.mockResolvedValue(created);
+    client.listCanvases.mockResolvedValue([]);
+    render(<WorkspaceModal />);
+
+    fireEvent.click(screen.getByText("New Blank Project", { selector: "summary" }));
+    fireEvent.change(screen.getByLabelText("Project name"), { target: { value: "Ideas" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(useModalStore.getState().workspaceModalOpen).toBe(false));
+    expect(client.openWorkspace).toHaveBeenCalledWith(created.workspace_dir);
+    expect(client.importRepo).not.toHaveBeenCalled();
   });
 });

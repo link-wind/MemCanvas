@@ -95,14 +95,6 @@ export interface CanvasLintResponse {
   node_ids: string[];
 }
 
-export interface SkillTemplateModel {
-  id: string;
-  name: string;
-  description: string;
-  prompt_guidance: string;
-  source: "builtin" | "workspace";
-}
-
 export interface HierarchyEdgeItem {
   container_canvas_id: string;
   source_canvas_id: string;
@@ -380,25 +372,6 @@ export interface CanvasDetailResponse {
   imports: Array<{ target_canvas_id: string; target_node_id: string; capsule_id: string }>;
   imported_capsules: Record<string, CapsuleModel>;
   view_states: ViewStateModel[];
-}
-
-export interface ExpansionHint {
-  capsule_id: string;
-  capsule_node_id: string;
-  matched_terms: string[];
-  candidate_node_ids: string[];
-  reason: string;
-}
-
-export interface CompiledContext {
-  canvas_id: string;
-  token_budget: number;
-  estimated_tokens: number;
-  text: string;
-  included_refs: string[];
-  omitted_refs: string[];
-  expansion_hints: ExpansionHint[];
-  warnings: string[];
 }
 
 export interface ExpandResult {
@@ -794,13 +767,6 @@ export interface WorkspaceMemory {
   content: string;
   path: string;
   exists: boolean;
-}
-
-export interface SaveSkillRequest {
-  slug?: string;
-  name: string;
-  description?: string;
-  prompt_guidance: string;
 }
 
 export interface CodingPreferences {

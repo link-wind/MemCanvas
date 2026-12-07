@@ -1,10 +1,7 @@
-import "katex/dist/katex.min.css";
 import { Check, Copy, CornerDownRight } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
-import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math";
 
 import type { NodeModel } from "../../api/types";
 import { cn } from "../../components/ui";
@@ -21,20 +18,6 @@ interface MarkdownViewProps {
  * Convert `[node_id]` citations outside fenced/inline code into internal markdown links
  * `[Node Title](#mc-node:<node_id>)` so ReactMarkdown renders them as clickable jump chips.
  */
-function normalizeDisplayMath(markdown: string): string {
-  if (!markdown.includes("$$")) return markdown;
-  const segments = markdown.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
-  return segments
-    .map((seg, idx) => {
-      if (idx % 2 === 1) return seg;
-      return seg.replace(
-        /(^|\n)[ \t]*\$\$([^\n$]+?)\$\$[ \t]*(?=\n|$)/g,
-        (_match, prefix: string, expr: string) => `${prefix}$$\n${expr.trim()}\n$$`
-      );
-    })
-    .join("");
-}
-
 function linkifyNodeRefs(markdown: string, nodes: NodeModel[]): string {
   if (!markdown || nodes.length === 0) return markdown;
   const nodeMap = new Map(nodes.map((n) => [n.id, n]));
@@ -95,7 +78,7 @@ export function MarkdownView({
   className,
 }: MarkdownViewProps) {
   const processed = useMemo(
-    () => linkifyNodeRefs(normalizeDisplayMath(content), nodes),
+    () => linkifyNodeRefs(content, nodes),
     [content, nodes]
   );
   const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
@@ -103,8 +86,7 @@ export function MarkdownView({
   return (
     <div className={cn("mc-markdown text-sm leading-relaxed text-ink-primary", className)}>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath]}
-        rehypePlugins={[[rehypeKatex, { strict: false, throwOnError: false }]]}
+        remarkPlugins={[remarkGfm]}
         components={{
           h1: ({ children }) => (
             <h1 className="mb-2 mt-3.5 text-base font-semibold tracking-tight text-ink-primary first:mt-0">
@@ -170,7 +152,7 @@ export function MarkdownView({
                   type="button"
                   onClick={() => onFocusNode(matchedNode.id)}
                   title={`${matchedNode.title} (${matchedNode.id})`}
-                  className="mx-0.5 inline-flex items-center gap-1 rounded-sm border border-[#bfdbfe] bg-evidence-bg px-1.5 py-0.5 align-baseline text-xs font-medium text-accent-link transition-colors hover:border-accent-link hover:bg-surface-active cursor-pointer"
+                  className="mx-0.5 inline-flex items-center gap-1 rounded-sm border border-border-default bg-evidence-bg px-1.5 py-0.5 align-baseline text-xs font-medium text-accent-link transition-colors hover:border-accent-link hover:bg-surface-active cursor-pointer"
                 >
                   <CornerDownRight size={11} className="shrink-0" aria-hidden="true" />
                   <span className="max-w-[180px] truncate">{matchedNode.title}</span>
@@ -197,7 +179,7 @@ export function MarkdownView({
                   type="button"
                   onClick={() => onFocusNode?.(nodeId)}
                   title={nodeId}
-                  className="mx-0.5 inline-flex items-center gap-1 rounded-sm border border-[#bfdbfe] bg-evidence-bg px-1.5 py-0.5 align-baseline text-xs font-medium text-accent-link transition-colors hover:border-accent-link hover:bg-surface-active cursor-pointer"
+                  className="mx-0.5 inline-flex items-center gap-1 rounded-sm border border-border-default bg-evidence-bg px-1.5 py-0.5 align-baseline text-xs font-medium text-accent-link transition-colors hover:border-accent-link hover:bg-surface-active cursor-pointer"
                 >
                   <CornerDownRight size={11} className="shrink-0" aria-hidden="true" />
                   <span className="max-w-[180px] truncate">{children}</span>

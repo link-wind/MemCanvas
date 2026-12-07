@@ -15,8 +15,6 @@ const sourceName = "source.py";
 const canvasTitle = "Browser regression repository";
 const addedNodeTitle = "Review repository changes";
 const memory = "# Repository memory\n\nVerify source changes against mounted references.\n";
-const skillName = "Review mounted source";
-const skillGuidance = "Check the source fingerprint before closing the review.";
 const codingPrompt = "Update the mounted source fixture.";
 const liveOutput = "Inspecting the mounted fixture.";
 const finalOutput = "Updated the mounted fixture.";
@@ -187,20 +185,21 @@ test("repository canvas, workspace settings, drift and a live coding run", async
   const nodes = page.locator(".react-flow__node");
   const addedNode = nodes.getByText(addedNodeTitle, { exact: true });
   const settings = page.getByRole("dialog", { name: "Settings" });
-  const memoryTab = settings.getByRole("tabpanel", { name: "Memory & skills" });
+  const memoryTab = settings.getByRole("tabpanel", { name: "Project Memory" });
 
   await test.step("bind a Git repo and initialize its scanned canvas", async () => {
     await page.goto(baseURL);
     await switchToEnglish(page);
     await page.getByRole("button", { name: "Workspace menu" }).click();
-    await page.getByRole("menuitem", { name: "Bind Code Repo / Init Project…" }).click();
-    const workspace = page.getByRole("dialog", { name: "Project Workspaces" });
-    await expect(workspace.getByRole("tab", { name: "Bind Repo" })).toHaveAttribute("aria-selected", "true");
-    await workspace.getByLabel("Local repository folder").fill(repo);
-    await workspace.getByRole("button", { name: "Bind", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Open Project…" }).click();
+    const workspace = page.getByRole("dialog", { name: "Open Project" });
+    await expect(workspace.getByRole("button", { name: "Initialize Canvas" })).toBeHidden();
+    await workspace.getByText("Advanced", { exact: true }).click();
+    await workspace.getByLabel("Local project folder").fill(repo);
+    await workspace.getByRole("button", { name: "Bind folder to current project", exact: true }).click();
     await expect(workspace.getByText(repo, { exact: true })).toBeVisible();
     await workspace.getByLabel("Canvas title (optional)").fill(canvasTitle);
-    const aiToggle = workspace.getByLabel("Automatically run AI architecture analysis after init");
+    const aiToggle = workspace.getByLabel("Run AI architecture analysis after initialization");
     if (await aiToggle.isChecked()) await aiToggle.uncheck();
     await workspace.getByRole("button", { name: "Initialize Canvas", exact: true }).click();
     await expect(workspace).toBeHidden();
@@ -212,6 +211,11 @@ test("repository canvas, workspace settings, drift and a live coding run", async
     const toolbar = page.getByRole("toolbar", { name: "Canvas actions" });
     await toolbar.getByRole("button", { name: "Add", exact: true }).click();
     const quickAdd = page.getByRole("dialog", { name: "New Semantic Node" });
+    const nodeTypes = quickAdd.getByRole("tablist", { name: "Node type" });
+    await expect(nodeTypes.getByRole("tab")).toHaveCount(3);
+    await expect(quickAdd.getByRole("tab", { name: "Reference" })).toBeHidden();
+    await quickAdd.getByText("More types", { exact: true }).click();
+    await quickAdd.getByRole("tab", { name: "Reference" }).click();
     await quickAdd.getByPlaceholder("Node title...").fill(addedNodeTitle);
     await quickAdd.getByRole("button", { name: "Create Node" }).click();
     await expect(addedNode).toBeVisible();
@@ -221,19 +225,27 @@ test("repository canvas, workspace settings, drift and a live coding run", async
     await expect(addedNode).toBeVisible();
   });
 
-  await test.step("persist memory and a custom skill, then download Markdown and ZIP", async () => {
+  await test.step("find a legacy-kind node across canvases in Assets & Search", async () => {
+    const sidebar = page.getByRole("complementary", { name: "Canvases" });
+    await sidebar.getByRole("button", { name: /^主架构画布/ }).click();
+    await sidebar.getByRole("tab", { name: "Assets & Search" }).click();
+    await sidebar.getByRole("textbox", { name: "Search project" }).fill(addedNodeTitle);
+    await sidebar.getByRole("button", { name: "Search", exact: true }).click();
+    await sidebar.getByRole("button", { name: new RegExp(addedNodeTitle) }).click();
+    await expect(addedNode).toBeVisible();
+    const inspector = page.getByRole("complementary", { name: "Node details" });
+    await expect(inspector.locator("summary").filter({ hasText: "More types" })).toContainText("Reference");
+    await sidebar.getByRole("tab", { name: "Canvases" }).click();
+    await inspector.getByRole("button", { name: "Agent", exact: true }).click();
+  });
+
+  await test.step("persist project memory and download Markdown and ZIP", async () => {
     await page.getByRole("button", { name: "Settings", exact: true }).click();
-    await settings.getByRole("tab", { name: "Memory & skills" }).click();
+    await expect(settings.getByRole("tab")).toHaveCount(3);
+    await settings.getByRole("tab", { name: "Project Memory" }).click();
     await memoryTab.getByLabel("MEMORY.md").fill(memory);
     await memoryTab.getByRole("button", { name: "Save memory" }).click();
     await expect(memoryTab.getByText(`Saved ${Buffer.byteLength(memory)} bytes`)).toBeVisible();
-
-    await memoryTab.getByRole("button", { name: "New skill" }).click();
-    await memoryTab.getByLabel("Skill name").fill(skillName);
-    await memoryTab.getByLabel("Skill description").fill("Review code references after local edits.");
-    await memoryTab.getByLabel("Prompt guidance").fill(skillGuidance);
-    await memoryTab.getByRole("button", { name: "Save skill" }).click();
-    await expect(memoryTab.getByText(skillName, { exact: true })).toBeVisible();
 
     await page.reload();
     await switchToEnglish(page);
@@ -241,14 +253,10 @@ test("repository canvas, workspace settings, drift and a live coding run", async
       .getByRole("button", { name: new RegExp(`^${canvasTitle}`) }).click();
     await expect(addedNode).toBeVisible();
     await page.getByRole("button", { name: "Settings", exact: true }).click();
-    await settings.getByRole("tab", { name: "Memory & skills" }).click();
+    await settings.getByRole("tab", { name: "Project Memory" }).click();
     await expect(memoryTab.getByLabel("MEMORY.md")).toHaveValue(memory);
-    const skill = memoryTab.getByRole("listitem").filter({ hasText: skillName });
-    await skill.getByRole("button", { name: "Edit" }).click();
-    await expect(memoryTab.getByLabel("Prompt guidance")).toHaveValue(skillGuidance);
-
-    await settings.getByRole("tab", { name: "Export & backup" }).click();
-    const backupTab = settings.getByRole("tabpanel", { name: "Export & backup" });
+    await settings.getByRole("tab", { name: "Export & Advanced" }).click();
+    const backupTab = settings.getByRole("tabpanel", { name: "Export & Advanced" });
     const [markdownDownload] = await Promise.all([
       page.waitForEvent("download"),
       backupTab.getByRole("button", { name: "Download .md" }).click(),
@@ -301,6 +309,10 @@ test("repository canvas, workspace settings, drift and a live coding run", async
     await copilot.getByRole("button", { name: "Run", exact: true }).click();
     await expect(copilot.getByText(liveOutput, { exact: true })).toBeVisible();
     await expect(copilot.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
+    const sidebar = page.getByRole("complementary", { name: "Canvases" });
+    await sidebar.getByRole("button", { name: /^主架构画布/ }).click();
+    await expect(copilot.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
+    await sidebar.getByRole("button", { name: new RegExp(`^${canvasTitle}`) }).click();
     await writeFile(releaseFile, "");
 
     const summary = copilot.getByRole("region", { name: "Coding result" });
@@ -315,4 +327,38 @@ test("repository canvas, workspace settings, drift and a live coding run", async
     await expect(summary.getByText("SHA-256 refreshed", { exact: true })).toBeVisible();
     expect(await readFile(source, "utf8")).toBe("value = 3\n");
   });
+});
+
+test("opens a regular folder and previews an uploaded asset without showing Git controls", async ({ page, request }) => {
+  const folder = join(root, "notes-project");
+  await mkdir(folder);
+  await writeFile(join(folder, "README.md"), "# Project notes\n");
+  await page.goto(baseURL);
+  await switchToEnglish(page);
+  await page.getByRole("button", { name: "Workspace menu" }).click();
+  await page.getByRole("menuitem", { name: "Open Project…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Open Project" });
+  await dialog.getByLabel("Local project folder").fill(folder);
+  await dialog.getByRole("button", { name: "Open Project" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator(".react-flow__node").getByText("notes-project", { exact: true })).toBeVisible();
+
+  const status = await request.get(`${baseURL}/api/workspace/repo-status`);
+  await expect(status).toBeOK();
+  expect(await status.json()).toMatchObject({ bound: true, is_git_repo: false, repo_root: folder });
+  await expect(page.getByRole("button", { name: "Drift Sync" })).toHaveCount(0);
+  await expect(page.getByRole("tablist", { name: "Copilot mode" })).toHaveCount(0);
+
+  const sidebar = page.getByRole("complementary", { name: "Canvases" });
+  await sidebar.getByRole("tab", { name: "Assets & Search" }).click();
+  await sidebar.locator('input[type="file"]').setInputFiles({
+    name: "review.ts", mimeType: "text/plain", buffer: Buffer.from("const finding = 'verified';"),
+  });
+  const asset = sidebar.getByRole("button", { name: "review.ts", exact: true });
+  await asset.click();
+  const preview = page.getByRole("dialog", { name: "review.ts" });
+  await expect(preview.getByText("const finding = 'verified';")).toBeVisible();
+  await preview.getByRole("button", { name: "Close dialog" }).click();
+  await sidebar.getByRole("button", { name: "Add to canvas" }).click();
+  await expect(page.locator(".react-flow__node").getByText("review.ts", { exact: true }).first()).toBeVisible();
 });

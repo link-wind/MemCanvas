@@ -10,13 +10,10 @@ import type {
   CodingExecutionMode,
   CodingSummary,
   CodingTransport,
-  CompiledContext,
-  CorpusSearchHit,
   PendingApprovalItem,
   PendingQuestionItem,
   ResolvedSourceRef,
 } from "../api/types";
-import { TRANSLATIONS } from "../i18n/translations";
 import { useCanvasStore } from "./useCanvasStore";
 import { useWorkspaceStore } from "./useWorkspaceStore";
 
@@ -47,22 +44,14 @@ export interface LiveStep {
   tool_calls: AgentTraceToolCall[];
 }
 
+const DEFAULT_WORKING_BUDGET = 2400;
+
 interface InspectorState {
   rightPanelMode: RightPanelMode;
-  // Compiler (on-demand collapsible lens inside Agent)
-  compilerLensOpen: boolean;
-  compileQuery: string;
-  compileBudget: number;
-  compiling: boolean;
-  compiled: CompiledContext | null;
-  // Corpus & provenance
+  // Source preview
   resolvedSource: ResolvedSourceRef | null;
-  corpusQuery: string;
-  corpusHits: CorpusSearchHit[];
-  searchingCorpus: boolean;
-  // Agent streaming + HITL + persisted history + optional Skill playbook
+  // Agent streaming + HITL + persisted history
   selectedModel: string;
-  selectedSkillId: string;
   agentPrompt: string;
   activeRunPrompt: string;
   agentRunning: boolean;
@@ -96,12 +85,7 @@ interface InspectorState {
     opts?: { permissionMode?: AgentPermissionMode; maxSteps?: number }
   ) => Promise<void>;
   startNewAgentDraft: () => void;
-  setCompilerLensOpen: (open: boolean) => void;
-  setCompileQuery: (query: string) => void;
-  setCompileBudget: (budget: number) => void;
-  setCorpusQuery: (query: string) => void;
   setSelectedModel: (model: string) => void;
-  setSelectedSkillId: (skillId: string) => void;
   setAgentPrompt: (prompt: string) => void;
   setPermissionMode: (mode: AgentPermissionMode) => void;
   setCopilotMode: (mode: CopilotMode) => void;
@@ -112,13 +96,9 @@ interface InspectorState {
   setCodingModel: (model: string) => void;
   setAllowDangerousAuto: (allow: boolean) => void;
   setActiveRunIndex: (index: number) => void;
-  clearCompiled: () => void;
   resetForContextSwitch: (opts?: { clearCorpus?: boolean }) => void;
 
-  compileContext: () => Promise<void>;
   resolveSourceRef: (sourceRef: string) => Promise<void>;
-  searchCorpus: (query: string) => Promise<void>;
-  uploadDocument: (file: File) => Promise<boolean>;
   uploadWorkspaceArtifact: (file: File) => Promise<{
     uri: string;
     title: string;
@@ -126,7 +106,6 @@ interface InspectorState {
     mime_type: string;
     sha256: string;
   } | null>;
-  ingestArxiv: (arxivId: string) => Promise<boolean>;
   loadCanvasRuns: (canvasId: string, terminalRecord?: AgentRunRecord) => Promise<void>;
   runAgent: (opts?: { maxSteps?: number }) => Promise<void>;
   cancelActiveRun: () => Promise<void>;
@@ -139,24 +118,14 @@ interface InspectorState {
     answers: Array<{ question: string; selected: string[]; other_text?: string }>,
     skipped?: boolean
   ) => Promise<void>;
-  exportActiveRunOtlp: () => Promise<void>;
 }
 
 export const useInspectorStore = create<InspectorState>((set, get) => ({
   rightPanelMode: "auto",
-  compilerLensOpen: false,
-  compileQuery: TRANSLATIONS.zh.defaultQuery,
-  compileBudget: 2400,
-  compiling: false,
-  compiled: null,
 
   resolvedSource: null,
-  corpusQuery: "",
-  corpusHits: [],
-  searchingCorpus: false,
 
   selectedModel: "",
-  selectedSkillId: "",
   agentPrompt: "",
   activeRunPrompt: "",
   agentRunning: false,
@@ -181,12 +150,7 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
   runHistory: [],
   activeRunIndex: 0,
 
-  setRightPanelMode: (rightPanelMode) => {
-    set({ rightPanelMode });
-    if (rightPanelMode !== "agent" || !get().compilerLensOpen) {
-      useCanvasStore.getState().setHighlightedNodeIds(new Set());
-    }
-  },
+  setRightPanelMode: (rightPanelMode) => set({ rightPanelMode }),
 
   askAgentAboutNode: (nodeTitle, nodeId) => {
     if (get().agentRunning) return;
@@ -209,7 +173,6 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
   sendNodeToCodeAgent: (nodeTitle, nodeId) => {
     if (get().agentRunning) return;
     const { locale, setRightSidebarOpen } = useWorkspaceStore.getState();
-    get().setCompilerLensOpen(false);
     set({
       rightPanelMode: "agent",
       copilotMode: "code",
@@ -224,7 +187,6 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
   },
 
   prepareAgentSyncPrompt: (agentPrompt) => {
-    get().setCompilerLensOpen(false);
     set({
       rightPanelMode: "agent",
       copilotMode: "architect",
@@ -238,7 +200,6 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
   },
 
   startProjectAiAnalysis: async (agentPrompt, opts) => {
-    get().setCompilerLensOpen(false);
     set({
       rightPanelMode: "agent",
       copilotMode: "architect",
@@ -268,27 +229,7 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
     pushToast(locale === "zh" ? "已开启新对话" : "Started fresh conversation", "info");
   },
 
-  setCompilerLensOpen: (compilerLensOpen) => {
-    set((state) => ({
-      compilerLensOpen,
-      rightPanelMode: compilerLensOpen ? "agent" : state.rightPanelMode,
-    }));
-    if (!compilerLensOpen) {
-      useCanvasStore.getState().setHighlightedNodeIds(new Set());
-    } else {
-      const compiled = get().compiled;
-      if (compiled) {
-        const includedIds = new Set(compiled.included_refs.map((r) => r.split(":")[1]));
-        useCanvasStore.getState().setHighlightedNodeIds(includedIds);
-      }
-    }
-  },
-
-  setCompileQuery: (compileQuery) => set({ compileQuery }),
-  setCompileBudget: (compileBudget) => set({ compileBudget }),
-  setCorpusQuery: (corpusQuery) => set({ corpusQuery }),
   setSelectedModel: (selectedModel) => set({ selectedModel }),
-  setSelectedSkillId: (selectedSkillId) => set({ selectedSkillId }),
   setAgentPrompt: (agentPrompt) => set({ agentPrompt }),
   setPermissionMode: (permissionMode) => set((state) => ({
     permissionMode,
@@ -296,7 +237,6 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
   })),
   setCopilotMode: (copilotMode) => {
     if (get().agentRunning || get().copilotMode === copilotMode) return;
-    if (copilotMode === "code") get().setCompilerLensOpen(false);
     set({ copilotMode, allowDangerousAuto: false });
   },
   setSelectedCodingAgent: (selectedCodingAgent) => set((state) => ({
@@ -318,9 +258,12 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
     get().setCopilotMode(copilotMode);
     set({ activeRunIndex, draftMode: false, liveCodingSummary: null });
   },
-  clearCompiled: () => set({ compiled: null }),
 
   resetForContextSwitch: (opts) => {
+    if (opts?.clearCorpus === false && get().agentRunning) {
+      set({ resolvedSource: null });
+      return;
+    }
     const danglingRunId = get().activeRunId;
     const api = useWorkspaceStore.getState().client;
     if (activeStreamAbort) {
@@ -331,7 +274,6 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
       }
     }
     set((state) => ({
-      compiled: null,
       resolvedSource: null,
       agentRunning: false,
       activeRunId: null,
@@ -347,8 +289,6 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
       pendingQuestion: null,
       ...(opts?.clearCorpus
         ? {
-            corpusHits: [],
-            corpusQuery: "",
             historySinceByCanvas: {},
           }
         : {}),
@@ -356,63 +296,18 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
     }));
   },
 
-  compileContext: async () => {
-    const { client, pushToast } = useWorkspaceStore.getState();
-    const activeCanvasId = useCanvasStore.getState().activeCanvasId;
-    if (!client || !activeCanvasId) return;
-    set({ compiling: true });
-    try {
-      const res = await client.compileContext(
-        activeCanvasId,
-        get().compileQuery,
-        get().compileBudget
-      );
-      set({ compiled: res, compiling: false });
-      const includedIds = new Set(res.included_refs.map((r) => r.split(":")[1]));
-      useCanvasStore.getState().setHighlightedNodeIds(includedIds);
-    } catch (err) {
-      set({ compiling: false });
-      pushToast(err instanceof Error ? err.message : String(err), "error");
-    }
-  },
-
   resolveSourceRef: async (sourceRef) => {
-    const { client, pushToast, setLeftSidebarOpen, setLeftTab } = useWorkspaceStore.getState();
+    const { client, workspace, pushToast, setLeftSidebarOpen, setLeftTab } = useWorkspaceStore.getState();
     if (!client) return;
     try {
       const resolved = await client.resolveSourceRef(sourceRef);
+      const current = useWorkspaceStore.getState();
+      if (current.client !== client || current.workspace?.workspace_dir !== workspace?.workspace_dir) return;
       set({ resolvedSource: resolved });
       setLeftTab("assets");
       setLeftSidebarOpen(true);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : String(err), "error");
-    }
-  },
-
-  searchCorpus: async (query) => {
-    const { client, pushToast } = useWorkspaceStore.getState();
-    if (!client || !query.trim()) return;
-    set({ searchingCorpus: true, corpusQuery: query });
-    try {
-      const res = await client.searchCorpus(query.trim(), 10);
-      set({ corpusHits: res.hits, searchingCorpus: false });
-    } catch (err) {
-      set({ searchingCorpus: false });
-      pushToast(err instanceof Error ? err.message : String(err), "error");
-    }
-  },
-
-  uploadDocument: async (file) => {
-    const { client, refreshWorkspaceLists, pushToast } = useWorkspaceStore.getState();
-    if (!client) return false;
-    try {
-      const res = await client.uploadDocument(file);
-      await refreshWorkspaceLists();
-      pushToast(`${res.document.title} (${res.chunk_count} chunks)`, "success");
-      return true;
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : String(err), "error");
-      return false;
     }
   },
 
@@ -427,20 +322,6 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
     } catch (err) {
       pushToast(err instanceof Error ? err.message : String(err), "error");
       return null;
-    }
-  },
-
-  ingestArxiv: async (arxivId) => {
-    const { client, refreshWorkspaceLists, pushToast } = useWorkspaceStore.getState();
-    if (!client || !arxivId.trim()) return false;
-    try {
-      const res = await client.ingestArxiv(arxivId.trim());
-      await refreshWorkspaceLists();
-      pushToast(`${res.document.title} (${res.chunk_count} chunks)`, "success");
-      return true;
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : String(err), "error");
-      return false;
     }
   },
 
@@ -500,7 +381,7 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
 
   runAgent: async (opts) => {
     const {
-      client, workspace, codingAgents, models, selectedProvider, locale, pushToast,
+      client, workspace, repoStatus, codingAgents, models, selectedProvider, locale, pushToast,
       refreshRepoStatus, refreshWorkspaceLists, refreshWorktrees,
     } = useWorkspaceStore.getState();
     const activeCanvasId = useCanvasStore.getState().activeCanvasId;
@@ -508,7 +389,7 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
     const prompt = draft.agentPrompt.trim();
     if (!client || !activeCanvasId || !prompt || draft.agentRunning) return;
 
-    const isCode = draft.copilotMode === "code";
+    const isCode = draft.copilotMode === "code" && Boolean(repoStatus?.bound && repoStatus.is_git_repo);
     const zh = locale === "zh";
     if (isCode && (!workspace?.repo_root || !codingAgents.some((agent) =>
       agent.id === draft.selectedCodingAgent && agent.available
@@ -708,7 +589,7 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
             createdAt: new Date().toLocaleTimeString(),
             prompt,
             model,
-            mode: draft.copilotMode,
+            mode: isCode ? "code" : "architect",
             status: ev.event_type.slice("run.".length),
             result: summary ? { ...result, coding_summary: summary } : result,
           };
@@ -750,17 +631,16 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
           permission_mode: draft.permissionMode,
           allow_dangerous_auto: draft.permissionMode === "auto" && draft.allowDangerousAuto,
           focused_node_id: draft.focusedCodingNodeId ?? focusedNodeId,
-          working_budget: draft.compileBudget,
+          working_budget: DEFAULT_WORKING_BUDGET,
         }, onEvent, streamAbort.signal);
       } else {
         await client.streamAgent(activeCanvasId, {
           prompt,
           provider: selectedProvider,
           model,
-          working_budget: draft.compileBudget,
+          working_budget: DEFAULT_WORKING_BUDGET,
           max_steps: opts?.maxSteps,
           permission_mode: draft.permissionMode,
-          skill_id: draft.selectedSkillId || null,
           include_history: true,
           history_since: draft.historySinceByCanvas[activeCanvasId] ?? null,
           focused_node_id: focusedNodeId,
@@ -788,12 +668,24 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
     } finally {
       if (activeStreamAbort === streamAbort) {
         activeStreamAbort = null;
+        const currentCanvasId = useCanvasStore.getState().activeCanvasId;
+        const moved = currentCanvasId !== activeCanvasId;
         set({
           agentRunning: false,
           activeRunId: null,
           pendingApproval: null,
           pendingQuestion: null,
+          ...(moved ? {
+            runHistory: [],
+            activeRunIndex: 0,
+            liveCodingSummary: null,
+            streamingText: "",
+            streamingReasoning: "",
+            liveSteps: [],
+            focusedCodingNodeId: null,
+          } : {}),
         });
+        if (moved && currentCanvasId) void get().loadCanvasRuns(currentCanvasId);
       }
     }
   },
@@ -862,24 +754,6 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
             : "Selection submitted",
         "info"
       );
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : String(err), "error");
-    }
-  },
-
-  exportActiveRunOtlp: async () => {
-    const { client, pushToast } = useWorkspaceStore.getState();
-    const activeRecord = get().runHistory[get().activeRunIndex];
-    if (!client || !activeRecord) return;
-    try {
-      const otlp = await client.exportRunOtlp(activeRecord.id);
-      const text = JSON.stringify(otlp, null, 2);
-      try {
-        await navigator.clipboard.writeText(text);
-        pushToast(`Copied OTLP JSON (${activeRecord.id})`, "success");
-      } catch {
-        pushToast(`Exported OTLP (${activeRecord.id})`, "success");
-      }
     } catch (err) {
       pushToast(err instanceof Error ? err.message : String(err), "error");
     }

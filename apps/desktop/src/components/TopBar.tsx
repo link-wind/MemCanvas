@@ -4,7 +4,6 @@ import {
   Check,
   ChevronRight,
   FolderOpen,
-  FolderPlus,
   GitBranch,
   GitFork,
   Languages,
@@ -13,7 +12,6 @@ import {
   PanelRight,
   Search,
   Settings,
-  Sparkles,
   WifiOff,
 } from "lucide-react";
 
@@ -21,7 +19,6 @@ import { useEffect, useRef, useState } from "react";
 
 import { DriftSyncPanel, driftSyncPanelId } from "../features/canvas/DriftSyncPanel";
 import { TRANSLATIONS } from "../i18n/translations";
-import { isTauriRuntime, pickWorkspaceFolder } from "../platform/bridge";
 import { useCanvasStore } from "../stores/useCanvasStore";
 import { useInspectorStore } from "../stores/useInspectorStore";
 import { useModalStore } from "../stores/useModalStore";
@@ -42,7 +39,6 @@ export function TopBar() {
   const toggleMiniMap = useWorkspaceStore((s) => s.toggleMiniMap);
   const toggleLocale = useWorkspaceStore((s) => s.toggleLocale);
   const openWorkspaceDir = useWorkspaceStore((s) => s.openWorkspaceDir);
-  const seedDemo = useWorkspaceStore((s) => s.seedDemo);
   const pushToast = useWorkspaceStore((s) => s.pushToast);
 
   const detail = useCanvasStore((s) => s.detail);
@@ -52,7 +48,6 @@ export function TopBar() {
   const selectCanvas = useCanvasStore((s) => s.selectCanvas);
   const setSelectedNodeId = useCanvasStore((s) => s.setSelectedNodeId);
   const navigateBreadcrumb = useCanvasStore((s) => s.navigateBreadcrumb);
-  const runTraceImpact = useCanvasStore((s) => s.runTraceImpact);
   const setRightSidebarOpen = useWorkspaceStore((s) => s.setRightSidebarOpen);
   const setRightPanelMode = useInspectorStore((s) => s.setRightPanelMode);
 
@@ -73,8 +68,7 @@ export function TopBar() {
   const warningFindings = lintFindings.filter(
     (f) => f.severity === "warning" || f.severity === "error"
   );
-  const staleNodes = lintResult?.stale_artifact_node_ids ?? [];
-  const driftCanvasId = detail?.canvas.id === activeCanvasId && (workspace?.repo_root || staleNodes.length)
+  const driftCanvasId = detail?.canvas.id === activeCanvasId && repoStatus?.bound && repoStatus.is_git_repo
     ? activeCanvasId
     : null;
   const driftOpen = Boolean(driftCanvasId && driftSyncCanvasId === driftCanvasId);
@@ -116,44 +110,6 @@ export function TopBar() {
     return () => document.removeEventListener("mousedown", onDocClick);
   }, [lintOpen]);
 
-  const handleOpenWorkspace = async () => {
-    if (isTauriRuntime()) {
-      const folder = await pickWorkspaceFolder();
-      if (!folder) return;
-      try {
-        const canvases = await openWorkspaceDir(folder);
-        const edges = useWorkspaceStore.getState().workspace?.hierarchy_edges ?? [];
-        const firstRootId = buildCanvasHierarchyTree(canvases, edges)[0]?.canvas.id ?? canvases[0]?.id ?? null;
-        await selectCanvas(firstRootId);
-      } catch (err) {
-        pushToast(err instanceof Error ? err.message : String(err), "error");
-      }
-      return;
-    }
-    openWorkspaceModal("open");
-  };
-
-  const handleSeedDemo = async (template: "media_app" | "scientific") => {
-    try {
-      const defaultId = await seedDemo(template);
-      if (defaultId) {
-        await selectCanvas(defaultId);
-      }
-      pushToast(
-        template === "media_app"
-          ? locale === "zh"
-            ? "已加载音视频 App 示例"
-            : "Loaded Media App demo"
-          : locale === "zh"
-            ? "已加载科研实验示例"
-            : "Loaded Research demo",
-        "success"
-      );
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : String(err), "error");
-    }
-  };
-
   const knownWorkspaces = workspace?.known_workspaces ?? [];
   const workspaceMenuOptions: Array<SelectMenuOption<string>> = [
     ...knownWorkspaces.map((wsItem) => {
@@ -174,34 +130,10 @@ export function TopBar() {
       };
     }),
     {
-      value: "import_repo",
-      label: locale === "zh" ? "导入已有项目 (.memcanvas/)…" : "Import Existing Repo (.memcanvas/)…",
-      description: locale === "zh" ? "一步初始化并接入代码库" : "One-step mid-project onboarding",
-      icon: <GitBranch size={13} aria-hidden="true" />,
-      dividerBefore: knownWorkspaces.length > 0,
-    },
-    {
-      value: "new_project_workspace",
-      label: locale === "zh" ? "新建项目工作区…" : "New Project Workspace…",
-      description: workspace?.workspaces_root,
-      icon: <FolderPlus size={13} aria-hidden="true" />,
-    },
-    {
-      value: "open_workspace",
-      label: locale === "zh" ? "打开其他工作区目录…" : "Open Workspace Folder…",
-      description: workspace?.workspace_dir,
+      value: "open_project",
+      label: locale === "zh" ? "打开项目…" : "Open Project…",
       icon: <FolderOpen size={13} aria-hidden="true" />,
-    },
-    {
-      value: "bind_repo",
-      label: locale === "zh" ? "绑定代码仓库 / 初始化项目…" : "Bind Code Repo / Init Project…",
-      icon: <GitBranch size={13} aria-hidden="true" />,
-    },
-    {
-      value: "demo_media",
-      label: locale === "zh" ? "加载音视频 App 示例" : "Load Media App Demo",
-      icon: <Sparkles size={13} aria-hidden="true" />,
-      dividerBefore: true,
+      dividerBefore: knownWorkspaces.length > 0,
     },
     {
       value: "toggle_minimap",
@@ -214,11 +146,6 @@ export function TopBar() {
           : "Show MiniMap",
       icon: <MapIcon size={13} aria-hidden="true" />,
       dividerBefore: true,
-    },
-    {
-      value: "settings",
-      label: settingsLabel,
-      icon: <Settings size={13} aria-hidden="true" />,
     },
     {
       value: "toggle_locale",
@@ -240,13 +167,8 @@ export function TopBar() {
           })
           .catch((err) => pushToast(err instanceof Error ? err.message : String(err), "error"));
       }
-    } else if (action === "import_repo") openWorkspaceModal("import");
-    else if (action === "new_project_workspace") openWorkspaceModal();
-    else if (action === "open_workspace") void handleOpenWorkspace();
-    else if (action === "bind_repo") openWorkspaceModal("repo");
-    else if (action === "demo_media") void handleSeedDemo("media_app");
+    } else if (action === "open_project") openWorkspaceModal();
     else if (action === "toggle_minimap") toggleMiniMap();
-    else if (action === "settings") openSettings();
     else if (action === "toggle_locale") toggleLocale();
   };
 
@@ -346,18 +268,6 @@ export function TopBar() {
                     {locale === "zh" ? "画布结构与语义体检" : "Canvas Lint Diagnostics"}
                   </span>
                   <div className="flex items-center gap-1.5">
-                    {staleNodes.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setLintOpen(false);
-                          void runTraceImpact(staleNodes[0]);
-                        }}
-                        className="rounded-sm border border-danger-border bg-danger-bg px-2 py-0.5 text-xs font-medium text-danger-ink hover:opacity-90 cursor-pointer"
-                      >
-                        {locale === "zh" ? "追踪漂移影响" : "Trace Drift"}
-                      </button>
-                    )}
                     <Badge tone={warningFindings.length > 0 ? "warning" : "neutral"}>
                       {lintFindings.length}
                     </Badge>

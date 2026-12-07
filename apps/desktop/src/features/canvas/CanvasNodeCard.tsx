@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { memo, useState } from "react";
 
-import type { CapsuleModel, NodeModel, NodeProgress } from "../../api/types";
+import type { CapsuleModel, NodeModel } from "../../api/types";
 import { Badge, cn } from "../../components/ui";
 import { TRANSLATIONS, type Locale } from "../../i18n/translations";
 
@@ -25,7 +25,6 @@ export type NodeImpactRole = "none" | "source" | "hit" | "dimmed";
 export interface CanvasFlowNodeData extends Record<string, unknown> {
   node: NodeModel;
   capsule?: CapsuleModel;
-  highlighted?: boolean;
   isApprovalTarget?: boolean;
   impactRole?: NodeImpactRole;
   isStale?: boolean;
@@ -38,14 +37,6 @@ export interface CanvasFlowNodeData extends Record<string, unknown> {
   onInspectNode?: (nodeId: string) => void;
   onDropFileOnNode?: (nodeId: string, file: File) => void;
 }
-
-const PROGRESS_DOT_CLASSES: Record<NodeProgress, string> = {
-  planned: "bg-ink-faint",
-  building: "bg-module-accent",
-  verified: "bg-artifact-accent",
-  blocked: "bg-question-accent",
-  stale: "bg-danger-ink",
-};
 
 function KindIcon({ kind }: { kind: NodeModel["kind"] }) {
   switch (kind) {
@@ -72,7 +63,6 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected }: N
   const {
     node,
     capsule,
-    highlighted,
     isApprovalTarget = false,
     impactRole = "none",
     isStale = false,
@@ -97,7 +87,6 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected }: N
   const htmlAtt = attachments.find((a) => a.type === "html");
   const codeAtt = attachments.find((a) => a.type === "code_ref");
   const repoAtt = attachments.find((a) => a.type === "repo" || a.type === "url");
-  const effectiveProgress: NodeProgress | null = isStale ? "stale" : node.progress ?? null;
   const displayTitle = isCapsule ? node.title.replace(/^\[Capsule\]\s*/i, "") : node.title;
   const displayContent = isCapsule ? node.content.replace(/^Purpose:\s*/i, "") : node.content;
 
@@ -123,21 +112,15 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected }: N
       className={cn(
         "group rounded-md border bg-surface p-4 text-ink-primary shadow-xs transition-[border-color,box-shadow,opacity,transform] duration-150 hover:shadow-sm",
         isCapsule || imageAtt ? "w-[316px]" : "w-[288px]",
-        isCapsule
-          ? "border-capsule-border bg-gradient-to-b from-[#fafbff] to-surface"
-          : "border-border-default/85 hover:border-border-strong",
+        "border-border-default hover:border-border-strong",
         dragOver && "border-accent-link bg-surface-active shadow-[0_0_0_3px_rgba(37,99,235,0.16)]",
         isStale && impactRole === "none" && "border-danger-border",
         selected &&
           impactRole === "none" &&
           "border-accent-link shadow-[0_0_0_2.5px_rgba(37,99,235,0.14),0_6px_16px_rgba(15,23,42,0.07)]",
-        highlighted &&
-          !selected &&
-          impactRole === "none" &&
-          "border-accent-link shadow-[0_0_0_2px_rgba(37,99,235,0.14)]",
         isApprovalTarget &&
           impactRole === "none" &&
-          "border-question-accent border-dashed bg-[#fffdf7] shadow-[0_0_0_3px_rgba(217,119,6,0.22),0_6px_18px_rgba(217,119,6,0.12)]",
+          "border-question-accent border-dashed bg-warning-bg shadow-[0_0_0_3px_rgba(217,119,6,0.22),0_6px_18px_rgba(217,119,6,0.12)]",
         isLinkSource && "border-accent-primary shadow-[0_0_0_3px_rgba(17,24,39,0.14)]",
         isLinkTarget && "cursor-crosshair hover:border-accent-link",
         impactRole === "source" &&
@@ -188,7 +171,7 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected }: N
         <Badge tone={node.kind} className="px-2 py-0.5 text-xs font-medium">
           <KindIcon kind={node.kind} />
           <span>
-            {isCapsule && capsule ? `v${capsule.source_version}` : t.nodeKinds[node.kind]}
+            {t.nodeKinds[node.kind]}
           </span>
         </Badge>
 
@@ -222,19 +205,9 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected }: N
             </button>
           )}
 
-          {!isCapsule && effectiveProgress && (
-            <span
-              title={t.nodeProgress[effectiveProgress]}
-              className={cn(
-                "inline-flex items-center gap-1.5 text-xs font-medium",
-                effectiveProgress === "stale" ? "text-danger-ink" : "text-ink-muted"
-              )}
-            >
-              <span
-                className={cn("h-2 w-2 rounded-full", PROGRESS_DOT_CLASSES[effectiveProgress])}
-                aria-hidden="true"
-              />
-              <span>{t.nodeProgress[effectiveProgress]}</span>
+          {(isStale || node.progress === "stale" || node.progress === "blocked") && (
+            <span className="rounded-full bg-danger-bg px-2 py-0.5 text-xs font-medium text-danger-ink">
+              {t.nodeProgress[isStale ? "stale" : node.progress!]}
             </span>
           )}
         </div>
@@ -243,47 +216,10 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected }: N
       {/* Title & Optional Concise Body */}
       <div className="text-[15px] font-semibold leading-snug text-ink-primary">{displayTitle}</div>
 
-      {displayContent && !imageAtt && (
+      {displayContent && !imageAtt && !htmlAtt && !codeAtt && !repoAtt && attachments.length === 0 && (
         <p className="m-0 mt-1.5 line-clamp-2 whitespace-pre-line text-[13px] leading-relaxed text-ink-secondary">
           {displayContent}
         </p>
-      )}
-
-      {/* Capsule Translucent Micro-Overview */}
-      {isCapsule && capsule && (
-        <div className="mt-2.5 space-y-1.5 rounded-sm border border-capsule-border/60 bg-capsule-bg/35 px-2.5 py-2">
-          {Object.keys(capsule.node_stats ?? {}).length > 0 && (
-            <div className="flex flex-wrap gap-1">
-              {Object.entries(capsule.node_stats)
-                .filter(([, count]) => count > 0)
-                .slice(0, 4)
-                .map(([kindKey, count]) => (
-                  <span
-                    key={kindKey}
-                    className="mc-tabular rounded-sm border border-border-subtle bg-surface px-1.5 py-0.5 text-xs font-medium text-ink-secondary"
-                  >
-                    {t.nodeKinds[kindKey as NodeModel["kind"]] || kindKey} {count}
-                  </span>
-                ))}
-            </div>
-          )}
-          {capsule.contract.key_claims.length > 0 && (
-            <div className="truncate text-xs text-ink-secondary">
-              • {capsule.contract.key_claims[0].statement}
-            </div>
-          )}
-          <div className="flex items-center justify-between text-xs text-ink-muted">
-            <span>
-              {locale === "zh" ? "双击钻入子画布" : "Double-click to drill in"}
-            </span>
-            {capsule.contract.exported_node_ids.length > 0 && (
-              <span className="mc-tabular font-mono text-capsule-ink">
-                {capsule.contract.exported_node_ids.length}{" "}
-                {locale === "zh" ? "导出项" : "exports"}
-              </span>
-            )}
-          </div>
-        </div>
       )}
 
       {/* Clean Multimodal Preview */}
@@ -327,7 +263,7 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected }: N
         </button>
       )}
 
-      {codeAtt && (
+      {!imageAtt && !htmlAtt && codeAtt && (
         <button
           type="button"
           onClick={(e) => {
@@ -374,7 +310,6 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected }: N
         <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-sm bg-surface-subtle px-2 py-1 font-mono text-xs text-ink-muted">
           <Paperclip size={12} aria-hidden="true" />
           <span className="truncate">{attachments[0].title}</span>
-          {attachments.length > 1 && <span>+{attachments.length - 1}</span>}
         </div>
       )}
 

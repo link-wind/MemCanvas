@@ -1,18 +1,13 @@
 import {
-  ArrowRight,
   CheckCircle2,
   ChevronRight,
-  FileCode2,
-  FolderPlus,
   Loader2,
-  Package,
-  Trash2,
   XCircle,
 } from "lucide-react";
 
 import type { AgentTraceToolCall, NodeKind, NodeModel } from "../../api/types";
-import { Badge, cn } from "../../components/ui";
-import { TRANSLATIONS, type Locale } from "../../i18n/translations";
+import { cn } from "../../components/ui";
+import type { Locale } from "../../i18n/translations";
 
 export interface TraceStepView {
   step: number;
@@ -305,169 +300,6 @@ export function describeToolCall(
     default:
       return { label: tc.name, detail: "" };
   }
-}
-
-export function AgentChangesView({
-  changes,
-  locale,
-  onFocusNode,
-  onOpenCanvas,
-}: {
-  changes: CanvasChangeSummary;
-  locale: Locale;
-  onFocusNode: (nodeId: string) => void;
-  onOpenCanvas?: (canvasId: string) => void;
-}) {
-  const t = TRANSLATIONS[locale];
-
-  if (changes.total === 0) {
-    return (
-      <div className="rounded-md border border-dashed border-border-default bg-surface-subtle px-4 py-6 text-center text-xs text-ink-muted">
-        {locale === "zh"
-          ? "本次运行仅进行了检索与分析，未修改画布内容。"
-          : "Read-only run — no canvas changes made."}
-      </div>
-    );
-  }
-
-  return (
-    <div className="space-y-4">
-      {changes.nodes.length > 0 && (
-        <section className="space-y-1.5">
-          <div className="text-xs font-semibold text-ink-muted">
-            {locale === "zh" ? `节点变更 (${changes.nodes.length})` : `Nodes (${changes.nodes.length})`}
-          </div>
-          <div className="space-y-1">
-            {changes.nodes.map((n, idx) => (
-              <button
-                key={`${n.id || n.title}-${idx}`}
-                type="button"
-                disabled={!n.id}
-                onClick={() => n.id && onFocusNode(n.id)}
-                className="flex w-full items-center gap-2 rounded-sm border border-border-subtle bg-surface px-2.5 py-2 text-left transition-colors hover:border-border-strong hover:bg-surface-subtle cursor-pointer disabled:cursor-default"
-              >
-                <span
-                  className={cn(
-                    "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-sm font-mono text-xs font-bold",
-                    n.mode === "update"
-                      ? "bg-evidence-bg text-accent-link"
-                      : "bg-artifact-bg text-artifact-ink"
-                  )}
-                >
-                  {n.mode === "update" ? "~" : "+"}
-                </span>
-                <Badge tone={n.kind} className="shrink-0">
-                  {t.nodeKinds[n.kind] || n.kind}
-                </Badge>
-                <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink-primary">
-                  {n.title}
-                </span>
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {changes.artifacts.length > 0 && (
-        <section className="space-y-1.5">
-          <div className="text-xs font-semibold text-ink-muted">
-            {locale === "zh"
-              ? `挂载产物 (${changes.artifacts.length})`
-              : `Artifacts (${changes.artifacts.length})`}
-          </div>
-          <div className="space-y-1">
-            {changes.artifacts.map((a, idx) => (
-              <button
-                key={idx}
-                type="button"
-                onClick={() => a.nodeId && onFocusNode(a.nodeId)}
-                className="flex w-full items-center gap-2 rounded-sm border border-border-subtle bg-surface px-2.5 py-2 text-left transition-colors hover:border-accent-link hover:bg-surface-subtle cursor-pointer"
-              >
-                <FileCode2 size={14} className="shrink-0 text-artifact-ink" aria-hidden="true" />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-[13px] font-medium text-ink-primary">{a.title}</div>
-                  <div className="truncate text-xs text-ink-muted">→ {a.nodeTitle}</div>
-                </div>
-                <Badge tone="neutral" className="shrink-0 uppercase">
-                  {a.type}
-                </Badge>
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {changes.edges.length > 0 && (
-        <section className="space-y-1.5">
-          <div className="text-xs font-semibold text-ink-muted">
-            {locale === "zh" ? `新增连线 (${changes.edges.length})` : `Edges (${changes.edges.length})`}
-          </div>
-          <div className="space-y-1 rounded-sm border border-border-subtle bg-surface p-2.5">
-            {changes.edges.map((e, idx) => {
-              const rel = e.relation as keyof typeof t.edgeRelations;
-              return (
-                <div key={idx} className="flex items-center gap-1.5 text-xs text-ink-secondary">
-                  <span className="max-w-[115px] truncate font-medium text-ink-primary">{e.src}</span>
-                  <ArrowRight size={12} className="shrink-0 text-ink-faint" aria-hidden="true" />
-                  <span className="max-w-[115px] truncate font-medium text-ink-primary">{e.dst}</span>
-                  <Badge tone="neutral" className="ml-auto shrink-0">
-                    {t.edgeRelations[rel] || e.relation}
-                  </Badge>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {changes.archived.length > 0 && (
-        <section className="space-y-1.5">
-          <div className="text-xs font-semibold text-ink-muted">
-            {locale === "zh"
-              ? `已删除/归档 (${changes.archived.length})`
-              : `Removed (${changes.archived.length})`}
-          </div>
-          <div className="space-y-1">
-            {changes.archived.map((item) => (
-              <div
-                key={item.id}
-                className="flex items-center gap-2 rounded-sm border border-danger-border/50 bg-danger-bg/50 px-2.5 py-1.5 text-xs text-danger-ink"
-              >
-                <Trash2 size={12} className="shrink-0" aria-hidden="true" />
-                <span className="truncate">{item.title}</span>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {changes.canvases.length > 0 && (
-        <section className="space-y-1.5">
-          <div className="text-xs font-semibold text-ink-muted">
-            {locale === "zh" ? "画布 / 胶囊" : "Canvases & Capsules"}
-          </div>
-          <div className="space-y-1">
-            {changes.canvases.map((c, idx) => (
-              <button
-                key={idx}
-                type="button"
-                disabled={!c.id || !onOpenCanvas}
-                onClick={() => c.id && onOpenCanvas?.(c.id)}
-                className="flex w-full items-center gap-2 rounded-sm border border-border-subtle bg-surface px-2.5 py-2 text-left text-[13px] font-medium text-ink-primary hover:bg-surface-subtle cursor-pointer disabled:cursor-default"
-              >
-                {c.title.startsWith("Capsule") ? (
-                  <Package size={14} className="shrink-0 text-capsule-ink" aria-hidden="true" />
-                ) : (
-                  <FolderPlus size={14} className="shrink-0 text-accent-link" aria-hidden="true" />
-                )}
-                <span className="truncate">{c.title}</span>
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
-    </div>
-  );
 }
 
 export function AgentProcessView({

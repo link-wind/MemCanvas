@@ -83,7 +83,7 @@ export function LeftSidebar() {
             },
             {
               value: "assets",
-              label: locale === "zh" ? "资产" : "Assets",
+              label: t.tabCorpus,
               icon: <Paperclip size={14} aria-hidden="true" />,
             },
           ]}
@@ -92,7 +92,7 @@ export function LeftSidebar() {
 
       {leftTab === "assets" ? (
         <div className="flex min-h-0 flex-1 flex-col bg-surface">
-          <CorpusProvenanceTab />
+          <CorpusProvenanceTab key={workspace?.workspace_dir} />
         </div>
       ) : (
         <div className="flex-1 overflow-y-auto">

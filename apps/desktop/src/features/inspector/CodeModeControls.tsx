@@ -29,7 +29,6 @@ export function CodeModeControls() {
   const setAgent = useInspectorStore((s) => s.setSelectedCodingAgent);
   const setExecution = useInspectorStore((s) => s.setCodingExecutionMode);
   const setTransport = useInspectorStore((s) => s.setCodingTransport);
-  const setPermission = useInspectorStore((s) => s.setPermissionMode);
   const setBaseRef = useInspectorStore((s) => s.setCodingBaseRef);
   const setModel = useInspectorStore((s) => s.setCodingModel);
   const setAllowDangerousAuto = useInspectorStore((s) => s.setAllowDangerousAuto);
@@ -96,18 +95,6 @@ export function CodeModeControls() {
         options={[
           { value: "direct", label: zh ? "当前分支直写" : "Direct" },
           { value: "worktree", label: zh ? "Worktree 隔离" : "Worktree" },
-        ]}
-      />
-      <SegmentedControl
-        ariaLabel={zh ? "权限模式" : "Safety mode"}
-        value={permission}
-        onChange={setPermission}
-        size="xs"
-        fullWidth
-        options={[
-          { value: "read-only", label: zh ? "只读" : "Read-only" },
-          { value: "ask", label: zh ? "审批" : "Ask" },
-          { value: "auto", label: zh ? "自动" : "Auto" },
         ]}
       />
       <details className="mc-disclosure">

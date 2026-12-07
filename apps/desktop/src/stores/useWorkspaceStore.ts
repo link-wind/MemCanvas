@@ -11,7 +11,6 @@ import type {
   CodingAgentInfo,
   CodingExecutionMode,
   DiscoveredModel,
-  DocumentModel,
   ImportRepoRequest,
   ImportRepoResponse,
   InitFromRepoRequest,
@@ -21,7 +20,6 @@ import type {
   RepoStatusResponse,
   RestoreWorkspaceOptions,
   RestoreWorkspaceResponse,
-  SkillTemplateModel,
   ToastItem,
   ToastTone,
   WorkspaceArtifactItem,
@@ -43,9 +41,7 @@ interface WorkspaceState {
   repoStatus: RepoStatusResponse | null;
   canvases: CanvasModel[];
   capsules: CapsuleModel[];
-  documents: DocumentModel[];
   artifacts: WorkspaceArtifactItem[];
-  skills: SkillTemplateModel[];
   providers: ProviderInfo[];
   selectedProvider: string;
   models: DiscoveredModel[];
@@ -76,7 +72,6 @@ interface WorkspaceState {
   refreshWorkspaceLists: (apiOverride?: MemCanvasApiClient) => Promise<CanvasModel[]>;
   refreshRepoStatus: (canvasId?: string) => Promise<void>;
   refreshProviders: () => Promise<void>;
-  refreshSkills: () => Promise<void>;
   exportActiveCanvasMarkdown: (canvasId: string) => Promise<CanvasMarkdownExport>;
   backupWorkspace: () => Promise<void>;
   restoreWorkspace: (file: File, opts?: RestoreWorkspaceOptions) => Promise<RestoreWorkspaceResponse>;
@@ -88,7 +83,6 @@ interface WorkspaceState {
   importRepo: (body: ImportRepoRequest) => Promise<ImportRepoResponse | null>;
   initFromRepo: (body: InitFromRepoRequest) => Promise<InitFromRepoResponse | null>;
   openWorkspaceDir: (dir: string) => Promise<CanvasModel[]>;
-  seedDemo: (template?: "scientific" | "media_app") => Promise<string | null>;
   createCanvas: (title: string, description?: string) => Promise<CanvasModel | null>;
 }
 
@@ -96,7 +90,6 @@ const toastTimers = new Map<string, number>();
 let workspaceListsRequestSeq = 0;
 let providerRequestSeq = 0;
 let modelRequestSeq = 0;
-let skillsRequestSeq = 0;
 
 export function rootCanvasId(canvases: CanvasModel[], workspace: WorkspaceInfo | null): string | null {
   return buildCanvasHierarchyTree(canvases, workspace?.hierarchy_edges)[0]?.canvas.id ?? null;
@@ -120,9 +113,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   repoStatus: null,
   canvases: [],
   capsules: [],
-  documents: [],
   artifacts: [],
-  skills: [],
   providers: [],
   selectedProvider: "magpie",
   models: [],
@@ -239,14 +230,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const api = apiOverride || get().client;
     if (!api) return [];
     const requestSeq = ++workspaceListsRequestSeq;
-    const skillsSeq = ++skillsRequestSeq;
-    const [workspace, canvases, capsules, documents, artifacts, skills] = await Promise.all([
+    const [workspace, canvases, capsules, artifacts] = await Promise.all([
       api.getWorkspace(),
       api.listCanvases(),
       api.listCapsules(),
-      api.listDocuments(),
       api.listArtifacts().catch(() => []),
-      api.listSkills().catch(() => []),
     ]);
     if (requestSeq !== workspaceListsRequestSeq) return canvases;
     const previous = get().workspace;
@@ -256,9 +244,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       workspace,
       canvases,
       capsules,
-      documents,
       artifacts,
-      ...(skillsSeq === skillsRequestSeq ? { skills } : {}),
       ...(sameWorkspace ? {} : { worktrees: [], codingAgents: [] }),
       repoStatus: sameWorkspace && workspace.repo_root === previous?.repo_root
         ? get().repoStatus
@@ -307,15 +293,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     void get().selectProvider(result.providers.some((p) => p.name === current)
       ? current
       : result.default_provider);
-  },
-
-  refreshSkills: async () => {
-    const { client, workspace } = get();
-    if (!client) return;
-    const seq = ++skillsRequestSeq;
-    const skills = await client.listSkills();
-    if (seq === skillsRequestSeq && client === get().client &&
-      workspace?.workspace_dir === get().workspace?.workspace_dir) set({ skills });
   },
 
   exportActiveCanvasMarkdown: async (canvasId) => {
@@ -477,14 +454,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (!api) return [];
     await api.openWorkspace(dir);
     return get().refreshWorkspaceLists(api);
-  },
-
-  seedDemo: async (template = "media_app") => {
-    const api = get().client;
-    if (!api) return null;
-    const res = await api.seedDemo(template);
-    await get().refreshWorkspaceLists(api);
-    return res.default_canvas_id;
   },
 
   createCanvas: async (title, description = "") => {

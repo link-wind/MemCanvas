@@ -1,7 +1,6 @@
 import {
   ArrowLeft,
   ArrowUp,
-  BookMarked,
   Check,
   CheckCircle2,
   ChevronRight,
@@ -25,7 +24,6 @@ import {
   type AgentPermissionMode,
   useInspectorStore,
 } from "../../stores/useInspectorStore";
-import { useModalStore } from "../../stores/useModalStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import {
   AgentProcessView,
@@ -45,11 +43,9 @@ export function AgentRunTab() {
   const selectedProvider = useWorkspaceStore((s) => s.selectedProvider);
   const selectProvider = useWorkspaceStore((s) => s.selectProvider);
   const models = useWorkspaceStore((s) => s.models);
-  const skills = useWorkspaceStore((s) => s.skills);
   const pushToast = useWorkspaceStore((s) => s.pushToast);
-  const repoRoot = useWorkspaceStore((s) => s.workspace?.repo_root);
+  const gitBound = useWorkspaceStore((s) => Boolean(s.repoStatus?.bound && s.repoStatus.is_git_repo));
   const codingAgents = useWorkspaceStore((s) => s.codingAgents);
-  const openWorkspaceModal = useModalStore((s) => s.openWorkspaceModal);
 
   const activeCanvasId = useCanvasStore((s) => s.activeCanvasId);
   const detail = useCanvasStore((s) => s.detail);
@@ -59,7 +55,6 @@ export function AgentRunTab() {
   const upsertNode = useCanvasStore((s) => s.upsertNode);
 
   const selectedModel = useInspectorStore((s) => s.selectedModel);
-  const selectedSkillId = useInspectorStore((s) => s.selectedSkillId);
   const agentPrompt = useInspectorStore((s) => s.agentPrompt);
   const activeRunPrompt = useInspectorStore((s) => s.activeRunPrompt);
   const activeRunId = useInspectorStore((s) => s.activeRunId);
@@ -78,7 +73,6 @@ export function AgentRunTab() {
   const activeRunIndex = useInspectorStore((s) => s.activeRunIndex);
 
   const setSelectedModel = useInspectorStore((s) => s.setSelectedModel);
-  const setSelectedSkillId = useInspectorStore((s) => s.setSelectedSkillId);
   const setAgentPrompt = useInspectorStore((s) => s.setAgentPrompt);
   const setPermissionMode = useInspectorStore((s) => s.setPermissionMode);
   const setCopilotMode = useInspectorStore((s) => s.setCopilotMode);
@@ -96,7 +90,7 @@ export function AgentRunTab() {
   const [copiedAnswer, setCopiedAnswer] = useState(false);
 
   useEffect(() => {
-    if (activeCanvasId) {
+    if (activeCanvasId && !useInspectorStore.getState().agentRunning) {
       void loadCanvasRuns(activeCanvasId);
     }
   }, [activeCanvasId, loadCanvasRuns]);
@@ -125,8 +119,7 @@ export function AgentRunTab() {
   );
 
   const zh = locale === "zh";
-  const isCode = copilotMode === "code";
-  const needsRepo = isCode && !repoRoot;
+  const isCode = gitBound && copilotMode === "code";
   const selectedRecord = !draftMode ? runHistory[activeRunIndex] : undefined;
   const savedCodingSummary = selectedRecord?.result.coding_summary ?? selectedRecord?.result.cost?.coding_summary;
   const recordMode = selectedRecord?.mode ?? (savedCodingSummary ? "code" : "architect");
@@ -136,7 +129,7 @@ export function AgentRunTab() {
     <CodingSummaryCard key={activeRecord?.id ?? activeRunId} summary={codingSummary} status={activeRecord?.status} />
   );
   const canRun = !agentRunning && Boolean(activeCanvasId && agentPrompt.trim()) &&
-    (!isCode || Boolean(repoRoot && codingAgents.some((agent) => agent.id === selectedCodingAgent && agent.available)));
+    (!isCode || codingAgents.some((agent) => agent.id === selectedCodingAgent && agent.available));
   const promptLabel = isCode ? (zh ? "编码任务" : "Coding task") : t.agentPlaceholder;
   const selectedNode = useMemo(
     () => activeNodes.find((n) => n.id === selectedNodeId) ?? null,
@@ -242,21 +235,6 @@ export function AgentRunTab() {
             },
           ],
     [discoveredToolModels, selectedModel, fallbackModelLabel]
-  );
-
-  const skillOptions = useMemo(
-    () => [
-      {
-        value: "",
-        label: locale === "zh" ? "自由模式" : "Freeform",
-      },
-      ...skills.map((s) => ({
-        value: s.id,
-        label: s.name,
-        description: s.description,
-      })),
-    ],
-    [skills, locale]
   );
 
   const permissionOptions = useMemo(
@@ -398,39 +376,8 @@ export function AgentRunTab() {
         </div>
       </div>
 
-      <fieldset disabled={agentRunning} className="m-0 min-w-0 shrink-0 border-0 border-b border-border-subtle px-4 py-2 disabled:opacity-65">
-        <SegmentedControl
-          ariaLabel={zh ? "Copilot 模式" : "Copilot mode"}
-          value={copilotMode}
-          onChange={setCopilotMode}
-          fullWidth
-          size="xs"
-          options={[
-            { value: "architect", label: zh ? "架构" : "Architect" },
-            { value: "code", label: zh ? "编码" : "Code" },
-          ]}
-        />
-      </fieldset>
     </>
   );
-
-  if (needsRepo) {
-    return (
-      <div className="flex min-h-0 flex-1 flex-col">
-        {header}
-        <div className="flex-1 space-y-3 overflow-y-auto px-4 py-5">
-          <p className="m-0 text-sm text-ink-secondary">
-            {zh ? "绑定代码仓库后，即可从画布发起编码任务。" : "Bind a code repository to run coding tasks from this canvas."}
-          </p>
-          <Button size="sm" variant="primary" onClick={() => openWorkspaceModal("repo")}>
-            {zh ? "绑定代码仓库" : "Bind Code Repo"}
-          </Button>
-          <ManagedWorktrees summaryRunId={codingSummary?.worktree_run_id} />
-          {summaryCard}
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -708,67 +655,62 @@ export function AgentRunTab() {
             className="w-full resize-none border-none bg-transparent text-sm leading-relaxed text-ink-primary placeholder:text-ink-faint focus:outline-none"
           />
 
-          <div className="mt-2 flex items-center justify-between gap-2 border-t border-border-subtle pt-2">
-            {!isCode && (
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+          {!isCode && (
+            <details className="mb-2 text-xs text-ink-secondary">
+              <summary className="w-fit cursor-pointer rounded-sm px-1 py-1">
+                {zh ? "模型选项" : "Model options"}
+              </summary>
+              <fieldset disabled={agentRunning} className="m-0 flex min-w-0 flex-wrap gap-1.5 border-0 p-0 pt-1">
                 {providerOptions.length > 1 && (
                   <SelectMenu
-                    ariaLabel="Provider"
+                    ariaLabel={zh ? "服务商" : "Provider"}
                     value={selectedProvider}
                     options={providerOptions}
-                    onSelect={(next) => {
-                      setSelectedModel("");
-                      void selectProvider(next);
-                    }}
+                    onSelect={(next) => { setSelectedModel(""); void selectProvider(next); }}
                     placement="top"
                     size="xs"
                     variant="subtle"
-                    className="max-w-[92px]"
-                    menuClassName="w-56"
                   />
                 )}
-
                 <SelectMenu
-                  ariaLabel="Model"
+                  ariaLabel={zh ? "模型" : "Model"}
                   value={selectedModel || modelOptions[0]?.value}
                   options={modelOptions}
                   onSelect={setSelectedModel}
                   placement="top"
                   size="xs"
                   variant="subtle"
-                  leadingIcon={<Cpu size={13} className="shrink-0 text-ink-muted" aria-hidden="true" />}
-                  className="max-w-[132px]"
+                  leadingIcon={<Cpu size={13} aria-hidden="true" />}
                 />
+              </fieldset>
+            </details>
+          )}
 
-                {skills.length > 0 && (
-                  <SelectMenu
-                    ariaLabel="Optional Skill"
-                    value={selectedSkillId}
-                    options={skillOptions}
-                    onSelect={setSelectedSkillId}
-                    placement="top"
-                    size="xs"
-                    variant="subtle"
-                    leadingIcon={
-                      <BookMarked size={13} className="shrink-0 text-ink-muted" aria-hidden="true" />
-                    }
-                    className="max-w-[100px]"
-                    menuClassName="w-64"
-                  />
-                )}
-
-                <SelectMenu
-                  ariaLabel="Safety mode"
-                  value={permissionMode}
-                  options={permissionOptions}
-                  onSelect={setPermissionMode}
-                  placement="top"
-                  align="end"
+          <div className="mt-2 flex items-center justify-between gap-2 border-t border-border-subtle pt-2">
+            <fieldset disabled={agentRunning} className="m-0 flex min-w-0 flex-wrap items-center gap-1.5 border-0 p-0">
+              {gitBound && (
+                <SegmentedControl
+                  ariaLabel={zh ? "Copilot 模式" : "Copilot mode"}
+                  value={copilotMode}
+                  onChange={setCopilotMode}
                   size="xs"
-                  variant="subtle"
+                  options={[
+                    { value: "architect", label: zh ? "架构" : "Architect" },
+                    { value: "code", label: zh ? "编码" : "Code" },
+                  ]}
                 />
-              </div>
-            )}
+              )}
+              <SelectMenu
+                ariaLabel={zh ? "权限模式" : "Safety mode"}
+                value={permissionMode}
+                options={permissionOptions}
+                onSelect={setPermissionMode}
+                placement="top"
+                align="end"
+                size="xs"
+                variant="subtle"
+              />
+            </fieldset>
 
             <button
               type="button"

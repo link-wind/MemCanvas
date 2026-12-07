@@ -2,6 +2,7 @@ import { Search } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { downloadBlob } from "../../api/client";
+import type { WorkspaceTreeCanvas } from "../../api/types";
 import { Badge, Dialog } from "../../components/ui";
 import { TRANSLATIONS } from "../../i18n/translations";
 import { useCanvasStore } from "../../stores/useCanvasStore";
@@ -29,11 +30,12 @@ export function CommandPalette() {
 
   const locale = useWorkspaceStore((s) => s.locale);
   const canvases = useWorkspaceStore((s) => s.canvases);
+  const workspaceDir = useWorkspaceStore((s) => s.workspace?.workspace_dir);
   const client = useWorkspaceStore((s) => s.client);
   const backupWorkspace = useWorkspaceStore((s) => s.backupWorkspace);
   const exportMarkdown = useWorkspaceStore((s) => s.exportActiveCanvasMarkdown);
   const pushToast = useWorkspaceStore((s) => s.pushToast);
-  const repoRoot = useWorkspaceStore((s) => s.workspace?.repo_root);
+  const gitBound = useWorkspaceStore((s) => Boolean(s.repoStatus?.bound && s.repoStatus.is_git_repo));
   const setRightSidebarOpen = useWorkspaceStore((s) => s.setRightSidebarOpen);
   const setLeftSidebarOpen = useWorkspaceStore((s) => s.setLeftSidebarOpen);
   const setLeftTab = useWorkspaceStore((s) => s.setLeftTab);
@@ -42,19 +44,28 @@ export function CommandPalette() {
 
   const detail = useCanvasStore((s) => s.detail);
   const activeCanvasId = useCanvasStore((s) => s.activeCanvasId);
-  const lintResult = useCanvasStore((s) => s.lintResult);
   const selectCanvas = useCanvasStore((s) => s.selectCanvas);
-  const setSelectedNodeId = useCanvasStore((s) => s.setSelectedNodeId);
+  const focusCanvasNode = useCanvasStore((s) => s.focusCanvasNode);
   const runTraceImpact = useCanvasStore((s) => s.runTraceImpact);
 
   const setRightPanelMode = useInspectorStore((s) => s.setRightPanelMode);
 
   const t = TRANSLATIONS[locale];
   const [query, setQuery] = useState("");
+  const [treeCanvases, setTreeCanvases] = useState<WorkspaceTreeCanvas[]>([]);
 
   useEffect(() => {
-    if (open) setQuery("");
-  }, [open]);
+    if (!open) return;
+    setQuery("");
+    setTreeCanvases([]);
+    let current = true;
+    if (client && workspaceDir) {
+      void client.getWorkspaceTree().then((tree) => {
+        if (current && tree.workspace.workspace_dir === workspaceDir) setTreeCanvases(tree.canvases);
+      }).catch(() => {});
+    }
+    return () => { current = false; };
+  }, [open, client, workspaceDir]);
 
   const items = useMemo<PaletteItem[]>(() => {
     const group = locale === "zh" ? "工作区" : "Workspace";
@@ -91,16 +102,10 @@ export function CommandPalette() {
         run: () => openWorkspaceTreeModal(),
       },
       {
-        id: "act-import-repo",
-        label: locale === "zh" ? "导入已有项目 (.memcanvas/)" : "Import Existing Repo (.memcanvas/)",
-        group: locale === "zh" ? "工作区" : "Workspace",
-        run: () => openWorkspaceModal("import"),
-      },
-      {
-        id: "act-bind-repo",
-        label: locale === "zh" ? "绑定代码仓库" : "Bind Code Repository",
-        group: locale === "zh" ? "工作区" : "Workspace",
-        run: () => openWorkspaceModal("repo"),
+        id: "act-open-project",
+        label: locale === "zh" ? "打开项目" : "Open Project",
+        group,
+        run: () => openWorkspaceModal(),
       },
       {
         id: "act-new-canvas",
@@ -155,8 +160,7 @@ export function CommandPalette() {
       }).catch(showError),
     });
 
-    if (activeCanvasId && detail?.canvas.id === activeCanvasId &&
-      (repoRoot || lintResult?.stale_artifact_node_ids?.length)) {
+    if (activeCanvasId && detail?.canvas.id === activeCanvasId && gitBound) {
       actions.unshift({
         id: "act-sync-drift",
         label: locale === "zh" ? "同步代码漂移" : "Sync Code Drift",
@@ -172,18 +176,24 @@ export function CommandPalette() {
       run: () => void selectCanvas(c.id),
     }));
 
-    const nodeItems: PaletteItem[] = (detail?.nodes ?? [])
-      .filter((n) => n.status !== "archived")
-      .map((n) => ({
-      id: `node-${n.id}`,
-      label: n.title,
-      group: t.nodeKinds[n.kind],
-      run: () => {
-        setSelectedNodeId(n.id);
+    const currentCanvas = detail ? [{
+      id: detail.canvas.id,
+      title: detail.canvas.title,
+      nodes: detail.nodes.filter((node) => node.status !== "archived"),
+    }] : [];
+    const searchableCanvases = [...currentCanvas, ...treeCanvases.filter((canvas) => canvas.id !== detail?.canvas.id)];
+    const nodeItems: PaletteItem[] = searchableCanvases.flatMap((canvas) => canvas.nodes.map((node) => ({
+      id: `node-${canvas.id}-${node.id}`,
+      label: node.title,
+      group: canvas.id === activeCanvasId ? t.nodeKinds[node.kind] : canvas.title,
+      run: async () => {
+        if (canvas.id !== activeCanvasId) await selectCanvas(canvas.id);
+        if (useCanvasStore.getState().detail?.canvas.id !== canvas.id) return;
+        focusCanvasNode(node.id);
         setRightPanelMode("auto");
         setRightSidebarOpen(true);
       },
-    }));
+    })));
 
     return [...actions, ...canvasItems, ...nodeItems];
   }, [
@@ -192,8 +202,7 @@ export function CommandPalette() {
     canvases,
     detail,
     activeCanvasId,
-    repoRoot,
-    lintResult,
+    gitBound,
     openQuickAddNodeModal,
     openPackModal,
     openWorkspaceTreeModal,
@@ -213,7 +222,8 @@ export function CommandPalette() {
     toggleMiniMap,
     toggleLocale,
     selectCanvas,
-    setSelectedNodeId,
+    focusCanvasNode,
+    treeCanvases,
   ]);
 
   const filtered = useMemo(() => {

@@ -49,7 +49,7 @@ export function WorkspaceTreeModal() {
   const locale = useWorkspaceStore((s) => s.locale);
   const activeCanvasId = useCanvasStore((s) => s.activeCanvasId);
   const selectCanvas = useCanvasStore((s) => s.selectCanvas);
-  const setSelectedNodeId = useCanvasStore((s) => s.setSelectedNodeId);
+  const focusCanvasNode = useCanvasStore((s) => s.focusCanvasNode);
   const setRightPanelMode = useInspectorStore((s) => s.setRightPanelMode);
 
   const t = TRANSLATIONS[locale];
@@ -100,8 +100,8 @@ export function WorkspaceTreeModal() {
     if (activeCanvasId !== canvasId) {
       await selectCanvas(canvasId);
     }
-    if (nodeId) {
-      setSelectedNodeId(nodeId);
+    if (nodeId && useCanvasStore.getState().detail?.canvas.id === canvasId) {
+      focusCanvasNode(nodeId);
       setRightPanelMode("auto");
     }
   };

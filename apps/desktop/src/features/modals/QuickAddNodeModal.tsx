@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { NodeKindPicker } from "../../components/NodeKindPicker";
 import type { NodeKind, NodeProgress } from "../../api/types";
 import {
   Button,
@@ -41,6 +42,7 @@ export function QuickAddNodeModal() {
     setSubmitting(false);
     if (created) {
       pushToast(created.title, "success");
+      setKind("module");
       setTitle("");
       setContent("");
       close();
@@ -70,21 +72,8 @@ export function QuickAddNodeModal() {
       }
     >
       <div className="space-y-3.5 p-5">
-        <div className="flex items-center gap-2">
-          <SelectMenu
-            ariaLabel="Node role"
-            value={kind}
-            onSelect={setKind}
-            options={[
-              { value: "module", label: t.nodeKinds.module },
-              { value: "artifact", label: t.nodeKinds.artifact },
-              { value: "reference", label: t.nodeKinds.reference },
-              { value: "decision", label: t.nodeKinds.decision },
-              { value: "evidence", label: t.nodeKinds.evidence },
-              { value: "claim", label: t.nodeKinds.claim },
-              { value: "question", label: t.nodeKinds.question },
-            ]}
-          />
+        <NodeKindPicker locale={locale} kind={kind} onChange={setKind} />
+        <div>
           <SelectMenu
             ariaLabel="Progress"
             value={progress}

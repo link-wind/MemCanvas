@@ -17,37 +17,8 @@ interface EdgeRelationPopoverProps {
   onCancel: () => void;
 }
 
-const RELATIONS: Array<{ rel: EdgeRelation; cls: string }> = [
-  {
-    rel: "depends_on",
-    cls: "bg-capsule-bg text-capsule-ink border-capsule-border hover:bg-[#e0e7ff]",
-  },
-  {
-    rel: "implements",
-    cls: "bg-artifact-bg text-artifact-ink border-success-border hover:bg-[#d1fae5]",
-  },
-  {
-    rel: "references",
-    cls: "bg-reference-bg text-reference-ink border-border-default hover:bg-[#e2e8f0]",
-  },
-  {
-    rel: "cites",
-    cls: "bg-surface-subtle text-ink-secondary border-border-default hover:bg-surface-muted",
-  },
-  { rel: "supports", cls: "bg-claim-bg text-claim-ink border-success-border hover:bg-[#d1fae5]" },
-  {
-    rel: "qualifies",
-    cls: "bg-warning-bg text-warning-ink border-warning-border hover:bg-[#fef3c7]",
-  },
-  {
-    rel: "contradicts",
-    cls: "bg-danger-bg text-danger-ink border-danger-border hover:bg-[#fee2e2]",
-  },
-  {
-    rel: "supersedes",
-    cls: "bg-question-bg text-question-ink border-warning-border hover:bg-[#fef3c7]",
-  },
-];
+const primaryRelations: EdgeRelation[] = ["depends_on", "supports", "qualifies", "contradicts"];
+const secondaryRelations: EdgeRelation[] = ["implements", "references", "cites", "supersedes"];
 
 export function EdgeRelationPopover({
   srcNodeId,
@@ -62,6 +33,25 @@ export function EdgeRelationPopover({
 }: EdgeRelationPopoverProps) {
   const t = TRANSLATIONS[locale];
   const [rationale, setRationale] = useState(initialRationale);
+
+  const renderRelations = (relations: EdgeRelation[]) => (
+    <div className="grid grid-cols-2 gap-1.5">
+      {relations.map((rel) => (
+        <button
+          key={rel}
+          aria-pressed={initialRelation === rel}
+          type="button"
+          onClick={() => onSelect(rel, rationale.trim())}
+          className={cn(
+            "h-7 rounded-sm border border-border-default bg-surface-subtle px-2 text-left text-xs font-medium text-ink-primary transition-colors hover:bg-surface-muted cursor-pointer",
+            initialRelation === rel && "ring-2 ring-accent-primary ring-offset-1"
+          )}
+        >
+          {t.edgeRelations[rel]}
+        </button>
+      ))}
+    </div>
+  );
 
   return (
     <div
@@ -94,22 +84,16 @@ export function EdgeRelationPopover({
         className="mb-2.5 h-7"
       />
 
-      <div className="grid grid-cols-2 gap-1.5">
-        {RELATIONS.map(({ rel, cls }) => (
-          <button
-            key={rel}
-            type="button"
-            onClick={() => onSelect(rel, rationale.trim())}
-            className={cn(
-              "h-7 rounded-sm border px-2 text-left text-xs font-medium transition-colors cursor-pointer",
-              cls,
-              initialRelation === rel && "ring-2 ring-accent-primary ring-offset-1"
-            )}
-          >
-            {t.edgeRelations[rel]}
-          </button>
-        ))}
-      </div>
+      {renderRelations(primaryRelations)}
+      <details className="mt-2 text-xs text-ink-secondary">
+        <summary className="cursor-pointer rounded-sm py-1">
+          {locale === "zh" ? "更多关系" : "More relations"}
+          {initialRelation && secondaryRelations.includes(initialRelation) && (
+            <span className="ml-2 font-medium text-ink-primary">{t.edgeRelations[initialRelation]}</span>
+          )}
+        </summary>
+        <div className="mt-1">{renderRelations(secondaryRelations)}</div>
+      </details>
 
       {mode === "edit" && onDelete && (
         <div className="mt-2.5 flex justify-end border-t border-border-subtle pt-2">

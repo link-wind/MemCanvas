@@ -267,3 +267,15 @@ flowchart TB
 | **Worktree 堆积占用磁盘** | 多次 `worktree` 运行后残留大量分支与副本 | 在 `workspace.json` 与 `agent_runs` 中登记所有由 MemCanvas 创建的 worktree 路径，提供 UI 列表管理与一键清理；只允许清理位于 `<workspace_dir>/worktrees/` 下的目录。 |
 | **外部 Agent 忽略画布契约或改动超出预期** | 破坏架构红线 | 通过 `CodingTaskPacket` 显式注入 `system_caveat_refs`；跑后自动触发 `sync_drift` + `trace_impact`，将越界或漂移变更直接高亮交给人类审阅后再同步进画布。 |
 | **多进程并发写 SQLite 触发锁冲突** | MCP 与 Server 同时写入报错 | 统一保持 WAL 模式 + `busy_timeout = 5000` + 乐观锁 `expected_rev`，并在写入冲突时向上返回结构化 `409 RevisionConflict` 提示重试。 |
+
+---
+
+## 7. v2.0「Less is More」通用极简产品蓝图（Aligned Target）
+
+在完成 Phase 0–4 后，桌面端进一步收口为**通用「快速理清项目」的思考与记忆画布**，核心原则为**聚焦 5 根不可替代支柱、场景能力按需浮现、产品与论文研究同仓解耦**：
+
+1. **统一「打开项目」与 60 秒理清结构**：合并导入/新建/打开/绑定为单一入口，同时支持空构思、任意本地文档/资料夹与代码仓库；停用生产首启 Demo 播种；自动以「左侧架构层级（自顶向下）+ 右侧决策与依据」呈现项目结构。
+2. **极简 4+4 概念模型（底层全兼容）**：默认只突出 `module` / `decision` / `evidence` / `capsule` 与 `depends_on` / `supports` / `qualifies` / `contradicts`，代码、图片、HTML 原型与链接收作节点附件；保留零 LLM 确定性 Contract Linter 与 `trace_impact`。
+3. **统一搜索 + 不中断 AI 协作**：保留本地项目/画布搜索（`Cmd+K` 与全局树平滑定位视口）及轻量外部资料/GitHub 检索；移除 arXiv 专有入库、独立文献语料面板与内置 PDF.js/KaTeX 重包；Architect 工具集从 26 收敛至 ~11 个正交原语；切画布不取消运行、修复节点保存串台与 Sidecar 断线自愈。
+4. **代码场景按需浮现（不绑仓隐身，绑仓轻编排闭环）**：仅当绑定代码仓库时显示轻编排 Code Mode（一键注入契约与红线调用本机 `claude`/`codex`/`agy`，移除重型 Git Worktree 合并器）与完整漂移同步（切回窗口限频检出、`base..head` 覆盖、`code_symbols` 联动 `trace_impact`、哈希确认防误签）。
+5. **精简持久生态 + 科研同仓隔离**：保留 `MEMORY.md`、一键导出 Markdown/ZIP 与桌面安装包内置开箱 `memcanvas-mcp`（原子写入）；移除自定义 Skills 管理与 OTLP 导出 UI，设置中心收敛为 3 栏；保留 `benchmarks/`、`experiments/`、`paper/`，将 6 个学术对照后端、同步 `AgentRuntime` 与 `research` 重依赖移出默认导出与默认 `uv sync`（改为 `--group research` 按需安装）。

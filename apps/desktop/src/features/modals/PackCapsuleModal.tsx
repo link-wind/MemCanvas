@@ -17,6 +17,9 @@ export function PackCapsuleModal() {
   const pushToast = useWorkspaceStore((s) => s.pushToast);
 
   const detail = useCanvasStore((s) => s.detail);
+  const lint = useCanvasStore((s) => s.lintResult);
+  const compactSubcanvas = useCanvasStore((s) => s.compactSubcanvas);
+  const suggestion = lint?.compact_recommended ? lint.compaction_suggestions?.[0] : undefined;
   const packActiveCanvas = useCanvasStore((s) => s.packActiveCanvas);
 
   const t = TRANSLATIONS[locale];
@@ -127,6 +130,27 @@ export function PackCapsuleModal() {
         </>
       }
     >
+      {suggestion && (
+        <div className="mx-5 mt-4 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-capsule-border bg-capsule-bg px-3 py-2">
+          <p className="m-0 text-xs text-capsule-ink">
+            {locale === "zh"
+              ? `建议将「${suggestion.suggested_title}」等 ${suggestion.node_ids.length} 个节点收进子画布。`
+              : `Move ${suggestion.node_ids.length} related nodes into “${suggestion.suggested_title}”.`}
+          </p>
+          <Button size="sm" disabled={submitting} onClick={async () => {
+            setSubmitting(true);
+            try {
+              const result = await compactSubcanvas({
+                node_ids: suggestion.node_ids,
+                subcanvas_title: suggestion.suggested_title,
+              });
+              if (result) close();
+            } finally { setSubmitting(false); }
+          }}>
+            {locale === "zh" ? "收进子画布" : "Pack into subcanvas"}
+          </Button>
+        </div>
+      )}
       <div className="grid grid-cols-1 divide-y divide-border-subtle md:grid-cols-2 md:divide-x md:divide-y-0">
         {/* Left: Contract Form */}
         <div className="space-y-4 p-5">

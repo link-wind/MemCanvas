@@ -1,6 +1,5 @@
 import type { ServerConnection } from "../platform/bridge";
 import type {
-  AgentRunResult,
   AgentStreamEvent,
   AttachmentModel,
   BindRepoRequest,
@@ -17,10 +16,8 @@ import type {
   CodingPreferences,
   ConfigureProviderRequest,
   CodingRunRequest,
-  CompiledContext,
   CorpusSearchHit,
   DiscoveredModel,
-  DocumentModel,
   DriftReport,
   EdgeModel,
   EdgeRelation,
@@ -43,9 +40,7 @@ import type {
   ResolvedSourceRef,
   RestoreWorkspaceOptions,
   RestoreWorkspaceResponse,
-  SaveSkillRequest,
   ServerEvent,
-  SkillTemplateModel,
   SyncDriftRequest,
   TraceImpactResult,
   ViewStateModel,
@@ -174,36 +169,23 @@ export class MemCanvasApiClient {
     return this.request(`/api/workspace/repo-status${query}`);
   }
 
-  artifactRawUrl(uri: string): string {
+  private artifactRawPath(uri: string): string {
     const cleaned = uri.replace(/^artifacts\//, "");
-    const isImage = /\.(png|jpe?g|webp|gif|bmp|ico|svg)$/i.test(cleaned);
+    return `/api/artifacts/raw/${cleaned.split("/").map(encodeURIComponent).join("/")}`;
+  }
+
+  artifactRawUrl(uri: string): string {
+    const isImage = /\.(png|jpe?g|webp|gif|bmp|ico|svg)$/i.test(uri);
     const q = isImage && this.conn.token ? `?token=${encodeURIComponent(this.conn.token)}` : "";
-    return `${this.conn.baseUrl}/api/artifacts/raw/${encodeURI(cleaned)}${q}`;
+    return `${this.conn.baseUrl}${this.artifactRawPath(uri)}${q}`;
   }
 
   async fetchArtifactText(uri: string): Promise<string> {
-    const cleaned = uri.replace(/^artifacts\//, "");
-    const headers: Record<string, string> = {};
-    if (this.conn.token) {
-      headers.Authorization = `Bearer ${this.conn.token}`;
-    }
-    const res = await fetch(`${this.conn.baseUrl}/api/artifacts/raw/${encodeURI(cleaned)}`, {
-      headers,
-    });
-    if (!res.ok) {
-      throw new Error(`Artifact load failed (HTTP ${res.status})`);
-    }
-    return await res.text();
+    return (await this.fetchResponse(this.artifactRawPath(uri))).text();
   }
 
-  seedDemo(template: "scientific" | "media_app" = "media_app"): Promise<{ status: string; default_canvas_id: string }> {
-    return this.request(`/api/demo/seed?template=${encodeURIComponent(template)}`, {
-      method: "POST",
-    });
-  }
-
-  listSkills(): Promise<SkillTemplateModel[]> {
-    return this.request("/api/skills");
+  async fetchArtifactBlob(uri: string): Promise<Blob> {
+    return (await this.fetchResponse(this.artifactRawPath(uri))).blob();
   }
 
   listArtifacts(): Promise<WorkspaceArtifactItem[]> {
@@ -455,17 +437,6 @@ export class MemCanvasApiClient {
     });
   }
 
-  compileContext(
-    canvasId: string,
-    query: string,
-    tokenBudget: number
-  ): Promise<CompiledContext> {
-    return this.request(`/api/canvases/${encodeURIComponent(canvasId)}/compile`, {
-      method: "POST",
-      body: JSON.stringify({ query, token_budget: tokenBudget }),
-    });
-  }
-
   traceImpact(canvasId: string, nodeId?: string): Promise<TraceImpactResult> {
     return this.request(`/api/canvases/${encodeURIComponent(canvasId)}/trace-impact`, {
       method: "POST",
@@ -503,14 +474,6 @@ export class MemCanvasApiClient {
     return this.request("/api/workspace/memory", { method: "PUT", body: JSON.stringify({ content }) });
   }
 
-  saveSkill(body: SaveSkillRequest): Promise<SkillTemplateModel> {
-    return this.request("/api/skills", { method: "POST", body: JSON.stringify(body) });
-  }
-
-  deleteSkill(skillId: string): Promise<{ id: string; deleted: true }> {
-    return this.request(`/api/skills/${encodeURIComponent(skillId)}`, { method: "DELETE" });
-  }
-
   getCodingPreferences(): Promise<CodingPreferences> {
     return this.request("/api/workspace/coding-preferences");
   }
@@ -542,35 +505,6 @@ export class MemCanvasApiClient {
     return this.request(`/api/models${query}`);
   }
 
-  listDocuments(): Promise<DocumentModel[]> {
-    return this.request("/api/corpus/documents");
-  }
-
-  async uploadDocument(file: File): Promise<{ document: DocumentModel; chunk_count: number }> {
-    const form = new FormData();
-    form.append("file", file);
-    const headers: Record<string, string> = {};
-    if (this.conn.token) {
-      headers.Authorization = `Bearer ${this.conn.token}`;
-    }
-    const res = await fetch(`${this.conn.baseUrl}/api/corpus/upload`, {
-      method: "POST",
-      headers,
-      body: form,
-    });
-    if (!res.ok) {
-      throw new Error(`Upload failed (HTTP ${res.status})`);
-    }
-    return (await res.json()) as { document: DocumentModel; chunk_count: number };
-  }
-
-  ingestArxiv(arxivId: string): Promise<{ document: DocumentModel; chunk_count: number }> {
-    return this.request("/api/corpus/arxiv", {
-      method: "POST",
-      body: JSON.stringify({ arxiv_id: arxivId }),
-    });
-  }
-
   searchCorpus(query: string, limit = 10): Promise<{ hits: CorpusSearchHit[] }> {
     return this.request("/api/corpus/search", {
       method: "POST",
@@ -582,26 +516,9 @@ export class MemCanvasApiClient {
     return this.request(`/api/corpus/resolve?source_ref=${encodeURIComponent(sourceRef)}`);
   }
 
-  async fetchCorpusDocumentBytes(docId: string): Promise<ArrayBuffer> {
+  async fetchCorpusDocument(docId: string): Promise<Blob> {
     const res = await this.fetchResponse(`/api/corpus/documents/${encodeURIComponent(docId)}/file`);
-    return res.arrayBuffer();
-  }
-
-  runAgent(
-    canvasId: string,
-    payload: {
-      prompt: string;
-      model: string;
-      provider?: string;
-      reasoning_effort?: string | null;
-      working_budget?: number;
-      max_steps?: number;
-    }
-  ): Promise<AgentRunResult> {
-    return this.request(`/api/canvases/${encodeURIComponent(canvasId)}/agent/run`, {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
+    return res.blob();
   }
 
   streamAgent(
@@ -615,7 +532,6 @@ export class MemCanvasApiClient {
       max_steps?: number;
       permission_mode?: "read-only" | "ask" | "auto";
       require_approval_for?: string[];
-      skill_id?: string | null;
       include_history?: boolean;
       history_since?: string | null;
       session_id?: string | null;
@@ -727,10 +643,6 @@ export class MemCanvasApiClient {
       method: "POST",
       body: JSON.stringify(payload),
     });
-  }
-
-  exportRunOtlp(runId: string): Promise<Record<string, unknown>> {
-    return this.request(`/api/agent/runs/${encodeURIComponent(runId)}/otlp`);
   }
 
   /**

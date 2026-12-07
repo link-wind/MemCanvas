@@ -83,3 +83,32 @@ export async function openExternalUrl(url: string): Promise<void> {
   }
   window.open(url.trim(), "_blank", "noopener,noreferrer");
 }
+
+export async function findLocalWorkspace(folder: string, workspacesRoot?: string): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<string | null>("find_local_workspace", { folder, workspacesRoot });
+}
+
+async function openWorkspacePdf(workspaceDir: string, path: string): Promise<void> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("open_workspace_pdf", { workspaceDir, path });
+}
+
+export async function openProjectPdf(workspaceDir: string, path: string, fetchPdf: () => Promise<Blob>): Promise<void> {
+  if (isTauriRuntime() && workspaceDir) {
+    await openWorkspacePdf(workspaceDir, path);
+    return;
+  }
+  const tab = window.open("", "_blank");
+  if (!tab) throw new Error("Allow pop-ups to open the PDF.");
+  tab.opener = null;
+  try {
+    const url = URL.createObjectURL(await fetchPdf());
+    tab.location.replace(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  } catch (error) {
+    tab.close();
+    throw error;
+  }
+}

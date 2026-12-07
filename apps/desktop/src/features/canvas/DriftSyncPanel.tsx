@@ -140,7 +140,7 @@ export function DriftSyncPanel({ canvasId, onClose }: { canvasId: string; onClos
         ) : (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-ink-secondary">{zh ? "尚未绑定仓库" : "No repository bound"}</span>
-            <Button size="sm" onClick={() => { onClose(); openWorkspaceModal("repo"); }}>
+            <Button size="sm" onClick={() => { onClose(); openWorkspaceModal(true); }}>
               {zh ? "绑定仓库" : "Bind Repo"}
             </Button>
           </div>

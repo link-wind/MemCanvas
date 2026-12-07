@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MemCanvasApiClient } from "../../api/client";
-import type { CanvasModel, CodingPreferences, ProviderInfo, SaveSkillRequest, SkillTemplateModel, WorkspaceInfo } from "../../api/types";
+import type { CanvasModel, CodingPreferences, ProviderInfo, WorkspaceInfo } from "../../api/types";
 import { getSecret, getServerConnection, isTauriRuntime, setSecret } from "../../platform/bridge";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import { useInspectorStore } from "../../stores/useInspectorStore";
@@ -20,9 +20,6 @@ vi.mock("../../platform/bridge", () => ({
 const workspace: WorkspaceInfo = { workspace_dir: "/project", name: "Project", canvas_count: 1, capsule_count: 0 };
 const provider: ProviderInfo = {
   name: "openai", base_url: "https://example.com/v1", configured: false, source: "builtin", has_override_key: false,
-};
-const builtinSkill: SkillTemplateModel = {
-  id: "plan", name: "Plan", description: "Built-in playbook", prompt_guidance: "Plan the task", source: "builtin",
 };
 const preferences: CodingPreferences = {
   preferred_coding_agent: "claude", default_execution_mode: "direct",
@@ -46,9 +43,6 @@ describe("Phase 3 SettingsModal", () => {
     listModels: vi.fn(),
     getWorkspaceMemory: vi.fn(),
     updateWorkspaceMemory: vi.fn(),
-    listSkills: vi.fn(),
-    saveSkill: vi.fn(),
-    deleteSkill: vi.fn(),
     getCodingPreferences: vi.fn(),
     updateCodingPreferences: vi.fn(),
     listCodingAgents: vi.fn(),
@@ -58,7 +52,6 @@ describe("Phase 3 SettingsModal", () => {
     getWorkspace: vi.fn(),
     listCanvases: vi.fn(),
     listCapsules: vi.fn(),
-    listDocuments: vi.fn(),
     listArtifacts: vi.fn(),
     listWorktrees: vi.fn(),
     getRepoStatus: vi.fn(),
@@ -70,13 +63,12 @@ describe("Phase 3 SettingsModal", () => {
 
   beforeEach(async () => {
     vi.resetAllMocks();
-    for (const list of [api.listCapsules, api.listDocuments, api.listArtifacts, api.listCanvasEvents]) {
+    for (const list of [api.listCapsules, api.listArtifacts, api.listCanvasEvents]) {
       list.mockResolvedValue([]);
     }
     api.listWorktrees.mockResolvedValue({ worktrees: [] });
     api.listProviders.mockResolvedValue({ default_provider: "openai", providers: [provider] });
     api.listModels.mockResolvedValue({ models: [] });
-    api.listSkills.mockResolvedValue([builtinSkill]);
     api.listCodingAgents.mockResolvedValue({ agents: [], ...preferences });
     api.getRepoStatus.mockResolvedValue(null);
     api.lintCanvas.mockResolvedValue(null);
@@ -84,7 +76,6 @@ describe("Phase 3 SettingsModal", () => {
       ...useWorkspaceStore.getInitialState(),
       client: api as unknown as MemCanvasApiClient,
       workspace, providers: [provider], selectedProvider: "openai", locale: "en", pushToast,
-      skills: [builtinSkill],
     });
     await useCanvasStore.getState().reset();
     useModalStore.setState(useModalStore.getInitialState(), true);
@@ -211,22 +202,9 @@ describe("Phase 3 SettingsModal", () => {
     expect(pushToast).not.toHaveBeenCalled();
   });
 
-  it("saves MEMORY.md and creates, edits, and deletes a workspace skill", async () => {
+  it("saves MEMORY.md from Project Memory in the three-tab settings", async () => {
     api.getWorkspaceMemory.mockResolvedValue({ content: "# Existing", exists: true });
     api.updateWorkspaceMemory.mockResolvedValue({ content: "# Updated", path: "/project/MEMORY.md", bytes: 9 });
-    let workspaceSkill: SkillTemplateModel | undefined;
-    api.listSkills.mockImplementation(async () => workspaceSkill ? [builtinSkill, workspaceSkill] : [builtinSkill]);
-    api.saveSkill.mockImplementation(async (draft: SaveSkillRequest) => {
-      workspaceSkill = {
-        id: "ws:review", name: draft.name, description: draft.description ?? "",
-        prompt_guidance: draft.prompt_guidance, source: "workspace",
-      };
-      return workspaceSkill;
-    });
-    api.deleteSkill.mockImplementation(async () => {
-      workspaceSkill = undefined;
-      return { id: "ws:review", deleted: true };
-    });
     useModalStore.getState().openSettingsModal("memory");
     render(<SettingsModal />);
     await screen.findByDisplayValue("# Existing");
@@ -235,23 +213,9 @@ describe("Phase 3 SettingsModal", () => {
     expect(await screen.findByText("Saved 9 bytes")).toBeInTheDocument();
     expect(api.updateWorkspaceMemory).toHaveBeenCalledWith("# Updated");
 
-    fireEvent.click(screen.getByRole("button", { name: "New skill" }));
-    change("Skill name", "Review");
-    change("Prompt guidance", "Check the diff");
-    fireEvent.click(screen.getByRole("button", { name: "Save skill" }));
-    expect(await screen.findByText("Review")).toBeInTheDocument();
-    expect(useWorkspaceStore.getState().skills.map((skill) => skill.id)).toEqual(["plan", "ws:review"]);
+    expect(screen.getByRole("tab", { name: "Project Memory" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getAllByRole("tab")).toHaveLength(3);
 
-    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    change("Skill name", "Review edited");
-    fireEvent.click(screen.getByRole("button", { name: "Save skill" }));
-    expect(await screen.findByText("Review edited")).toBeInTheDocument();
-    expect(api.saveSkill).toHaveBeenLastCalledWith(expect.objectContaining({ slug: "review" }));
-
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
-    await waitFor(() => expect(screen.queryByText("Review edited")).not.toBeInTheDocument());
-    expect(api.deleteSkill).toHaveBeenCalledWith("ws:review");
-    expect(useWorkspaceStore.getState().skills).toEqual([builtinSkill]);
   });
 
   it("saves defaults and probes the configured coding executables again", async () => {
@@ -268,8 +232,9 @@ describe("Phase 3 SettingsModal", () => {
       agents: [{ id: "codex", available: true, version: "codex 1.0" }],
       preferred_coding_agent: "codex", default_execution_mode: "worktree",
     });
-    useModalStore.getState().openSettingsModal("coding");
+    useModalStore.getState().openSettingsModal("advanced");
     render(<SettingsModal />);
+    fireEvent.click(screen.getByText("Coding CLI defaults"));
     fireEvent.click(await screen.findByRole("button", { name: "Preferred coding agent" }));
     fireEvent.click(screen.getByRole("menuitemradio", { name: "Codex" }));
     fireEvent.click(screen.getByRole("tab", { name: "Worktree" }));
@@ -308,7 +273,7 @@ describe("Phase 3 SettingsModal", () => {
     const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:markdown");
     const file = new File(["fixture"], "project.zip", { type: "application/zip" });
-    useModalStore.getState().openSettingsModal("backup");
+    useModalStore.getState().openSettingsModal("advanced");
     render(<SettingsModal />);
 
     const copy = screen.getByRole("button", { name: "Copy Markdown" });

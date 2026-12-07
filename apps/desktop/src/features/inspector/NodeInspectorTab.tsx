@@ -37,22 +37,13 @@ import {
   SegmentedControl,
   SelectMenu,
 } from "../../components/ui";
+import { NodeKindPicker } from "../../components/NodeKindPicker";
 import { TRANSLATIONS } from "../../i18n/translations";
-import { isTauriRuntime, openExternalUrl } from "../../platform/bridge";
+import { isTauriRuntime, openExternalUrl, openProjectPdf } from "../../platform/bridge";
 import { SafeHtmlFrame } from "./SafeHtmlFrame";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import { useInspectorStore } from "../../stores/useInspectorStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
-
-const EDITABLE_KINDS: NodeKind[] = [
-  "module",
-  "artifact",
-  "reference",
-  "decision",
-  "evidence",
-  "claim",
-  "question",
-];
 
 const EDGE_TONE: Record<EdgeRelation, BadgeTone> = {
   contradicts: "danger",
@@ -76,7 +67,8 @@ const PROGRESS_DOT: Record<NodeProgress, string> = {
 export function NodeInspectorTab() {
   const locale = useWorkspaceStore((s) => s.locale);
   const client = useWorkspaceStore((s) => s.client);
-  const repoRoot = useWorkspaceStore((s) => s.workspace?.repo_root);
+  const gitBound = useWorkspaceStore((s) => Boolean(s.repoStatus?.bound && s.repoStatus.is_git_repo));
+  const workspaceDir = useWorkspaceStore((s) => s.workspace?.workspace_dir ?? "");
   const capsules = useWorkspaceStore((s) => s.capsules);
   const pushToast = useWorkspaceStore((s) => s.pushToast);
 
@@ -92,11 +84,8 @@ export function NodeInspectorTab() {
   const detachNodeArtifact = useCanvasStore((s) => s.detachNodeArtifact);
   const drillIntoCanvas = useCanvasStore((s) => s.drillIntoCanvas);
   const expandCapsule = useCanvasStore((s) => s.expandCapsule);
-  const runTraceImpact = useCanvasStore((s) => s.runTraceImpact);
-  const startLinkMode = useCanvasStore((s) => s.startLinkMode);
   const toggleNodePinToContext = useCanvasStore((s) => s.toggleNodePinToContext);
 
-  const compileQuery = useInspectorStore((s) => s.compileQuery);
   const resolveSourceRef = useInspectorStore((s) => s.resolveSourceRef);
   const askAgentAboutNode = useInspectorStore((s) => s.askAgentAboutNode);
   const sendNodeToCodeAgent = useInspectorStore((s) => s.sendNodeToCodeAgent);
@@ -448,7 +437,7 @@ export function NodeInspectorTab() {
                       variant="secondary"
                       size="sm"
                       className="h-7 min-h-7 px-2.5 text-xs"
-                      onClick={() => void expandCapsule(selectedCapsule.id, compileQuery)}
+                      onClick={() => void expandCapsule(selectedCapsule.id, selectedNode.title)}
                     >
                       <Maximize2 size={12} aria-hidden="true" />
                       {locale === "zh" ? "快照" : "Preview"}
@@ -503,19 +492,17 @@ export function NodeInspectorTab() {
             </div>
           ) : (
             <div className="space-y-2">
+              <NodeKindPicker
+                key={selectedNode.id}
+                locale={locale}
+                kind={editKind}
+                onChange={(kind) => {
+                  setEditKind(kind);
+                  void persistNow({ kind });
+                }}
+              />
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
-                  <SelectMenu
-                    ariaLabel="Node role"
-                    value={editKind}
-                    options={EDITABLE_KINDS.map((k) => ({ value: k, label: t.nodeKinds[k] }))}
-                    onSelect={(k) => {
-                      setEditKind(k);
-                      void persistNow({ kind: k });
-                    }}
-                    size="sm"
-                    variant="subtle"
-                  />
                   <SelectMenu
                     ariaLabel="Progress"
                     value={editProgress}
@@ -615,7 +602,7 @@ export function NodeInspectorTab() {
               )}
             </div>
           )}
-          {selectedNode.kind !== "capsule" && (
+          {gitBound && selectedNode.kind !== "capsule" && (
             <Button
               size="sm"
               disabled={agentRunning}
@@ -635,13 +622,6 @@ export function NodeInspectorTab() {
                 <AlertTriangle size={13} aria-hidden="true" />
                 <span>{locale === "zh" ? "挂载源码已漂移" : "Mounted code drifted"}</span>
               </span>
-              <button
-                type="button"
-                onClick={() => void runTraceImpact(selectedNode.id)}
-                className="font-medium underline cursor-pointer"
-              >
-                {locale === "zh" ? "查波及" : "Trace"}
-              </button>
             </div>
             {staleFindings.map((f, idx) => (
               <p key={idx} className="m-0 text-xs leading-snug text-danger-ink">
@@ -755,7 +735,7 @@ export function NodeInspectorTab() {
                           : ""}
                       </span>
                       <div className="flex shrink-0 items-center gap-1">
-                        {repoRoot && (
+                        {gitBound && (
                           <Button
                             variant="ghost"
                             size="sm"
@@ -891,7 +871,16 @@ export function NodeInspectorTab() {
                   </div>
                 )}
 
-                {(att.type === "repo" || att.type === "url" || att.type === "doc") && (
+                {att.type === "doc" && att.uri.startsWith("artifacts/") && /\.pdf$/i.test(att.uri) && client ? (
+                  <Button size="sm" onClick={() => {
+                    void openProjectPdf(workspaceDir, att.uri, () => client.fetchArtifactBlob(att.uri)).catch((err: unknown) => {
+                      pushToast(err instanceof Error ? err.message : String(err), "error");
+                    });
+                  }}>
+                    <ExternalLink size={12} aria-hidden="true" />
+                    {locale === "zh" ? "打开 PDF" : "Open PDF"}
+                  </Button>
+                ) : (att.type === "repo" || att.type === "url" || att.type === "doc") && (
                   <a
                     href={att.uri.startsWith("http") ? att.uri : rawUrl}
                     target="_blank"
@@ -1023,13 +1012,6 @@ export function NodeInspectorTab() {
             <span className="text-xs font-medium text-ink-muted">
               {locale === "zh" ? "关系" : "Relations"}
             </span>
-            <button
-              type="button"
-              onClick={() => startLinkMode(selectedNode.id)}
-              className="text-xs font-medium text-accent-link hover:text-accent-link-hover cursor-pointer"
-            >
-              + {t.linkMode}
-            </button>
           </div>
 
           {connectedEdges.length > 0 && (
