@@ -1,12 +1,16 @@
 import { create } from "zustand";
 
+export type WorkspaceModalTab = "create" | "open" | "repo";
+
 interface ModalState {
   packModalOpen: boolean;
   createCanvasModalOpen: boolean;
   quickAddNodeModalOpen: boolean;
   commandPaletteOpen: boolean;
   workspaceModalOpen: boolean;
+  workspaceModalTab: WorkspaceModalTab;
   workspaceTreeModalOpen: boolean;
+  driftSyncCanvasId: string | null;
   diffCapsulePair: [string, string] | null;
 
   openPackModal: () => void;
@@ -17,10 +21,13 @@ interface ModalState {
   closeQuickAddNodeModal: () => void;
   openCommandPalette: () => void;
   closeCommandPalette: () => void;
-  openWorkspaceModal: () => void;
+  openWorkspaceModal: (tab?: WorkspaceModalTab) => void;
+  setWorkspaceModalTab: (tab: WorkspaceModalTab) => void;
   closeWorkspaceModal: () => void;
   openWorkspaceTreeModal: () => void;
   closeWorkspaceTreeModal: () => void;
+  openDriftSyncPanel: (canvasId: string) => void;
+  closeDriftSyncPanel: () => void;
   openDiffModal: (leftCapsuleId: string, rightCapsuleId: string) => void;
   closeDiffModal: () => void;
   closeAllModals: () => void;
@@ -32,7 +39,9 @@ export const useModalStore = create<ModalState>((set) => ({
   quickAddNodeModalOpen: false,
   commandPaletteOpen: false,
   workspaceModalOpen: false,
+  workspaceModalTab: "create",
   workspaceTreeModalOpen: false,
+  driftSyncCanvasId: null,
   diffCapsulePair: null,
 
   openPackModal: () => set({ packModalOpen: true }),
@@ -43,10 +52,14 @@ export const useModalStore = create<ModalState>((set) => ({
   closeQuickAddNodeModal: () => set({ quickAddNodeModalOpen: false }),
   openCommandPalette: () => set({ commandPaletteOpen: true }),
   closeCommandPalette: () => set({ commandPaletteOpen: false }),
-  openWorkspaceModal: () => set({ workspaceModalOpen: true }),
+  openWorkspaceModal: (workspaceModalTab = "create") =>
+    set({ workspaceModalOpen: true, workspaceModalTab }),
+  setWorkspaceModalTab: (workspaceModalTab) => set({ workspaceModalTab }),
   closeWorkspaceModal: () => set({ workspaceModalOpen: false }),
   openWorkspaceTreeModal: () => set({ workspaceTreeModalOpen: true }),
   closeWorkspaceTreeModal: () => set({ workspaceTreeModalOpen: false }),
+  openDriftSyncPanel: (driftSyncCanvasId) => set({ driftSyncCanvasId }),
+  closeDriftSyncPanel: () => set({ driftSyncCanvasId: null }),
   openDiffModal: (a, b) => set({ diffCapsulePair: [a, b] }),
   closeDiffModal: () => set({ diffCapsulePair: null }),
   closeAllModals: () =>
@@ -57,6 +70,7 @@ export const useModalStore = create<ModalState>((set) => ({
       commandPaletteOpen: false,
       workspaceModalOpen: false,
       workspaceTreeModalOpen: false,
+      driftSyncCanvasId: null,
       diffCapsulePair: null,
     }),
 }));

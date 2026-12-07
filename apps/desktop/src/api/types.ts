@@ -122,6 +122,126 @@ export interface KnownWorkspaceItem {
   workspace_dir: string;
 }
 
+export interface RepoBindingConfig {
+  root: string;
+  default_branch: string;
+  ignored_globs: string[];
+  default_execution_mode: "direct" | "worktree";
+  preferred_coding_agent: string;
+  auto_sync_drift_after_code_run: boolean;
+}
+
+export interface BindRepoRequest {
+  repo_root: string | null;
+  default_execution_mode?: RepoBindingConfig["default_execution_mode"];
+  preferred_coding_agent?: string;
+  auto_sync_drift_after_code_run?: boolean;
+  ignored_globs?: string[];
+}
+
+export interface RepoDirtyFile {
+  path: string;
+  status: string;
+}
+
+export interface RepoStatusResponse {
+  bound: boolean;
+  repo: RepoBindingConfig | null;
+  repo_root: string | null;
+  is_git_repo: boolean;
+  branch: string;
+  head_sha: string;
+  dirty_files: RepoDirtyFile[];
+  stale_code_ref_count: number;
+  missing_code_ref_count: number;
+}
+
+export interface InitFromRepoRequest {
+  canvas_id?: string | null;
+  title?: string | null;
+  mode?: "auto" | "new" | "existing";
+  write_agent_guides?: boolean;
+  actor_id?: string;
+}
+
+export interface InitFromRepoResponse {
+  canvas_id: string;
+  canvas: CanvasModel;
+  working_rev: number;
+  effective_mode: "new" | "existing";
+  repo_root: string;
+  scan: {
+    manifests: string[];
+    language_counts: Record<string, number>;
+    modules: Array<{ path: string; entry_files: string[] }>;
+    root_entry_files: string[];
+    scanned_file_count: number;
+    truncated: boolean;
+    is_empty_project: boolean;
+  };
+  seeded_node_ids: string[];
+  lint: CanvasLintResponse;
+  compaction: {
+    needs_compact: boolean;
+    active_node_count: number;
+    non_capsule_node_count: number;
+    capsule_node_count: number;
+    threshold: number;
+    suggestions: CompactionSuggestion[];
+  };
+  written_guides: string[];
+}
+
+export interface DriftItem {
+  node_id: string;
+  node_title: string;
+  attachment_id: string;
+  title: string;
+  uri: string;
+  status: "stale" | "missing" | "untracked";
+  expected_sha256: string | null;
+  current_sha256: string | null;
+  line_start: number | null;
+  line_end: number | null;
+}
+
+export interface DriftImpactSummary {
+  source_node_ids: string[];
+  affected_node_ids: string[];
+  affected_edge_ids: string[];
+  affected_canvas_ids: string[];
+}
+
+export interface DriftReport {
+  canvas_id: string;
+  working_rev: number;
+  repo_bound: boolean;
+  has_drift: boolean;
+  stale_items: DriftItem[];
+  missing_items: DriftItem[];
+  untracked_items: DriftItem[];
+  impact: DriftImpactSummary;
+  tracked_dirty_files: RepoDirtyFile[];
+  untracked_repo_changes: RepoDirtyFile[];
+  diff_stat: string;
+  suggested_sync_prompt: string;
+}
+
+export interface SyncDriftRequest {
+  action: "analyze" | "refresh_fingerprints";
+  node_ids?: string[] | null;
+  expected_rev?: number | null;
+  mark_verified?: boolean;
+  actor_id?: string;
+}
+
+export interface RefreshFingerprintsResponse {
+  updated_node_ids: string[];
+  refreshed_attachment_count: number;
+  skipped_missing: DriftItem[];
+  working_rev: number;
+}
+
 export interface WorkspaceInfo {
   workspace_dir: string;
   name: string;
@@ -131,6 +251,8 @@ export interface WorkspaceInfo {
   canvas_stats?: Record<string, CanvasStatsItem>;
   workspaces_root?: string;
   known_workspaces?: KnownWorkspaceItem[];
+  repo?: RepoBindingConfig | null;
+  repo_root?: string | null;
 }
 
 export interface WorkspaceTreeNodeSummary {
@@ -378,6 +500,7 @@ export interface ResolvedSourceRef {
 export interface TraceImpactResult {
   source_canvas_id: string;
   source_node_id: string | null;
+  source_node_ids?: string[];
   affected_node_ids: string[];
   affected_edge_ids: string[];
   affected_canvas_ids: string[];

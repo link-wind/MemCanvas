@@ -100,6 +100,7 @@ function CanvasBoardInner() {
   const detail = useCanvasStore((s) => s.detail);
   const lintResult = useCanvasStore((s) => s.lintResult);
   const selectedNodeId = useCanvasStore((s) => s.selectedNodeId);
+  const nodeFocusRequest = useCanvasStore((s) => s.nodeFocusRequest);
   const highlightedNodeIds = useCanvasStore((s) => s.highlightedNodeIds);
   const expandedResult = useCanvasStore((s) => s.expandedResult);
   const impactResult = useCanvasStore((s) => s.impactResult);
@@ -125,6 +126,18 @@ function CanvasBoardInner() {
   const setRightPanelMode = useInspectorStore((s) => s.setRightPanelMode);
   const uploadWorkspaceArtifact = useInspectorStore((s) => s.uploadWorkspaceArtifact);
   const pendingApproval = useInspectorStore((s) => s.pendingApproval);
+
+  useEffect(() => {
+    if (!nodeFocusRequest) return;
+    const frame = window.requestAnimationFrame(() => {
+      void fitView({
+        nodes: [{ id: nodeFocusRequest.nodeId }],
+        maxZoom: 1,
+        duration: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 220,
+      });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [fitView, nodeFocusRequest]);
 
   const openQuickAddNodeModal = useModalStore((s) => s.openQuickAddNodeModal);
   const openPackModal = useModalStore((s) => s.openPackModal);
@@ -230,6 +243,8 @@ function CanvasBoardInner() {
       (n) => !viewMap.has(n.id) && !autoPosCacheRef.current.has(n.id)
     );
     const impactHits = new Set(impactResult?.affected_node_ids ?? []);
+    const impactSources = new Set(impactResult?.source_node_ids ??
+      (impactResult?.source_node_id ? [impactResult.source_node_id] : []));
     const staleSet = new Set(lintResult?.stale_artifact_node_ids ?? []);
 
     const buildNodes = async () => {
@@ -279,7 +294,7 @@ function CanvasBoardInner() {
 
         let impactRole: NodeImpactRole = "none";
         if (impactResult && impactResult.source_node_id) {
-          if (n.id === impactResult.source_node_id) impactRole = "source";
+          if (impactSources.has(n.id)) impactRole = "source";
           else if (impactHits.has(n.id)) impactRole = "hit";
           else impactRole = "dimmed";
         }

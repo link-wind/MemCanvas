@@ -5,6 +5,7 @@ import {
   ChevronRight,
   FolderOpen,
   FolderPlus,
+  GitBranch,
   GitFork,
   Languages,
   Map as MapIcon,
@@ -17,6 +18,7 @@ import {
 
 import { useEffect, useRef, useState } from "react";
 
+import { DriftSyncPanel, driftSyncPanelId } from "../features/canvas/DriftSyncPanel";
 import { TRANSLATIONS } from "../i18n/translations";
 import { isTauriRuntime, pickWorkspaceFolder } from "../platform/bridge";
 import { useCanvasStore } from "../stores/useCanvasStore";
@@ -24,11 +26,12 @@ import { useInspectorStore } from "../stores/useInspectorStore";
 import { useModalStore } from "../stores/useModalStore";
 import { useWorkspaceStore } from "../stores/useWorkspaceStore";
 import { buildCanvasHierarchyTree } from "./canvasHierarchy";
-import { Badge, IconButton, SelectMenu, type SelectMenuOption } from "./ui";
+import { Badge, Button, IconButton, SelectMenu, type SelectMenuOption } from "./ui";
 
 export function TopBar() {
   const locale = useWorkspaceStore((s) => s.locale);
   const workspace = useWorkspaceStore((s) => s.workspace);
+  const repoStatus = useWorkspaceStore((s) => s.repoStatus);
   const wsConnected = useWorkspaceStore((s) => s.wsConnected);
   const leftSidebarOpen = useWorkspaceStore((s) => s.leftSidebarOpen);
   const rightSidebarOpen = useWorkspaceStore((s) => s.rightSidebarOpen);
@@ -42,6 +45,7 @@ export function TopBar() {
   const pushToast = useWorkspaceStore((s) => s.pushToast);
 
   const detail = useCanvasStore((s) => s.detail);
+  const activeCanvasId = useCanvasStore((s) => s.activeCanvasId);
   const breadcrumbs = useCanvasStore((s) => s.breadcrumbs);
   const lintResult = useCanvasStore((s) => s.lintResult);
   const selectCanvas = useCanvasStore((s) => s.selectCanvas);
@@ -54,15 +58,49 @@ export function TopBar() {
   const openCommandPalette = useModalStore((s) => s.openCommandPalette);
   const openWorkspaceModal = useModalStore((s) => s.openWorkspaceModal);
   const openWorkspaceTreeModal = useModalStore((s) => s.openWorkspaceTreeModal);
+  const driftSyncCanvasId = useModalStore((s) => s.driftSyncCanvasId);
+  const openDriftSyncPanel = useModalStore((s) => s.openDriftSyncPanel);
+  const closeDriftSyncPanel = useModalStore((s) => s.closeDriftSyncPanel);
 
   const t = TRANSLATIONS[locale];
   const [lintOpen, setLintOpen] = useState(false);
   const lintPopoverRef = useRef<HTMLDivElement | null>(null);
+  const driftRef = useRef<HTMLDivElement>(null);
   const lintFindings = lintResult?.findings ?? [];
   const warningFindings = lintFindings.filter(
     (f) => f.severity === "warning" || f.severity === "error"
   );
   const staleNodes = lintResult?.stale_artifact_node_ids ?? [];
+  const driftCanvasId = detail?.canvas.id === activeCanvasId && (workspace?.repo_root || staleNodes.length)
+    ? activeCanvasId
+    : null;
+  const driftOpen = Boolean(driftCanvasId && driftSyncCanvasId === driftCanvasId);
+  const driftWarningCount = (repoStatus?.stale_code_ref_count ?? 0) + (repoStatus?.missing_code_ref_count ?? 0);
+  const driftCount = driftWarningCount + (repoStatus?.dirty_files.length ?? 0);
+  const driftLabel = locale === "zh" ? "同步漂移" : "Drift Sync";
+
+  useEffect(() => {
+    if (driftSyncCanvasId && driftSyncCanvasId !== activeCanvasId) closeDriftSyncPanel();
+  }, [activeCanvasId, driftSyncCanvasId, closeDriftSyncPanel]);
+
+  useEffect(() => {
+    if (!driftOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!driftRef.current?.contains(event.target as Node)) closeDriftSyncPanel();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || !driftRef.current?.contains(document.activeElement)) return;
+      event.stopPropagation();
+      closeDriftSyncPanel();
+      driftRef.current?.querySelector("button")?.focus();
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [driftOpen, closeDriftSyncPanel]);
 
   useEffect(() => {
     if (!lintOpen) return;
@@ -89,7 +127,7 @@ export function TopBar() {
       }
       return;
     }
-    openWorkspaceModal();
+    openWorkspaceModal("open");
   };
 
   const handleSeedDemo = async (template: "media_app" | "scientific") => {
@@ -146,6 +184,11 @@ export function TopBar() {
       icon: <FolderOpen size={13} aria-hidden="true" />,
     },
     {
+      value: "bind_repo",
+      label: locale === "zh" ? "绑定代码仓库 / 初始化项目…" : "Bind Code Repo / Init Project…",
+      icon: <GitBranch size={13} aria-hidden="true" />,
+    },
+    {
       value: "demo_media",
       label: locale === "zh" ? "加载音视频 App 示例" : "Load Media App Demo",
       icon: <Sparkles size={13} aria-hidden="true" />,
@@ -190,6 +233,7 @@ export function TopBar() {
       }
     } else if (action === "new_project_workspace") openWorkspaceModal();
     else if (action === "open_workspace") void handleOpenWorkspace();
+    else if (action === "bind_repo") openWorkspaceModal("repo");
     else if (action === "demo_media") void handleSeedDemo("media_app");
     else if (action === "demo_research") void handleSeedDemo("scientific");
     else if (action === "toggle_minimap") toggleMiniMap();
@@ -361,6 +405,45 @@ export function TopBar() {
             <WifiOff size={14} aria-hidden="true" />
             <span>{t.wsOffline}</span>
           </span>
+        )}
+
+        {driftCanvasId && (
+          <div ref={driftRef}>
+            <Button
+              size="sm"
+              aria-label={driftLabel}
+              aria-haspopup="dialog"
+              aria-expanded={driftOpen}
+              aria-controls={driftOpen ? driftSyncPanelId : undefined}
+              title={driftLabel}
+              className="px-2.5"
+              onClick={() => {
+                if (driftOpen) closeDriftSyncPanel();
+                else {
+                  setLintOpen(false);
+                  openDriftSyncPanel(driftCanvasId);
+                }
+              }}
+            >
+              <GitBranch size={14} aria-hidden="true" />
+              <span className="hidden max-w-24 truncate md:inline">{repoStatus?.branch || driftLabel}</span>
+              {driftCount > 0 && (
+                <Badge tone={driftWarningCount > 0 ? "warning" : "neutral"} className="px-1.5 py-0">
+                  {driftCount}
+                </Badge>
+              )}
+            </Button>
+            {driftOpen && (
+              <DriftSyncPanel
+                key={JSON.stringify([workspace?.workspace_dir, workspace?.repo_root, driftCanvasId])}
+                canvasId={driftCanvasId}
+                onClose={() => {
+                  closeDriftSyncPanel();
+                  driftRef.current?.querySelector("button")?.focus();
+                }}
+              />
+            )}
+          </div>
         )}
 
         <button

@@ -3,6 +3,7 @@ import type {
   AgentRunResult,
   AgentStreamEvent,
   AttachmentModel,
+  BindRepoRequest,
   CanvasDetailResponse,
   CanvasLintResponse,
   CanvasModel,
@@ -13,17 +14,23 @@ import type {
   CorpusSearchHit,
   DiscoveredModel,
   DocumentModel,
+  DriftReport,
   EdgeModel,
   EdgeRelation,
   ExpandResult,
+  InitFromRepoRequest,
+  InitFromRepoResponse,
   NodeKind,
   NodeModel,
   NodeProgress,
   PersistedAgentRun,
   ProvidersResponse,
+  RefreshFingerprintsResponse,
+  RepoStatusResponse,
   ResolvedSourceRef,
   ServerEvent,
   SkillTemplateModel,
+  SyncDriftRequest,
   TraceImpactResult,
   WorkspaceArtifactItem,
   WorkspaceInfo,
@@ -77,6 +84,20 @@ export class MemCanvasApiClient {
       method: "POST",
       body: JSON.stringify({ workspace_dir: workspaceDir }),
     });
+  }
+
+  bindRepo(
+    body: BindRepoRequest
+  ): Promise<WorkspaceInfo & ({ bound: true; is_git_repo: boolean } | { bound: false })> {
+    return this.request("/api/workspace/bind-repo", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  getRepoStatus(canvasId?: string): Promise<RepoStatusResponse> {
+    const query = canvasId ? `?canvas_id=${encodeURIComponent(canvasId)}` : "";
+    return this.request(`/api/workspace/repo-status${query}`);
   }
 
   artifactRawUrl(uri: string): string {
@@ -186,6 +207,26 @@ export class MemCanvasApiClient {
     return this.request("/api/canvases", {
       method: "POST",
       body: JSON.stringify({ title, description }),
+    });
+  }
+
+  initFromRepo(body: InitFromRepoRequest): Promise<InitFromRepoResponse> {
+    return this.request("/api/canvases/init-from-repo", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  syncDrift(canvasId: string, body: SyncDriftRequest & { action: "analyze" }): Promise<DriftReport>;
+  syncDrift(
+    canvasId: string,
+    body: SyncDriftRequest & { action: "refresh_fingerprints" }
+  ): Promise<RefreshFingerprintsResponse>;
+  syncDrift(canvasId: string, body: SyncDriftRequest): Promise<DriftReport | RefreshFingerprintsResponse>;
+  syncDrift(canvasId: string, body: SyncDriftRequest): Promise<DriftReport | RefreshFingerprintsResponse> {
+    return this.request(`/api/canvases/${encodeURIComponent(canvasId)}/sync-drift`, {
+      method: "POST",
+      body: JSON.stringify(body),
     });
   }
 

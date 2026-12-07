@@ -13,6 +13,9 @@ interface ImpactRippleBannerProps {
 export function ImpactRippleBanner({ impact, locale, onExit }: ImpactRippleBannerProps) {
   const t = TRANSLATIONS[locale];
   const dormantPct = Math.round(impact.dormant_ratio * 100);
+  const title = impact.source_node_ids?.length
+    ? locale === "zh" ? "漂移影响" : "Drift impact"
+    : t.impactTitle(impact.source_node_id || impact.source_canvas_id);
 
   return (
     <div
@@ -25,7 +28,7 @@ export function ImpactRippleBanner({ impact, locale, onExit }: ImpactRippleBanne
       </div>
       <div className="min-w-0 text-xs">
         <div className="font-semibold text-ink-primary whitespace-nowrap">
-          {t.impactTitle(impact.source_node_id || impact.source_canvas_id)}
+          {title}
         </div>
         <div className="mc-tabular mt-0.5 text-ink-secondary whitespace-nowrap">
           {t.impactSummary(

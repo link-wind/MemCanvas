@@ -2,11 +2,15 @@ import { create } from "zustand";
 
 import { MemCanvasApiClient } from "../api/client";
 import type {
+  BindRepoRequest,
   CanvasModel,
   CapsuleModel,
   DiscoveredModel,
   DocumentModel,
+  InitFromRepoRequest,
+  InitFromRepoResponse,
   ProviderInfo,
+  RepoStatusResponse,
   SkillTemplateModel,
   ToastItem,
   ToastTone,
@@ -15,6 +19,7 @@ import type {
 } from "../api/types";
 import type { Locale } from "../i18n/translations";
 import { getServerConnection } from "../platform/bridge";
+import { useCanvasStore } from "./useCanvasStore";
 
 interface WorkspaceState {
   client: MemCanvasApiClient | null;
@@ -22,6 +27,7 @@ interface WorkspaceState {
   wsConnected: boolean;
   initializing: boolean;
   workspace: WorkspaceInfo | null;
+  repoStatus: RepoStatusResponse | null;
   canvases: CanvasModel[];
   capsules: CapsuleModel[];
   documents: DocumentModel[];
@@ -50,12 +56,17 @@ interface WorkspaceState {
   selectProvider: (provider: string) => Promise<void>;
   bootstrap: () => Promise<MemCanvasApiClient | null>;
   refreshWorkspaceLists: (apiOverride?: MemCanvasApiClient) => Promise<CanvasModel[]>;
+  refreshRepoStatus: (canvasId?: string) => Promise<void>;
+  bindRepo: (body: BindRepoRequest) => Promise<void>;
+  initFromRepo: (body: InitFromRepoRequest) => Promise<InitFromRepoResponse | null>;
   openWorkspaceDir: (dir: string) => Promise<CanvasModel[]>;
   seedDemo: (template?: "scientific" | "media_app") => Promise<string | null>;
   createCanvas: (title: string, description?: string) => Promise<CanvasModel | null>;
 }
 
 const toastTimers = new Map<string, number>();
+let workspaceListsRequestSeq = 0;
+let repoStatusRequestSeq = 0;
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   client: null,
@@ -63,6 +74,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   wsConnected: false,
   initializing: true,
   workspace: null,
+  repoStatus: null,
   canvases: [],
   capsules: [],
   documents: [],
@@ -174,6 +186,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   refreshWorkspaceLists: async (apiOverride) => {
     const api = apiOverride || get().client;
     if (!api) return [];
+    const requestSeq = ++workspaceListsRequestSeq;
     const [workspace, canvases, capsules, documents, artifacts, skills] = await Promise.all([
       api.getWorkspace(),
       api.listCanvases(),
@@ -182,8 +195,68 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       api.listArtifacts().catch(() => []),
       api.listSkills().catch(() => []),
     ]);
-    set({ workspace, canvases, capsules, documents, artifacts, skills });
+    if (requestSeq !== workspaceListsRequestSeq) return canvases;
+    const previous = get().workspace;
+    const sameWorkspace = workspace.workspace_dir === previous?.workspace_dir;
+    set({
+      workspace,
+      canvases,
+      capsules,
+      documents,
+      artifacts,
+      skills,
+      repoStatus: sameWorkspace && workspace.repo_root === previous?.repo_root
+        ? get().repoStatus
+        : null,
+    });
+    const activeCanvasId = useCanvasStore.getState().activeCanvasId;
+    const scopedCanvasId = sameWorkspace && canvases.some((canvas) => canvas.id === activeCanvasId)
+      ? activeCanvasId ?? undefined
+      : undefined;
+    await get().refreshRepoStatus(scopedCanvasId);
     return canvases;
+  },
+
+  refreshRepoStatus: async (canvasId) => {
+    const { client, workspace } = get();
+    if (!client) return;
+    const requestSeq = ++repoStatusRequestSeq;
+    let repoStatus: RepoStatusResponse | null = null;
+    try {
+      repoStatus = await client.getRepoStatus(canvasId);
+    } catch {
+      // Workspace lists can still load when repo status is unavailable.
+    }
+    const current = get();
+    if (
+      requestSeq === repoStatusRequestSeq &&
+      client === current.client &&
+      workspace?.workspace_dir === current.workspace?.workspace_dir &&
+      workspace?.repo_root === current.workspace?.repo_root &&
+      (!canvasId || canvasId === useCanvasStore.getState().activeCanvasId)
+    ) {
+      set({ repoStatus });
+    }
+  },
+
+  bindRepo: async (body) => {
+    const { client, workspace: previous } = get();
+    if (!client) return;
+    const workspace = await client.bindRepo(body);
+    const current = get().workspace;
+    if (
+      (current && current.workspace_dir !== workspace.workspace_dir) ||
+      (previous && previous.workspace_dir !== workspace.workspace_dir)
+    ) return;
+    workspaceListsRequestSeq += 1;
+    set({ workspace, repoStatus: null });
+    const { activeCanvasId, refreshLint } = useCanvasStore.getState();
+    await Promise.all([get().refreshRepoStatus(activeCanvasId ?? undefined), refreshLint()]);
+  },
+
+  initFromRepo: async (body) => {
+    const api = get().client;
+    return api ? api.initFromRepo(body) : null;
   },
 
   openWorkspaceDir: async (dir) => {

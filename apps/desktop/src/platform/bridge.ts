@@ -47,13 +47,15 @@ export async function getServerConnection(): Promise<ServerConnection> {
   };
 }
 
-export async function pickWorkspaceFolder(): Promise<string | null> {
+export async function pickWorkspaceFolder(
+  title = "选择 MemCanvas 本地工作空间文件夹"
+): Promise<string | null> {
   if (isTauriRuntime()) {
     const { open } = await import("@tauri-apps/plugin-dialog");
     const selected = await open({
       directory: true,
       multiple: false,
-      title: "选择 MemCanvas 本地工作空间文件夹",
+      title,
     });
     return typeof selected === "string" ? selected : null;
   }

@@ -208,11 +208,11 @@ flowchart TB
 ---
 
 ### Phase 1：仓库绑定、项目初始化与开发期漂移同步（4–5 天）
-- [ ] **Workspace Repo Binding**：扩展 `workspace.json` v2 字段与 `ServerState`；实现 `POST /api/workspace/bind-repo`、`GET /api/workspace/repo-status`；自动联动 `allowed_code_roots`。
-- [ ] **一键项目初始化**：实现仓库静态扫描器与 `POST /api/canvases/init-from-repo`（支持“新项目引导建图”和“已有仓库导入建图”），支持可选导出 `.mcp.json` / `AGENTS.md` 引导片段。
-- [ ] **开发期漂移同步闭环**：实现 `POST /api/canvases/{canvas_id}/sync-drift`（确定性 SHA-256 + `git diff` + `trace_impact`），提供“一键刷新指纹”与“Architect Agent 生成审批更新提案”两种操作。
-- [ ] **前端入口**：在 `WorkspaceModal` / `TopBar` 加入绑定仓库、初始化项目和「漂移同步」徽章抽屉。
-- [ ] **MCP 工具升级**：在 `packages/memcanvas-mcp` 补齐 `memcanvas_memory`（读写 `MEMORY.md`）与 `memcanvas_sync_drift`（`import_capsule_id`/`compact_node_ids`/`delete_canvas` 已在 Wave 2 对齐）及单元测试，同步更新 `SKILL.md`。
+- [x] **Workspace Repo Binding**：扩展 `workspace.json` v2 字段与 `ServerState`；实现 `POST /api/workspace/bind-repo`、`GET /api/workspace/repo-status`；自动联动 `allowed_code_roots`。
+- [x] **一键项目初始化**：实现仓库静态扫描器与 `POST /api/canvases/init-from-repo`（支持“新项目引导建图”和“已有仓库导入建图”），支持可选写入 `.mcp.json` 与 `MEMCANVAS.md`。
+- [x] **开发期漂移同步闭环**：实现 `POST /api/canvases/{canvas_id}/sync-drift`（确定性 SHA-256 + `git diff` + `trace_impact`），提供“一键刷新指纹”与“Architect Agent 生成审批更新提案”两种操作。
+- [x] **前端入口**：在 `WorkspaceModal` / `TopBar` 加入绑定仓库、初始化项目和「漂移同步」徽章面板。
+- [x] **MCP 工具升级**：在 `packages/memcanvas-mcp` 补齐 `memcanvas_memory`（读写 `MEMORY.md`）与 `memcanvas_sync_drift`（`import_capsule_id`/`compact_node_ids`/`delete_canvas` 已在 Wave 2 对齐）及单元测试，同步更新 `SKILL.md`。
 
 > **验收标准**：使用 MemCanvas 绑定并初始化 `MemCanvas` 自身仓库；手动修改任意一个被挂载源码文件后，画布检测到 `stale` 与下游 `trace_impact`，一键完成画布同步。
 

@@ -22,9 +22,12 @@ export function CommandPalette() {
   const openCreateCanvasModal = useModalStore((s) => s.openCreateCanvasModal);
   const openQuickAddNodeModal = useModalStore((s) => s.openQuickAddNodeModal);
   const openWorkspaceTreeModal = useModalStore((s) => s.openWorkspaceTreeModal);
+  const openWorkspaceModal = useModalStore((s) => s.openWorkspaceModal);
+  const openDriftSyncPanel = useModalStore((s) => s.openDriftSyncPanel);
 
   const locale = useWorkspaceStore((s) => s.locale);
   const canvases = useWorkspaceStore((s) => s.canvases);
+  const repoRoot = useWorkspaceStore((s) => s.workspace?.repo_root);
   const setRightSidebarOpen = useWorkspaceStore((s) => s.setRightSidebarOpen);
   const setLeftSidebarOpen = useWorkspaceStore((s) => s.setLeftSidebarOpen);
   const setLeftTab = useWorkspaceStore((s) => s.setLeftTab);
@@ -32,6 +35,8 @@ export function CommandPalette() {
   const toggleLocale = useWorkspaceStore((s) => s.toggleLocale);
 
   const detail = useCanvasStore((s) => s.detail);
+  const activeCanvasId = useCanvasStore((s) => s.activeCanvasId);
+  const lintResult = useCanvasStore((s) => s.lintResult);
   const selectCanvas = useCanvasStore((s) => s.selectCanvas);
   const setSelectedNodeId = useCanvasStore((s) => s.setSelectedNodeId);
   const runTraceImpact = useCanvasStore((s) => s.runTraceImpact);
@@ -71,6 +76,12 @@ export function CommandPalette() {
         label: locale === "zh" ? "打开项目全局架构树" : "Open Project Architecture Tree",
         group: locale === "zh" ? "视图" : "View",
         run: () => openWorkspaceTreeModal(),
+      },
+      {
+        id: "act-bind-repo",
+        label: locale === "zh" ? "绑定代码仓库" : "Bind Code Repository",
+        group: locale === "zh" ? "工作区" : "Workspace",
+        run: () => openWorkspaceModal("repo"),
       },
       {
         id: "act-new-canvas",
@@ -120,6 +131,16 @@ export function CommandPalette() {
       },
     ];
 
+    if (activeCanvasId && detail?.canvas.id === activeCanvasId &&
+      (repoRoot || lintResult?.stale_artifact_node_ids?.length)) {
+      actions.unshift({
+        id: "act-sync-drift",
+        label: locale === "zh" ? "同步代码漂移" : "Sync Code Drift",
+        group: locale === "zh" ? "分析" : "Analysis",
+        run: () => openDriftSyncPanel(activeCanvasId),
+      });
+    }
+
     const canvasItems: PaletteItem[] = canvases.map((c) => ({
       id: `cvs-${c.id}`,
       label: c.title,
@@ -146,8 +167,14 @@ export function CommandPalette() {
     locale,
     canvases,
     detail,
+    activeCanvasId,
+    repoRoot,
+    lintResult,
     openQuickAddNodeModal,
     openPackModal,
+    openWorkspaceTreeModal,
+    openWorkspaceModal,
+    openDriftSyncPanel,
     runTraceImpact,
     openCreateCanvasModal,
     setRightPanelMode,

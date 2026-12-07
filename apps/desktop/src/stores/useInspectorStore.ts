@@ -73,6 +73,7 @@ interface InspectorState {
 
   setRightPanelMode: (mode: RightPanelMode) => void;
   askAgentAboutNode: (nodeTitle: string, nodeId: string) => void;
+  prepareAgentSyncPrompt: (prompt: string) => void;
   startNewAgentDraft: () => void;
   setCompilerLensOpen: (open: boolean) => void;
   setCompileQuery: (query: string) => void;
@@ -162,6 +163,12 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
       agentPrompt: state.agentPrompt.trim() ? state.agentPrompt : prefix,
     }));
     setRightSidebarOpen(true);
+  },
+
+  prepareAgentSyncPrompt: (agentPrompt) => {
+    get().setCompilerLensOpen(false);
+    set({ rightPanelMode: "agent", draftMode: true, permissionMode: "ask", agentPrompt });
+    useWorkspaceStore.getState().setRightSidebarOpen(true);
   },
 
   startNewAgentDraft: () => {

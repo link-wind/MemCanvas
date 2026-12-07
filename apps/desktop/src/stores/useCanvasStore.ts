@@ -5,6 +5,7 @@ import type {
   CanvasDetailResponse,
   CanvasLintResponse,
   CapsuleContract,
+  DriftImpactSummary,
   EdgeModel,
   EdgeRelation,
   ExpandResult,
@@ -18,6 +19,7 @@ import { useWorkspaceStore } from "./useWorkspaceStore";
 
 let selectCanvasRequestSeq = 0;
 let refreshCanvasRequestSeq = 0;
+let refreshLintRequestSeq = 0;
 let wsRefreshDebounceTimer: number | null = null;
 
 /** Local BFS fallback if backend /trace-impact is unavailable. */
@@ -71,6 +73,7 @@ interface CanvasState {
   detail: CanvasDetailResponse | null;
   loadingCanvas: boolean;
   selectedNodeId: string | null;
+  nodeFocusRequest: { nodeId: string } | null;
   focusTitleToken: number;
   highlightedNodeIds: Set<string>;
   expandedResult: ExpandResult | null;
@@ -85,6 +88,7 @@ interface CanvasState {
   refreshActiveCanvas: () => Promise<void>;
   refreshLint: () => Promise<void>;
   setSelectedNodeId: (nodeId: string | null) => void;
+  focusCanvasNode: (nodeId: string) => void;
   setHighlightedNodeIds: (ids: Set<string>) => void;
   clearExpandedResult: () => void;
   clearImpact: () => void;
@@ -148,7 +152,7 @@ interface CanvasState {
   deleteCanvas: (canvasId: string) => Promise<boolean>;
   importCapsule: (capsuleId: string, targetNodeId?: string) => Promise<boolean>;
   expandCapsule: (capsuleId: string, query?: string) => Promise<void>;
-  runTraceImpact: (nodeId?: string) => Promise<void>;
+  runTraceImpact: (source?: string | DriftImpactSummary) => Promise<void>;
   resetEventSeq: () => void;
 
   handleServerEvent: (ev: ServerEvent) => void;
@@ -161,6 +165,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   detail: null,
   loadingCanvas: false,
   selectedNodeId: null,
+  nodeFocusRequest: null,
   focusTitleToken: 0,
   highlightedNodeIds: new Set(),
   expandedResult: null,
@@ -170,7 +175,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   lastEventSeq: 0,
 
   selectCanvas: async (canvasId, opts) => {
-    const { client, pushToast } = useWorkspaceStore.getState();
+    const { client, pushToast, refreshRepoStatus } = useWorkspaceStore.getState();
     const keepBreadcrumbs = Boolean(opts?.keepBreadcrumbs);
     if (!canvasId) {
       set({
@@ -178,23 +183,29 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
         breadcrumbs: [],
         detail: null,
         selectedNodeId: null,
+        nodeFocusRequest: null,
         highlightedNodeIds: new Set(),
         expandedResult: null,
         impactResult: null,
         lintResult: null,
         linkSourceNodeId: null,
       });
+      void refreshRepoStatus();
       return;
     }
     if (!client) return;
     const reqSeq = ++selectCanvasRequestSeq;
     refreshCanvasRequestSeq += 1;
 
+    if (canvasId !== get().activeCanvasId) {
+      useWorkspaceStore.setState({ repoStatus: null });
+    }
     set((state) => ({
       activeCanvasId: canvasId,
       breadcrumbs: keepBreadcrumbs ? state.breadcrumbs : [],
       loadingCanvas: true,
       selectedNodeId: null,
+      nodeFocusRequest: null,
       highlightedNodeIds: new Set(),
       expandedResult: null,
       impactResult: null,
@@ -210,6 +221,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       if (reqSeq !== selectCanvasRequestSeq || get().activeCanvasId !== canvasId) return;
       const maxSeq = events.reduce((acc, ev) => Math.max(acc, ev.seq ?? 0), get().lastEventSeq);
       set({ detail: det, lintResult: lint, loadingCanvas: false, lastEventSeq: maxSeq });
+      void refreshRepoStatus(canvasId);
     } catch (err) {
       if (reqSeq !== selectCanvasRequestSeq) return;
       set({ loadingCanvas: false });
@@ -255,14 +267,22 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   },
 
   refreshLint: async () => {
-    const { client } = useWorkspaceStore.getState();
+    const { client, workspace } = useWorkspaceStore.getState();
     const canvasId = get().activeCanvasId;
     if (!client || !canvasId) return;
+    const requestSeq = ++refreshLintRequestSeq;
     const lint = await client.lintCanvas(canvasId).catch(() => null);
-    set({ lintResult: lint });
+    if (
+      requestSeq === refreshLintRequestSeq &&
+      canvasId === get().activeCanvasId &&
+      workspace?.workspace_dir === useWorkspaceStore.getState().workspace?.workspace_dir
+    ) {
+      set({ lintResult: lint });
+    }
   },
 
   setSelectedNodeId: (selectedNodeId) => set({ selectedNodeId }),
+  focusCanvasNode: (nodeId) => set({ selectedNodeId: nodeId, nodeFocusRequest: { nodeId } }),
   setHighlightedNodeIds: (highlightedNodeIds) => set({ highlightedNodeIds }),
   clearExpandedResult: () => set({ expandedResult: null }),
   clearImpact: () => set({ impactResult: null }),
@@ -632,12 +652,31 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     }
   },
 
-  runTraceImpact: async (nodeId) => {
+  runTraceImpact: async (source) => {
     const { client, pushToast } = useWorkspaceStore.getState();
     const detail = get().detail;
     if (!detail) return;
+    if (typeof source === "object") {
+      const sourceNodeId = source.source_node_ids[0];
+      if (!sourceNodeId) return;
+      const total = detail.nodes.filter((node) => node.status !== "archived").length;
+      const untouched = Math.max(0, total - source.source_node_ids.length - source.affected_node_ids.length);
+      set({
+        selectedNodeId: sourceNodeId,
+        expandedResult: null,
+        linkSourceNodeId: null,
+        impactResult: {
+          ...source,
+          source_canvas_id: detail.canvas.id,
+          source_node_id: sourceNodeId,
+          total_nodes: total,
+          dormant_ratio: total > 0 ? untouched / total : 0,
+        },
+      });
+      return;
+    }
     const firstActive = detail.nodes.find((n) => n.status !== "archived");
-    const targetNodeId = nodeId ?? get().selectedNodeId ?? firstActive?.id;
+    const targetNodeId = source ?? get().selectedNodeId ?? firstActive?.id;
     if (!targetNodeId) return;
 
     set({ selectedNodeId: targetNodeId, expandedResult: null, linkSourceNodeId: null });
@@ -685,6 +724,11 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
         const nextId = canvases[0]?.id ?? null;
         void get().selectCanvas(nextId);
       });
+      return;
+    }
+
+    if (ev.event_type === "workspace.repo_updated") {
+      void Promise.all([refreshWorkspaceLists(), get().refreshLint()]).catch(() => {});
       return;
     }
 
