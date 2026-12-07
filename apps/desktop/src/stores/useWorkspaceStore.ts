@@ -24,6 +24,8 @@ import type {
   ToastTone,
   WorkspaceArtifactItem,
   WorkspaceInfo,
+  WorktreeMergeRequest,
+  WorktreeMergeResult,
 } from "../api/types";
 import type { Locale } from "../i18n/translations";
 import { buildCanvasHierarchyTree } from "../components/canvasHierarchy";
@@ -79,6 +81,7 @@ interface WorkspaceState {
   refreshCodingAgents: (force?: boolean) => Promise<void>;
   refreshWorktrees: () => Promise<void>;
   cleanupWorktree: (runId: string, opts?: CleanupWorktreeRequest) => Promise<void>;
+  mergeWorktree: (runId: string, opts?: WorktreeMergeRequest) => Promise<WorktreeMergeResult | null>;
   bindRepo: (body: BindRepoRequest) => Promise<void>;
   initFromRepo: (body: InitFromRepoRequest) => Promise<InitFromRepoResponse | null>;
   openWorkspaceDir: (dir: string) => Promise<CanvasModel[]>;
@@ -410,6 +413,29 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (get().client !== client || get().workspace?.workspace_dir !== workspace?.workspace_dir) return;
     set((state) => ({ worktrees: state.worktrees.filter((item) => item.run_id !== runId) }));
     await get().refreshWorktrees();
+  },
+
+  mergeWorktree: async (runId, opts) => {
+    const { client, workspace } = get();
+    if (!client) return null;
+    const activeCanvasId = useCanvasStore.getState().activeCanvasId;
+    const result = await client.mergeWorktree(runId, {
+      canvas_id: opts?.canvas_id ?? activeCanvasId,
+      auto_sync_drift: opts?.auto_sync_drift ?? true,
+      ...opts,
+    });
+    if (get().client !== client || get().workspace?.workspace_dir !== workspace?.workspace_dir) {
+      return result;
+    }
+    if (result.cleaned_up) {
+      set((state) => ({ worktrees: state.worktrees.filter((item) => item.run_id !== runId) }));
+    }
+    await Promise.all([
+      get().refreshWorktrees(),
+      get().refreshRepoStatus(activeCanvasId ?? undefined),
+      useCanvasStore.getState().refreshLint(),
+    ]);
+    return result;
   },
 
   bindRepo: async (body) => {

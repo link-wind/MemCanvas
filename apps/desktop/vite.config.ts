@@ -14,7 +14,9 @@ export default defineConfig({
           if (!id.includes("node_modules")) return undefined;
           if (id.includes("elkjs")) return "vendor-elk";
           if (id.includes("@xyflow")) return "vendor-flow";
-          if (id.includes("react-markdown") || id.includes("remark-") || id.includes("micromark") || id.includes("mdast") || id.includes("unified") || id.includes("hast")) {
+          if (id.includes("pdfjs-dist")) return "vendor-pdfjs";
+          if (id.includes("katex")) return "vendor-katex";
+          if (id.includes("react-markdown") || id.includes("remark-") || id.includes("rehype-") || id.includes("micromark") || id.includes("mdast") || id.includes("unified") || id.includes("hast")) {
             return "vendor-markdown";
           }
           if (id.includes("lucide-react")) return "vendor-icons";

@@ -12,6 +12,7 @@ import type {
   CapsuleModel,
   CleanupWorktreeRequest,
   CodePreviewResponse,
+  CodeSymbolsImpactResponse,
   CodingAgentsResponse,
   CodingPreferences,
   ConfigureProviderRequest,
@@ -50,6 +51,9 @@ import type {
   WorkspaceInfo,
   WorkspaceMemory,
   WorkspaceTreeResponse,
+  WorktreeMergePreview,
+  WorktreeMergeRequest,
+  WorktreeMergeResult,
 } from "./types";
 
 export class MemCanvasApiClient {
@@ -130,6 +134,30 @@ export class MemCanvasApiClient {
       method: "POST",
       body: JSON.stringify(body),
     });
+  }
+
+  previewWorktreeMerge(runId: string): Promise<WorktreeMergePreview> {
+    return this.request(`/api/workspace/worktrees/${encodeURIComponent(runId)}/merge-preview`);
+  }
+
+  mergeWorktree(runId: string, body: WorktreeMergeRequest = {}): Promise<WorktreeMergeResult> {
+    return this.request(`/api/workspace/worktrees/${encodeURIComponent(runId)}/merge`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  getCodeSymbols(params?: {
+    file_path?: string;
+    symbol?: string;
+    max_depth?: number;
+  }): Promise<CodeSymbolsImpactResponse> {
+    const query = new URLSearchParams();
+    if (params?.file_path) query.set("file_path", params.file_path);
+    if (params?.symbol) query.set("symbol", params.symbol);
+    if (params?.max_depth !== undefined) query.set("max_depth", String(params.max_depth));
+    const qs = query.toString();
+    return this.request(`/api/workspace/code-symbols${qs ? `?${qs}` : ""}`);
   }
 
   getRepoStatus(canvasId?: string): Promise<RepoStatusResponse> {
@@ -543,6 +571,11 @@ export class MemCanvasApiClient {
 
   resolveSourceRef(sourceRef: string): Promise<ResolvedSourceRef> {
     return this.request(`/api/corpus/resolve?source_ref=${encodeURIComponent(sourceRef)}`);
+  }
+
+  async fetchCorpusDocumentBytes(docId: string): Promise<ArrayBuffer> {
+    const res = await this.fetchResponse(`/api/corpus/documents/${encodeURIComponent(docId)}/file`);
+    return res.arrayBuffer();
   }
 
   runAgent(

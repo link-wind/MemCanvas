@@ -116,6 +116,10 @@ describe("Code Mode Copilot", () => {
     cancelAgentRun: vi.fn<MemCanvasApiClient["cancelAgentRun"]>(),
     listWorktrees: vi.fn<MemCanvasApiClient["listWorktrees"]>(),
     cleanupWorktree: vi.fn<MemCanvasApiClient["cleanupWorktree"]>(),
+    previewWorktreeMerge: vi.fn<MemCanvasApiClient["previewWorktreeMerge"]>(),
+    mergeWorktree: vi.fn<MemCanvasApiClient["mergeWorktree"]>(),
+    getCodeSymbols: vi.fn<MemCanvasApiClient["getCodeSymbols"]>(),
+    artifactRawUrl: vi.fn((uri: string) => `/api/artifacts/raw/${uri}`),
     syncDrift: vi.fn(),
     getRepoStatus: vi.fn(),
     getCanvasDetail: vi.fn(),
@@ -128,6 +132,52 @@ describe("Code Mode Copilot", () => {
     client.streamCodingAgent.mockResolvedValue(undefined);
     client.listWorktrees.mockResolvedValue({ worktrees: [] });
     client.cleanupWorktree.mockResolvedValue({ run_id: runId, removed: true, branch_deleted: false });
+    client.previewWorktreeMerge.mockResolvedValue({
+      run_id: runId,
+      source_branch: "memcanvas/run_code",
+      target_branch: "main",
+      can_merge: true,
+      can_fast_forward: true,
+      has_conflicts: false,
+      conflict_files: [],
+      commits_ahead: 1,
+      commit_subjects: ["Implement parser fix"],
+      changed_files: [stale.uri],
+      diff_stat: report.diff_stat,
+      uncommitted_in_worktree: false,
+      worktree_dirty_files: [],
+      main_repo_dirty: false,
+      main_dirty_files: [],
+      blocking_reasons: [],
+    });
+    client.mergeWorktree.mockResolvedValue({
+      run_id: runId,
+      merged: true,
+      strategy: "ff-only",
+      source_branch: "memcanvas/run_code",
+      target_branch: "main",
+      merge_commit: "1234567890abcdef",
+      changed_files: [stale.uri],
+      cleaned_up: true,
+      branch_deleted: true,
+      drift_report: null,
+    });
+    client.getCodeSymbols.mockResolvedValue({
+      repo_bound: true,
+      repo_root: repoRoot,
+      file_path: stale.uri,
+      symbol_name: null,
+      matched_symbols: [
+        { name: "parseTree", kind: "function", file_path: stale.uri, line_start: 1, line_end: 12, parent: null },
+      ],
+      direct_imports: [],
+      direct_importers: ["src/index.ts"],
+      transitive_importers: [],
+      affected_files: [stale.uri, "src/index.ts"],
+      total_files_indexed: 2,
+      total_symbols: 1,
+      truncated: false,
+    });
     client.cancelAgentRun.mockResolvedValue({ run_id: runId, cancelled: true });
     client.getCanvasDetail.mockResolvedValue(detail);
     client.getRepoStatus.mockResolvedValue(null);
@@ -335,5 +385,74 @@ describe("Code Mode Copilot", () => {
     expect(client.streamCodingAgent).toHaveBeenCalledWith(canvasId, expect.objectContaining({
       focused_node_id: nodeId, prompt: expect.stringContaining("Parser"),
     }), expect.any(Function), expect.any(AbortSignal));
+  });
+
+  it("exposes ACP transport selector for Antigravity and submits transport='acp'", async () => {
+    render(<AgentRunTab />);
+    fireEvent.click(screen.getByRole("tab", { name: "Code" }));
+    fireEvent.click(screen.getByRole("button", { name: "Code Agent" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /Antigravity/ }));
+    fireEvent.click(screen.getByText("Advanced options"));
+    fireEvent.click(screen.getByRole("tab", { name: "ACP (JSON-RPC)" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Coding task" }), {
+      target: { value: "Verify ACP run" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
+
+    await waitFor(() =>
+      expect(client.streamCodingAgent).toHaveBeenCalledWith(
+        canvasId,
+        expect.objectContaining({ coding_agent: "agy", transport: "acp" }),
+        expect.any(Function),
+        expect.any(AbortSignal)
+      )
+    );
+  });
+
+  it("previews and merges a managed worktree into main branch", async () => {
+    client.listAgentRuns.mockResolvedValue([historyRow(worktreeSummary)]);
+    client.listWorktrees.mockResolvedValue({ worktrees: [worktree] });
+    useWorkspaceStore.setState({ worktrees: [worktree] });
+    useInspectorStore.setState({ copilotMode: "code" });
+    render(<AgentRunTab />);
+
+    const card = await screen.findByRole("region", { name: "Coding result" });
+    const previewBtn = within(card).getByRole("button", { name: "Preview & Merge" });
+    fireEvent.click(previewBtn);
+
+    expect(await within(card).findByText(/Ready · 1 commits/)).toBeInTheDocument();
+    fireEvent.click(within(card).getByRole("button", { name: "Confirm Merge" }));
+
+    await waitFor(() =>
+      expect(client.mergeWorktree).toHaveBeenCalledWith(runId, {
+        canvas_id: canvasId,
+        auto_sync_drift: true,
+        strategy: "ff-only",
+        cleanup_after: true,
+        delete_branch: true,
+      })
+    );
+  });
+
+  it("loads code symbols and callers for a mounted code_ref in NodeInspectorTab", async () => {
+    useCanvasStore.setState({
+      selectedNodeId: nodeId,
+      detail: {
+        ...detail,
+        nodes: [
+          {
+            ...detail.nodes[0],
+            attachments: [
+              { id: "att-1", type: "code_ref", title: "parser.ts", uri: stale.uri },
+            ],
+          },
+        ],
+      },
+    });
+    render(<RightInspector />);
+    fireEvent.click(screen.getByRole("button", { name: "Symbols" }));
+    expect(await screen.findByText("parseTree")).toBeInTheDocument();
+    expect(screen.getByText("src/index.ts")).toBeInTheDocument();
+    expect(client.getCodeSymbols).toHaveBeenCalledWith({ file_path: stale.uri });
   });
 });

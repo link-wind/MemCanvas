@@ -232,7 +232,7 @@ flowchart TB
 - [x] **运行后漂移同步**：仓库启用自动漂移检查时，`direct` 运行结束后分析漂移。结果卡显示变更文件、受影响节点、强制注入约束，并提供 SHA-256 刷新及 Architect 审批同步入口。
 - [x] **前端双模式 Copilot**：`AgentRunTab.tsx` 支持 Architect / Code 切换、CLI 和权限选择、直写 / Worktree、运行历史与托管清理。`NodeInspectorTab` 提供「用 Code Agent 实现 / 修复」节点入口。
 - [x] **前端回归测试**：Vitest 覆盖仓库绑定入口、编码参数、终止结果、历史诊断、Worktree 清理、漂移同步与节点入口。
-- [ ] **后续适配**：Worktree 合并辅助与 Antigravity ACP 通道。
+- [x] **后续适配**：Worktree 合并辅助（`GET /api/workspace/worktrees/{run_id}/merge-preview` 非破坏性 `git merge-tree` 冲突预检 + `POST .../merge` 支持 `ff-only`/`merge`/`squash` 与失败自动回滚 + 前端预览/合并 UI）与 Antigravity ACP 通道（`agy acp --stdio` JSON-RPC 2.0 传输、会话恢复、无头权限防死锁与取消清理，已通过本地真实 `agy acp` 握手实测及模拟子进程全链路回归）。
 - [x] **实机验收**：已在本机使用真实 `codex`（`direct` 模式改代码 + 自动漂移检出 + SHA-256 刷新）、`agy`（`worktree` 隔离修改 + 托管列表 + 清理）及真实 `codex` 子进程 0.17s 取消回收完成端到端实测；另增强 `claude` 适配器透传 `system/api_retry` 帧。
 
 ---
@@ -250,11 +250,11 @@ flowchart TB
 
 ---
 
-### Phase 4：v1.1 能力深化（按需迭代）
-- [ ] **语义级上下文编译**：`ContextCompiler` 与 `detail_index` 融合本地 `fastembed` 向量语义召回，并支持小图直读 vs 大图分层胶囊的自适应阈值。
-- [ ] **真正的多模态视觉输入**：扩展 `ChatMessage` 支持图像块，使 Architect Agent 能直接审阅画布中挂载的 UI 截图、架构图与实验曲线。
-- [ ] **原生模型协议与科研阅读体验**：`ProviderGateway` 增加 Anthropic（显式 Prompt Caching）与 Gemini 原生适配器；前端接入 `PDF.js` 原文页码高亮与 `KaTeX` 数学公式渲染。
-- [ ] **可选代码符号图谱联动**：引入轻量 Tree-sitter 索引（或桥接外部代码图谱 MCP），补齐“实现调用链（What）”与 MemCanvas “架构契约与红线（Why & Caveats）”的双层联动。
+### Phase 4：v1.1 能力深化（已完成）
+- [x] **语义级上下文编译**：`ContextCompiler` 支持可选注入 `TextEmbedder` / `FastEmbedder` 批量语义评分与语义 `ExpansionHint`（无词面重叠时仍能命中胶囊，缺失本地权重时优雅降级纯词法），并支持小图直出自适应阈值（`small_graph_direct_threshold`）与 `/compile` `enable_semantic` 开关。
+- [x] **真正的多模态视觉输入**：扩展 `ChatMessage.images`（`ImageAttachmentInput`），适配 OpenAI `image_url`、Anthropic `base64` 与 Gemini `inlineData` 三种视觉载荷；`RunManager.start_run` 自动从当前焦点/固定节点安全采集 `artifacts/` 下光栅图像附件传递给 `AsyncAgentRuntime`。
+- [x] **原生模型协议与科研阅读体验**：`ProviderGateway` 新增 `AnthropicProvider`（原生 `/v1/messages` + 静态前缀/工具显式 Prompt Caching）与 `GeminiProvider`（原生 `generateContent`/`streamGenerateContent` + `x-goog-api-key` 鉴权 + `thoughtSignature` 保留）及设置中心协议选择器；服务端新增受鉴权与根目录约束的 `/api/corpus/documents/{doc_id}/file`；前端接入 `KaTeX` 行内/块级公式渲染（[MarkdownView.tsx](../apps/desktop/src/features/inspector/MarkdownView.tsx)）与 `PDF.js` 原文页码渲染/命中统计（[PdfProvenanceViewer.tsx](../apps/desktop/src/features/inspector/PdfProvenanceViewer.tsx)）。
+- [x] **轻量级代码符号与调用影响联动**：新增零额外依赖确定性符号与导入图谱分析器（[code_symbols.py](../packages/memcanvas-core/src/memcanvas/engine/code_symbols.py)，支持 Python AST 与 TS/JS/Rust/Go 声明及相对/模块导入反向影响追踪）、`GET /api/workspace/code-symbols` 接口及 `NodeInspectorTab` 源码附件符号/调用方检视面板。
 
 ---
 

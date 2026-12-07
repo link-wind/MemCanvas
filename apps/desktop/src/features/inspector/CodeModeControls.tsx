@@ -21,12 +21,14 @@ export function CodeModeControls() {
   const refreshCodingAgents = useWorkspaceStore((s) => s.refreshCodingAgents);
   const selectedAgent = useInspectorStore((s) => s.selectedCodingAgent);
   const execution = useInspectorStore((s) => s.codingExecutionMode);
+  const transport = useInspectorStore((s) => s.codingTransport);
   const permission = useInspectorStore((s) => s.permissionMode);
   const baseRef = useInspectorStore((s) => s.codingBaseRef);
   const model = useInspectorStore((s) => s.codingModel);
   const allowDangerousAuto = useInspectorStore((s) => s.allowDangerousAuto);
   const setAgent = useInspectorStore((s) => s.setSelectedCodingAgent);
   const setExecution = useInspectorStore((s) => s.setCodingExecutionMode);
+  const setTransport = useInspectorStore((s) => s.setCodingTransport);
   const setPermission = useInspectorStore((s) => s.setPermissionMode);
   const setBaseRef = useInspectorStore((s) => s.setCodingBaseRef);
   const setModel = useInspectorStore((s) => s.setCodingModel);
@@ -119,6 +121,22 @@ export function CodeModeControls() {
               <span>{zh ? "基础引用（可选）" : "Base ref (optional)"}</span>
               <Input value={baseRef} onChange={(e) => setBaseRef(e.target.value)} placeholder="HEAD" className="h-8 font-mono text-xs" />
             </label>
+          )}
+          {selected?.supports_acp && (
+            <div className="space-y-1">
+              <span>{zh ? "通信协议" : "Transport"}</span>
+              <SegmentedControl
+                ariaLabel={zh ? "通信协议" : "Transport"}
+                value={transport === "acp" ? "acp" : "stream-json"}
+                onChange={(next) => setTransport(next)}
+                size="xs"
+                fullWidth
+                options={[
+                  { value: "stream-json", label: "stream-json" },
+                  { value: "acp", label: "ACP (JSON-RPC)" },
+                ]}
+              />
+            </div>
           )}
           <label className="block space-y-1">
             <span>{zh ? "模型（可选）" : "Model (optional)"}</span>

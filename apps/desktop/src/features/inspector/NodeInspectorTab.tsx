@@ -22,6 +22,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AttachmentModel,
   CodePreviewResponse,
+  CodeSymbolsImpactResponse,
   EdgeRelation,
   NodeKind,
   NodeProgress,
@@ -75,6 +76,7 @@ const PROGRESS_DOT: Record<NodeProgress, string> = {
 export function NodeInspectorTab() {
   const locale = useWorkspaceStore((s) => s.locale);
   const client = useWorkspaceStore((s) => s.client);
+  const repoRoot = useWorkspaceStore((s) => s.workspace?.repo_root);
   const capsules = useWorkspaceStore((s) => s.capsules);
   const pushToast = useWorkspaceStore((s) => s.pushToast);
 
@@ -175,6 +177,8 @@ export function NodeInspectorTab() {
   // Attachment preview & mount state
   const [codePreviews, setCodePreviews] = useState<Record<string, CodePreviewResponse>>({});
   const [loadingCodeId, setLoadingCodeId] = useState<string | null>(null);
+  const [symbolImpacts, setSymbolImpacts] = useState<Record<string, CodeSymbolsImpactResponse>>({});
+  const [loadingSymbolId, setLoadingSymbolId] = useState<string | null>(null);
   const [lightboxAtt, setLightboxAtt] = useState<AttachmentModel | null>(null);
   const [attachMode, setAttachMode] = useState<"file" | "code" | "repo">("file");
   const [newAttTitle, setNewAttTitle] = useState("");
@@ -209,6 +213,7 @@ export function NodeInspectorTab() {
       setShowSourceField(Boolean(selectedNode.source_ref));
       setSaveState("idle");
       setCodePreviews({});
+      setSymbolImpacts({});
       setConfirmArchive(false);
     }
   }, [selectedNode]);
@@ -314,6 +319,19 @@ export function NodeInspectorTab() {
       pushToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
       setLoadingCodeId(null);
+    }
+  };
+
+  const handleInspectSymbols = async (att: AttachmentModel) => {
+    if (!client) return;
+    setLoadingSymbolId(att.id);
+    try {
+      const res = await client.getCodeSymbols({ file_path: att.uri });
+      setSymbolImpacts((prev) => ({ ...prev, [att.id]: res }));
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setLoadingSymbolId(null);
     }
   };
 
@@ -736,24 +754,78 @@ export function NodeInspectorTab() {
                           ? `:${att.line_start}-${att.line_end}`
                           : ""}
                       </span>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        className="h-7 min-h-7 px-2.5 text-xs"
-                        disabled={loadingCodeId === att.id}
-                        onClick={() => void handlePreviewCode(att)}
-                      >
-                        {loadingCodeId === att.id
-                          ? "..."
-                          : codePrev
-                            ? locale === "zh"
-                              ? "刷新"
-                              : "Refresh"
-                            : locale === "zh"
-                              ? "源码"
-                              : "Code"}
-                      </Button>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {repoRoot && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 min-h-7 px-2 text-xs"
+                            disabled={loadingSymbolId === att.id}
+                            onClick={() => void handleInspectSymbols(att)}
+                          >
+                            {loadingSymbolId === att.id
+                              ? "..."
+                              : locale === "zh"
+                                ? "符号"
+                                : "Symbols"}
+                          </Button>
+                        )}
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          className="h-7 min-h-7 px-2.5 text-xs"
+                          disabled={loadingCodeId === att.id}
+                          onClick={() => void handlePreviewCode(att)}
+                        >
+                          {loadingCodeId === att.id
+                            ? "..."
+                            : codePrev
+                              ? locale === "zh"
+                                ? "刷新"
+                                : "Refresh"
+                              : locale === "zh"
+                                ? "源码"
+                                : "Code"}
+                        </Button>
+                      </div>
                     </div>
+
+                    {symbolImpacts[att.id] && (
+                      <div className="space-y-1.5 rounded-sm border border-border-subtle bg-surface p-2 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-1">
+                          <span className="font-medium text-ink-primary">
+                            {locale === "zh"
+                              ? `定义符号 (${symbolImpacts[att.id].matched_symbols.length})`
+                              : `Symbols (${symbolImpacts[att.id].matched_symbols.length})`}
+                          </span>
+                          <span className="text-[11px] text-ink-muted">
+                            {locale === "zh"
+                              ? `直接调用方 ${symbolImpacts[att.id].direct_importers.length} · 传递影响 ${symbolImpacts[att.id].transitive_importers.length}`
+                              : `${symbolImpacts[att.id].direct_importers.length} callers · ${symbolImpacts[att.id].transitive_importers.length} transitive`}
+                          </span>
+                        </div>
+                        {symbolImpacts[att.id].matched_symbols.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {symbolImpacts[att.id].matched_symbols.slice(0, 12).map((sym) => (
+                              <Badge key={`${sym.name}:${sym.line_start}`} className="font-mono text-[11px]">
+                                {sym.name}
+                                <span className="ml-1 opacity-65">L{sym.line_start}</span>
+                              </Badge>
+                            ))}
+                          </div>
+                        )}
+                        {symbolImpacts[att.id].direct_importers.length > 0 && (
+                          <div className="text-[11px] text-ink-secondary">
+                            <span className="font-medium">
+                              {locale === "zh" ? "引用方：" : "Imported by: "}
+                            </span>
+                            <span className="font-mono">
+                              {symbolImpacts[att.id].direct_importers.slice(0, 6).join(", ")}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {codePrev ? (
                       <div className="space-y-1.5">

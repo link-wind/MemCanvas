@@ -1,7 +1,10 @@
+import "katex/dist/katex.min.css";
 import { Check, Copy, CornerDownRight } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
+import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
 
 import type { NodeModel } from "../../api/types";
 import { cn } from "../../components/ui";
@@ -18,11 +21,25 @@ interface MarkdownViewProps {
  * Convert `[node_id]` citations outside fenced/inline code into internal markdown links
  * `[Node Title](#mc-node:<node_id>)` so ReactMarkdown renders them as clickable jump chips.
  */
+function normalizeDisplayMath(markdown: string): string {
+  if (!markdown.includes("$$")) return markdown;
+  const segments = markdown.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
+  return segments
+    .map((seg, idx) => {
+      if (idx % 2 === 1) return seg;
+      return seg.replace(
+        /(^|\n)[ \t]*\$\$([^\n$]+?)\$\$[ \t]*(?=\n|$)/g,
+        (_match, prefix: string, expr: string) => `${prefix}$$\n${expr.trim()}\n$$`
+      );
+    })
+    .join("");
+}
+
 function linkifyNodeRefs(markdown: string, nodes: NodeModel[]): string {
   if (!markdown || nodes.length === 0) return markdown;
   const nodeMap = new Map(nodes.map((n) => [n.id, n]));
-  // Split around fenced code blocks and inline code spans so code stays untouched.
-  const segments = markdown.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
+  // Split around fenced/inline code and LaTeX math spans so code & equations stay untouched.
+  const segments = markdown.split(/(```[\s\S]*?```|`[^`\n]+`|\$\$[\s\S]*?\$\$|\$[^$\n]+\$)/g);
   return segments
     .map((seg, idx) => {
       if (idx % 2 === 1) return seg;
@@ -77,13 +94,17 @@ export function MarkdownView({
   onFocusNode,
   className,
 }: MarkdownViewProps) {
-  const processed = useMemo(() => linkifyNodeRefs(content, nodes), [content, nodes]);
+  const processed = useMemo(
+    () => linkifyNodeRefs(normalizeDisplayMath(content), nodes),
+    [content, nodes]
+  );
   const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
 
   return (
     <div className={cn("mc-markdown text-sm leading-relaxed text-ink-primary", className)}>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[remarkGfm, remarkMath]}
+        rehypePlugins={[[rehypeKatex, { strict: false, throwOnError: false }]]}
         components={{
           h1: ({ children }) => (
             <h1 className="mb-2 mt-3.5 text-base font-semibold tracking-tight text-ink-primary first:mt-0">

@@ -6,6 +6,7 @@ import type {
   CodingAgentId,
   CodingPreferences,
   ConfigureProviderRequest,
+  ProviderAdapter,
   ProviderInfo,
   ProviderProbe,
   SaveSkillRequest,
@@ -57,8 +58,15 @@ function Feedback({ error, message }: { error?: string; message?: string }) {
   return null;
 }
 
+const ADAPTER_PLACEHOLDERS: Record<ProviderAdapter, string> = {
+  openai_compat: "https://example.com/v1",
+  anthropic: "https://api.anthropic.com/v1",
+  gemini: "https://generativelanguage.googleapis.com/v1beta",
+};
+
 function ProviderEditor({ api, t, provider, onSaved }: TabProps & { provider?: ProviderInfo; onSaved: (name: string) => void }) {
   const [name, setName] = useState(provider?.name ?? "");
+  const [adapter, setAdapter] = useState<ProviderAdapter>(provider?.adapter ?? "openai_compat");
   const [baseUrl, setBaseUrl] = useState(provider?.base_url ?? "");
   const [apiKey, setApiKey] = useState("");
   const [persist, setPersist] = useState(false);
@@ -74,6 +82,7 @@ function ProviderEditor({ api, t, provider, onSaved }: TabProps & { provider?: P
     setMessage("");
     const body: ConfigureProviderRequest = {
       name: (provider?.name ?? name).trim(),
+      adapter: clear ? undefined : adapter,
       base_url: clear ? undefined : baseUrl.trim(),
       persist: !clear && persist,
       ...(clear ? { clear_api_key: true } : apiKey.trim() ? { api_key: apiKey.trim() } : {}),
@@ -111,8 +120,22 @@ function ProviderEditor({ api, t, provider, onSaved }: TabProps & { provider?: P
           <Input required value={name} onChange={(e) => setName(e.target.value)} placeholder="local-openai" />
         </Field>
       )}
+      <div className="grid gap-1.5 text-[13px] font-medium text-ink-primary">
+        <span>{t("协议适配器", "Protocol adapter")}</span>
+        <SelectMenu
+          ariaLabel={t("协议适配器", "Protocol adapter")}
+          value={adapter}
+          onSelect={(next) => setAdapter(next as ProviderAdapter)}
+          className="w-full"
+          options={[
+            { value: "openai_compat", label: t("OpenAI 兼容", "OpenAI-compatible") },
+            { value: "anthropic", label: t("Anthropic 原生（Prompt Caching）", "Anthropic Native (Prompt Caching)") },
+            { value: "gemini", label: t("Gemini 原生", "Gemini Native") },
+          ]}
+        />
+      </div>
       <Field label={t("API 基础 URL", "API base URL")}>
-        <Input type="url" required value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://example.com/v1" />
+        <Input type="url" required value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder={ADAPTER_PLACEHOLDERS[adapter]} />
       </Field>
       <Field label={t("新 API 密钥", "New API key")}>
         <Input type="password" autoComplete="new-password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
@@ -163,12 +186,14 @@ function ProvidersTab({ api, t }: TabProps) {
   const selectedProvider = useWorkspaceStore((s) => s.selectedProvider);
   const [selection, setSelection] = useState(selectedProvider);
   const provider = providers.find((item) => item.name === selection) ?? (selection === "" ? undefined : providers[0]);
+  const adapterTag = (value?: ProviderAdapter) =>
+    value === "anthropic" ? "Anthropic" : value === "gemini" ? "Gemini" : "OpenAI";
   const options = providers.map((item) => ({
     value: item.name,
     label: item.name,
-    description: item.source === "builtin" ? t("内置", "Built-in") : t("自定义", "Custom"),
+    description: `${item.source === "builtin" ? t("内置", "Built-in") : t("自定义", "Custom")} · ${adapterTag(item.adapter)}`,
   }));
-  options.push({ value: "", label: t("添加 OpenAI 兼容服务商", "Add OpenAI-compatible provider"), description: "" });
+  options.push({ value: "", label: t("添加自定义服务商", "Add custom provider"), description: "" });
 
   return (
     <div className={section}>

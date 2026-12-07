@@ -401,8 +401,11 @@ export interface ExpandResult {
   warnings: string[];
 }
 
+export type ProviderAdapter = "openai_compat" | "anthropic" | "gemini";
+
 export interface ProviderInfo {
   name: string;
+  adapter?: ProviderAdapter;
   base_url: string;
   configured: boolean;
   source: "builtin" | "custom";
@@ -436,6 +439,8 @@ export interface AgentTraceToolCall {
 
 export type CodingAgentId = "claude" | "codex" | "agy" | "dsh" | "custom";
 export type CodingExecutionMode = "direct" | "worktree";
+export type CodingTransport = "auto" | "stream-json" | "acp";
+export type WorktreeMergeStrategy = "ff-only" | "merge" | "squash";
 
 export interface CodingAgentInfo {
   id: CodingAgentId;
@@ -459,6 +464,7 @@ export interface CodingRunRequest {
   prompt: string;
   coding_agent?: CodingAgentId | null;
   execution_mode?: CodingExecutionMode | null;
+  transport?: CodingTransport;
   base_ref?: string | null;
   permission_mode?: "read-only" | "ask" | "auto";
   allow_dangerous_auto?: boolean;
@@ -481,6 +487,7 @@ export interface CodingCaveatItem {
 export interface CodingSummary {
   coding_agent: CodingAgentId;
   execution_mode: CodingExecutionMode;
+  transport?: CodingTransport;
   workdir: string;
   branch: string | null;
   base_ref: string | null;
@@ -512,6 +519,71 @@ export interface ManagedWorktreeItem {
 export interface CleanupWorktreeRequest {
   force?: boolean;
   delete_branch?: boolean;
+}
+
+export interface WorktreeMergePreview {
+  run_id: string;
+  source_branch: string | null;
+  target_branch: string | null;
+  can_merge: boolean;
+  can_fast_forward: boolean;
+  has_conflicts: boolean;
+  conflict_files: string[];
+  commits_ahead: number;
+  commit_subjects: string[];
+  changed_files: string[];
+  diff_stat: string;
+  uncommitted_in_worktree: boolean;
+  worktree_dirty_files: string[];
+  main_repo_dirty: boolean;
+  main_dirty_files: string[];
+  blocking_reasons: string[];
+}
+
+export interface WorktreeMergeRequest {
+  strategy?: WorktreeMergeStrategy;
+  commit_message?: string | null;
+  cleanup_after?: boolean;
+  delete_branch?: boolean;
+  canvas_id?: string | null;
+  auto_sync_drift?: boolean;
+}
+
+export interface WorktreeMergeResult {
+  run_id: string;
+  merged: boolean;
+  strategy: WorktreeMergeStrategy;
+  source_branch: string;
+  target_branch: string;
+  merge_commit: string | null;
+  changed_files: string[];
+  cleaned_up: boolean;
+  branch_deleted: boolean;
+  drift_report?: DriftReport | { error: string } | null;
+}
+
+export interface CodeSymbolDef {
+  name: string;
+  kind: string;
+  file_path: string;
+  line_start: number;
+  line_end: number;
+  parent: string | null;
+}
+
+export interface CodeSymbolsImpactResponse {
+  repo_bound: boolean;
+  repo_root: string | null;
+  file_path: string | null;
+  symbol_name: string | null;
+  matched_symbols: CodeSymbolDef[];
+  direct_imports: string[];
+  direct_importers: string[];
+  transitive_importers: string[];
+  affected_files: string[];
+  total_files_indexed: number;
+  total_symbols: number;
+  truncated: boolean;
 }
 
 export interface CostSummary {
@@ -677,6 +749,7 @@ export interface ToastItem {
 
 export interface ConfigureProviderRequest {
   name: string;
+  adapter?: ProviderAdapter;
   base_url?: string;
   api_key?: string;
   api_key_env?: string;

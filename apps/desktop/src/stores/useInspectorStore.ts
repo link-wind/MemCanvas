@@ -9,6 +9,7 @@ import type {
   CodingAgentId,
   CodingExecutionMode,
   CodingSummary,
+  CodingTransport,
   CompiledContext,
   CorpusSearchHit,
   PendingApprovalItem,
@@ -70,6 +71,7 @@ interface InspectorState {
   copilotMode: CopilotMode;
   selectedCodingAgent: CodingAgentId;
   codingExecutionMode: CodingExecutionMode;
+  codingTransport: CodingTransport;
   codingBaseRef: string;
   codingModel: string;
   allowDangerousAuto: boolean;
@@ -101,6 +103,7 @@ interface InspectorState {
   setCopilotMode: (mode: CopilotMode) => void;
   setSelectedCodingAgent: (agent: CodingAgentId) => void;
   setCodingExecutionMode: (mode: CodingExecutionMode) => void;
+  setCodingTransport: (transport: CodingTransport) => void;
   setCodingBaseRef: (ref: string) => void;
   setCodingModel: (model: string) => void;
   setAllowDangerousAuto: (allow: boolean) => void;
@@ -158,6 +161,7 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
   copilotMode: "architect",
   selectedCodingAgent: "claude",
   codingExecutionMode: "direct",
+  codingTransport: "auto",
   codingBaseRef: "",
   codingModel: "",
   allowDangerousAuto: false,
@@ -276,8 +280,13 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
     if (copilotMode === "code") get().setCompilerLensOpen(false);
     set({ copilotMode, allowDangerousAuto: false });
   },
-  setSelectedCodingAgent: (selectedCodingAgent) => set({ selectedCodingAgent, allowDangerousAuto: false }),
+  setSelectedCodingAgent: (selectedCodingAgent) => set((state) => ({
+    selectedCodingAgent,
+    allowDangerousAuto: false,
+    codingTransport: selectedCodingAgent === "agy" ? state.codingTransport : "auto",
+  })),
   setCodingExecutionMode: (codingExecutionMode) => set({ codingExecutionMode, allowDangerousAuto: false }),
+  setCodingTransport: (codingTransport) => set({ codingTransport }),
   setCodingBaseRef: (codingBaseRef) => set({ codingBaseRef }),
   setCodingModel: (codingModel) => set({ codingModel }),
   setAllowDangerousAuto: (allowDangerousAuto) => set({
@@ -700,6 +709,7 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
           prompt,
           coding_agent: draft.selectedCodingAgent,
           execution_mode: draft.codingExecutionMode,
+          transport: draft.selectedCodingAgent === "agy" ? draft.codingTransport : "auto",
           base_ref: draft.codingExecutionMode === "worktree" ? draft.codingBaseRef.trim() || undefined : undefined,
           model: draft.codingModel.trim() || undefined,
           permission_mode: draft.permissionMode,
@@ -863,7 +873,7 @@ useWorkspaceStore.subscribe((state, previous) => {
         : bindingChanged
         ? { codingExecutionMode: state.workspace?.repo?.default_execution_mode ?? state.defaultExecutionMode }
         : {}),
-      ...(bindingChanged ? { codingBaseRef: "", codingModel: "", allowDangerousAuto: false } : {}),
+      ...(bindingChanged ? { codingBaseRef: "", codingModel: "", codingTransport: "auto" as CodingTransport, allowDangerousAuto: false } : {}),
     };
   });
 });

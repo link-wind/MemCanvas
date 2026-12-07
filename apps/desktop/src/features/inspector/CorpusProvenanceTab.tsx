@@ -13,11 +13,12 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 
-import { Badge, Button, cn, Input } from "../../components/ui";
+import { Badge, Button, cn, Input, SegmentedControl } from "../../components/ui";
 import { TRANSLATIONS } from "../../i18n/translations";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import { useInspectorStore } from "../../stores/useInspectorStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
+import { PdfProvenanceViewer } from "./PdfProvenanceViewer";
 
 export function CorpusProvenanceTab() {
   const locale = useWorkspaceStore((s) => s.locale);
@@ -47,6 +48,8 @@ export function CorpusProvenanceTab() {
   const t = TRANSLATIONS[locale];
   const [arxivId, setArxivId] = useState("");
   const [fetchingArxiv, setFetchingArxiv] = useState(false);
+  const [provenanceView, setProvenanceView] = useState<"text" | "pdf">("text");
+  const [previewPdfDocId, setPreviewPdfDocId] = useState<string | null>(null);
 
   const canvasMountedCodeAndRepos = useMemo(() => {
     const items: Array<{
@@ -309,22 +312,52 @@ export function CorpusProvenanceTab() {
                 {resolvedSource.target_chunk.chunk_id}
               </Badge>
             </div>
-            {resolvedSource.context_chunks.map((ch) => {
-              const isTarget = ch.chunk_id === resolvedSource.target_chunk.chunk_id;
-              return (
-                <div
-                  key={ch.chunk_id}
-                  className={cn(
-                    "rounded-sm p-2 text-xs leading-relaxed",
-                    isTarget
-                      ? "border-l-2 border-l-evidence-accent bg-evidence-bg text-[#0c4a6e]"
-                      : "bg-surface text-ink-secondary"
-                  )}
-                >
-                  {ch.text}
-                </div>
-              );
-            })}
+            {client && (resolvedSource.document.source_type === "pdf" || resolvedSource.document.source_type === "arxiv") && (
+              <SegmentedControl
+                ariaLabel={locale === "zh" ? "出处视图" : "Provenance view"}
+                size="xs"
+                fullWidth
+                value={provenanceView}
+                onChange={setProvenanceView}
+                options={[
+                  { value: "text", label: locale === "zh" ? "文本段落" : "Text" },
+                  {
+                    value: "pdf",
+                    label: locale === "zh"
+                      ? `PDF 第 ${resolvedSource.target_chunk.page_no} 页`
+                      : `PDF p.${resolvedSource.target_chunk.page_no}`,
+                  },
+                ]}
+              />
+            )}
+            {provenanceView === "pdf" &&
+            client &&
+            (resolvedSource.document.source_type === "pdf" || resolvedSource.document.source_type === "arxiv") ? (
+              <PdfProvenanceViewer
+                client={client}
+                docId={resolvedSource.document.id}
+                initialPage={resolvedSource.target_chunk.page_no}
+                highlightText={resolvedSource.target_chunk.text}
+                locale={locale}
+              />
+            ) : (
+              resolvedSource.context_chunks.map((ch) => {
+                const isTarget = ch.chunk_id === resolvedSource.target_chunk.chunk_id;
+                return (
+                  <div
+                    key={ch.chunk_id}
+                    className={cn(
+                      "rounded-sm p-2 text-xs leading-relaxed",
+                      isTarget
+                        ? "border-l-2 border-l-evidence-accent bg-evidence-bg text-[#0c4a6e]"
+                        : "bg-surface text-ink-secondary"
+                    )}
+                  >
+                    {ch.text}
+                  </div>
+                );
+              })
+            )}
           </div>
         )}
 
@@ -364,14 +397,39 @@ export function CorpusProvenanceTab() {
         )}
 
         {documents.length > 0 && (
-          <ul className="m-0 flex list-none flex-col gap-1 p-0" role="list">
-            {documents.map((d) => (
-              <li key={d.id} className="flex items-center gap-1.5 py-0.5 text-xs text-ink-secondary">
-                <BookText size={13} className="shrink-0 text-ink-faint" aria-hidden="true" />
-                <span className="truncate">{d.title}</span>
-              </li>
-            ))}
-          </ul>
+          <div className="space-y-1.5">
+            <ul className="m-0 flex list-none flex-col gap-1 p-0" role="list">
+              {documents.map((d) => {
+                const isPdf = d.source_type === "pdf" || d.source_type === "arxiv";
+                const activePreview = previewPdfDocId === d.id;
+                return (
+                  <li key={d.id} className="flex items-center justify-between gap-1.5 py-0.5 text-xs text-ink-secondary">
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <BookText size={13} className="shrink-0 text-ink-faint" aria-hidden="true" />
+                      <span className="truncate">{d.title}</span>
+                    </span>
+                    {isPdf && client && (
+                      <button
+                        type="button"
+                        onClick={() => setPreviewPdfDocId(activePreview ? null : d.id)}
+                        className="shrink-0 text-[11px] font-medium text-accent-link hover:underline cursor-pointer"
+                      >
+                        {activePreview ? (locale === "zh" ? "收起" : "Hide") : "PDF"}
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+            {previewPdfDocId && client && (
+              <PdfProvenanceViewer
+                client={client}
+                docId={previewPdfDocId}
+                initialPage={1}
+                locale={locale}
+              />
+            )}
+          </div>
         )}
       </section>
     </div>

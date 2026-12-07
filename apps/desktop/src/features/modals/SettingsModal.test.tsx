@@ -107,7 +107,7 @@ describe("Phase 3 SettingsModal", () => {
     useModalStore.getState().openSettingsModal();
     render(<SettingsModal />);
     fireEvent.click(screen.getByRole("button", { name: "Choose provider" }));
-    fireEvent.click(screen.getByRole("menuitemradio", { name: /Add OpenAI-compatible provider/ }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /Add custom provider/ }));
     change("Provider name", "local");
     change("API base URL", custom.base_url);
     expect(screen.getByLabelText("New API key")).toHaveAttribute("type", "password");
@@ -117,7 +117,7 @@ describe("Phase 3 SettingsModal", () => {
 
     await waitFor(() => expect(screen.getByRole("button", { name: "Choose provider" })).toHaveTextContent("local"));
     expect(api.configureProvider).toHaveBeenCalledWith({
-      name: "local", base_url: custom.base_url, api_key: "example-key", persist: true,
+      name: "local", adapter: "openai_compat", base_url: custom.base_url, api_key: "example-key", persist: true,
     });
     expect(setSecret).toHaveBeenCalledWith("provider_api_key:local", "example-key");
     expect(screen.getByLabelText("New API key")).toHaveValue("");
@@ -133,9 +133,43 @@ describe("Phase 3 SettingsModal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Clear override key" }));
     expect(await screen.findByText("Override key cleared")).toBeInTheDocument();
     expect(api.configureProvider).toHaveBeenLastCalledWith({
-      name: "local", base_url: undefined, clear_api_key: true, persist: false,
+      name: "local", adapter: undefined, base_url: undefined, clear_api_key: true, persist: false,
     });
     expect(setSecret).toHaveBeenLastCalledWith("provider_api_key:local", "");
+  });
+
+  it("configures a native Anthropic provider adapter with Prompt Caching", async () => {
+    vi.mocked(isTauriRuntime).mockReturnValue(false);
+    const ant: ProviderInfo = {
+      name: "claude-direct",
+      adapter: "anthropic",
+      base_url: "https://api.anthropic.com/v1",
+      source: "custom",
+      configured: true,
+      has_override_key: true,
+    };
+    api.configureProvider.mockResolvedValue(ant);
+    api.listProviders.mockResolvedValue({ default_provider: "openai", providers: [provider, ant] });
+    useModalStore.getState().openSettingsModal();
+    render(<SettingsModal />);
+    fireEvent.click(screen.getByRole("button", { name: "Choose provider" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /Add custom provider/ }));
+    change("Provider name", "claude-direct");
+    fireEvent.click(screen.getByRole("button", { name: "Protocol adapter" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /Anthropic Native/ }));
+    change("API base URL", ant.base_url);
+    change("New API key", "sk-ant-demo");
+    fireEvent.click(screen.getByRole("button", { name: "Save provider" }));
+
+    await waitFor(() =>
+      expect(api.configureProvider).toHaveBeenCalledWith({
+        name: "claude-direct",
+        adapter: "anthropic",
+        base_url: ant.base_url,
+        api_key: "sk-ant-demo",
+        persist: false,
+      })
+    );
   });
 
   it("hydrates missing sidecar overrides at Tauri bootstrap and tolerates Keychain errors", async () => {
