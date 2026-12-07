@@ -1,0 +1,316 @@
+import { execFileSync, spawn, type ChildProcess, type ChildProcessByStdio } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import type { Readable } from "node:stream";
+import { fileURLToPath } from "node:url";
+import { expect, test, type Page } from "@playwright/test";
+
+const desktopDir = fileURLToPath(new URL("../", import.meta.url));
+const venvServer = join(desktopDir, "../../.venv/bin/memcanvas-server");
+const repoName = "fixture-repo";
+const sourceName = "source.py";
+const canvasTitle = "Browser regression repository";
+const addedNodeTitle = "Review repository changes";
+const memory = "# Repository memory\n\nVerify source changes against mounted references.\n";
+const skillName = "Review mounted source";
+const skillGuidance = "Check the source fingerprint before closing the review.";
+const codingPrompt = "Update the mounted source fixture.";
+const liveOutput = "Inspecting the mounted fixture.";
+const finalOutput = "Updated the mounted fixture.";
+
+const gitEnvironment = {
+  PATH: process.env.PATH,
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+};
+
+let root: string;
+let repo: string;
+let source: string;
+let releaseFile: string;
+let baseURL: string;
+let server: ChildProcess | undefined;
+let serverLog = "";
+
+function waitForServer(child: ChildProcessByStdio<null, Readable, Readable>): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const lines = createInterface({ input: child.stdout });
+    const timer = setTimeout(() => {
+      finish(new Error(`Timed out waiting for memcanvas-server readiness.\n${serverLog}`));
+    }, 15_000);
+    const onError = (error: Error) => finish(new Error(
+      "Could not launch memcanvas-server. Run uv sync at the repository root or install it on PATH.",
+      { cause: error },
+    ));
+    const onClose = (code: number | null) => finish(new Error(
+      `memcanvas-server exited before readiness (code ${code}).\n${serverLog}`,
+    ));
+
+    function finish(result: Error | string) {
+      clearTimeout(timer);
+      lines.close();
+      child.off("error", onError);
+      child.off("close", onClose);
+      if (result instanceof Error) reject(result);
+      else resolve(result);
+    }
+
+    child.once("error", onError);
+    child.once("close", onClose);
+    lines.on("line", (line) => {
+      if (!line.startsWith("{")) return;
+      try {
+        const ready = JSON.parse(line);
+        if (ready.event === "ready" && ready.host === "127.0.0.1" && ready.port > 0) {
+          finish(`http://127.0.0.1:${ready.port}`);
+        }
+      } catch (error) {
+        finish(new Error(`Invalid memcanvas-server handshake: ${line}`, { cause: error }));
+      }
+    });
+  });
+}
+
+async function stopServer(child: ChildProcess) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => child.kill("SIGKILL"), 5_000);
+    child.once("close", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    child.kill("SIGTERM");
+  });
+}
+
+async function switchToEnglish(page: Page) {
+  await page.getByRole("button", { name: "Workspace menu" }).click();
+  await page.getByRole("menuitem", { name: "Switch to English" }).click();
+}
+
+test.beforeAll(async ({ request }) => {
+  const dist = join(desktopDir, "dist");
+  if (!existsSync(join(dist, "index.html"))) {
+    throw new Error("Run npm --prefix apps/desktop run build before the browser E2E suite.");
+  }
+
+  root = await mkdtemp(join(await realpath(tmpdir()), "memcanvas-e2e-"));
+  repo = join(root, repoName);
+  source = join(repo, sourceName);
+  await mkdir(repo);
+  await writeFile(source, "value = 1\n");
+
+  const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], {
+    encoding: "utf8",
+    env: gitEnvironment,
+    timeout: 5_000,
+  }).trim();
+  git("init", "--quiet", "--initial-branch=main");
+  git("add", sourceName);
+  const initialRevision = git(
+    "-c", "user.name=MemCanvas E2E",
+    "-c", "user.email=e2e@example.invalid",
+    "commit-tree", git("write-tree"), "-m", "Seed fixture repository",
+  );
+  git("update-ref", "HEAD", initialRevision);
+
+  const providers = join(root, "providers.toml");
+  await writeFile(providers, '[providers.magpie]\nbase_url = "http://127.0.0.1:1/v1"\n');
+  const child = spawn(existsSync(venvServer) ? venvServer : "memcanvas-server", [
+    "--dev",
+    "--host", "127.0.0.1",
+    "--port", "0",
+    "--workspace", join(root, "starter"),
+    "--workspaces-root", root,
+    "--web-dist", dist,
+    "--parent-pid", String(process.pid),
+  ], {
+    cwd: root,
+    env: { ...gitEnvironment, MEMCANVAS_PROVIDERS_TOML: providers, PYTHONDONTWRITEBYTECODE: "1" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  server = child;
+  child.stderr.on("data", (chunk) => { serverLog = (serverLog + chunk).slice(-16_000); });
+  baseURL = await waitForServer(child);
+
+  // Dev mode seeds its initial workspace. Open a fresh project before launching the browser.
+  const opened = await request.post(`${baseURL}/api/workspace/open`, {
+    data: { workspace_dir: join(root, "project") },
+  });
+  await expect(opened).toBeOK();
+
+  const cli = join(root, "coding-fixture");
+  releaseFile = join(root, "finish-coding");
+  await writeFile(cli, `#!/bin/sh
+set -eu
+[ "$PWD" = "\${0%/*}/${repoName}" ] || exit 1
+packet=$(cat)
+case "$packet" in
+  *'${codingPrompt}'*) ;;
+  *) exit 2 ;;
+esac
+printf '%s\\n' '${liveOutput}'
+i=0
+while [ ! -f "\${0%/*}/finish-coding" ]; do
+  [ "$i" -lt 150 ] || exit 3
+  i=$((i + 1))
+  sleep 0.1
+done
+printf 'value = 3\\n' > ${sourceName}
+printf '%s\\n' '${finalOutput}'
+`, { mode: 0o700 });
+
+  const preferences = await request.put(`${baseURL}/api/workspace/coding-preferences`, {
+    data: {
+      preferred_coding_agent: "custom",
+      default_execution_mode: "direct",
+      auto_sync_drift_after_code_run: true,
+      cli_overrides: { custom: cli },
+    },
+  });
+  await expect(preferences).toBeOK();
+});
+
+test.afterAll(async ({}, testInfo) => {
+  try {
+    if (server) await stopServer(server);
+    if (serverLog) await testInfo.attach("memcanvas-server", { body: serverLog, contentType: "text/plain" });
+  } finally {
+    if (root) await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("repository canvas, workspace settings, drift and a live coding run", async ({ page }) => {
+  const nodes = page.locator(".react-flow__node");
+  const addedNode = nodes.getByText(addedNodeTitle, { exact: true });
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  const memoryTab = settings.getByRole("tabpanel", { name: "Memory & skills" });
+
+  await test.step("bind a Git repo and initialize its scanned canvas", async () => {
+    await page.goto(baseURL);
+    await switchToEnglish(page);
+    await page.getByRole("button", { name: "Workspace menu" }).click();
+    await page.getByRole("menuitem", { name: "Bind Code Repo / Init Project…" }).click();
+    const workspace = page.getByRole("dialog", { name: "Project Workspaces" });
+    await expect(workspace.getByRole("tab", { name: "Bind Repo" })).toHaveAttribute("aria-selected", "true");
+    await workspace.getByLabel("Local repository folder").fill(repo);
+    await workspace.getByRole("button", { name: "Bind", exact: true }).click();
+    await expect(workspace.getByText(repo, { exact: true })).toBeVisible();
+    await workspace.getByLabel("Canvas title (optional)").fill(canvasTitle);
+    await workspace.getByRole("button", { name: "Initialize Canvas", exact: true }).click();
+    await expect(workspace).toBeHidden();
+    await expect(nodes.getByText(repoName, { exact: true })).toBeVisible();
+    await expect(nodes.getByText("Repository scan scope", { exact: true })).toBeVisible();
+  });
+
+  await test.step("create a canvas node and undo and redo the edit", async () => {
+    const toolbar = page.getByRole("toolbar", { name: "Canvas actions" });
+    await toolbar.getByRole("button", { name: "Add", exact: true }).click();
+    const quickAdd = page.getByRole("dialog", { name: "New Semantic Node" });
+    await quickAdd.getByPlaceholder("Node title...").fill(addedNodeTitle);
+    await quickAdd.getByRole("button", { name: "Create Node" }).click();
+    await expect(addedNode).toBeVisible();
+    await toolbar.getByRole("button", { name: "Undo" }).click();
+    await expect(addedNode).toHaveCount(0);
+    await toolbar.getByRole("button", { name: "Redo" }).click();
+    await expect(addedNode).toBeVisible();
+  });
+
+  await test.step("persist memory and a custom skill, then download Markdown and ZIP", async () => {
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await settings.getByRole("tab", { name: "Memory & skills" }).click();
+    await memoryTab.getByLabel("MEMORY.md").fill(memory);
+    await memoryTab.getByRole("button", { name: "Save memory" }).click();
+    await expect(memoryTab.getByText(`Saved ${Buffer.byteLength(memory)} bytes`)).toBeVisible();
+
+    await memoryTab.getByRole("button", { name: "New skill" }).click();
+    await memoryTab.getByLabel("Skill name").fill(skillName);
+    await memoryTab.getByLabel("Skill description").fill("Review code references after local edits.");
+    await memoryTab.getByLabel("Prompt guidance").fill(skillGuidance);
+    await memoryTab.getByRole("button", { name: "Save skill" }).click();
+    await expect(memoryTab.getByText(skillName, { exact: true })).toBeVisible();
+
+    await page.reload();
+    await switchToEnglish(page);
+    await page.getByRole("complementary", { name: "Canvases" })
+      .getByRole("button", { name: new RegExp(`^${canvasTitle}`) }).click();
+    await expect(addedNode).toBeVisible();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await settings.getByRole("tab", { name: "Memory & skills" }).click();
+    await expect(memoryTab.getByLabel("MEMORY.md")).toHaveValue(memory);
+    const skill = memoryTab.getByRole("listitem").filter({ hasText: skillName });
+    await skill.getByRole("button", { name: "Edit" }).click();
+    await expect(memoryTab.getByLabel("Prompt guidance")).toHaveValue(skillGuidance);
+
+    await settings.getByRole("tab", { name: "Export & backup" }).click();
+    const backupTab = settings.getByRole("tabpanel", { name: "Export & backup" });
+    const [markdownDownload] = await Promise.all([
+      page.waitForEvent("download"),
+      backupTab.getByRole("button", { name: "Download .md" }).click(),
+    ]);
+    expect(markdownDownload.suggestedFilename()).toMatch(/\.md$/);
+    const markdown = await readFile(await markdownDownload.path(), "utf8");
+    expect(markdown).toContain(canvasTitle);
+    expect(markdown).toContain(addedNodeTitle);
+    expect(markdown).toMatch(/```mermaid\r?\nflowchart /);
+
+    const [backupDownload] = await Promise.all([
+      page.waitForEvent("download"),
+      backupTab.getByRole("button", { name: "Download workspace ZIP" }).click(),
+    ]);
+    expect(backupDownload.suggestedFilename()).toBe("project_backup.zip");
+    const zip = await readFile(await backupDownload.path());
+    expect(zip.subarray(0, 4)).toEqual(Buffer.from([0x50, 0x4b, 0x03, 0x04]));
+    expect(zip.includes(Buffer.from("memcanvas.db"))).toBe(true);
+    expect(zip.includes(Buffer.from("MEMORY.md"))).toBe(true);
+    await settings.getByRole("button", { name: "Close settings" }).click();
+  });
+
+  await test.step("detect and refresh a stale mounted reference", async () => {
+    await writeFile(source, "value = 2\n");
+    await page.getByRole("button", { name: "Drift Sync" }).click();
+    const drift = page.getByRole("dialog", { name: "Drift Sync" });
+    await expect(drift.getByRole("heading", { name: "Stale references" })).toBeVisible();
+    await expect(drift.getByRole("button", { name: /source\.py/ })).toBeVisible();
+    await drift.getByRole("button", { name: "Refresh SHA-256" }).click();
+    await expect(drift.getByText("No code drift detected")).toBeVisible();
+    await expect(drift.getByRole("heading", { name: "Stale references" })).toBeHidden();
+    await drift.getByRole("button", { name: "Close drift panel" }).click();
+  });
+
+  await test.step("run the configured CLI and show its streamed output, changed file and drift actions", async () => {
+    const copilot = page.getByRole("complementary", { name: "Agent copilot" });
+    await copilot.getByRole("tab", { name: "Code" }).click();
+    const selector = copilot.getByRole("button", { name: "Code Agent" });
+    await expect(selector).toContainText("Custom CLI");
+    await selector.click();
+    await page.getByRole("menuitemradio", { name: /Custom CLI/ }).click();
+    const direct = copilot.getByRole("tab", { name: "Direct" });
+    const worktree = copilot.getByRole("tab", { name: "Worktree" });
+    await worktree.click();
+    await expect(worktree).toHaveAttribute("aria-selected", "true");
+    await direct.click();
+    await expect(direct).toHaveAttribute("aria-selected", "true");
+
+    await copilot.getByRole("textbox", { name: "Coding task" }).fill(codingPrompt);
+    await copilot.getByRole("button", { name: "Run", exact: true }).click();
+    await expect(copilot.getByText(liveOutput, { exact: true })).toBeVisible();
+    await expect(copilot.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
+    await writeFile(releaseFile, "");
+
+    const summary = copilot.getByRole("region", { name: "Coding result" });
+    await expect(copilot.getByText(finalOutput, { exact: false })).toBeVisible();
+    await expect(summary.getByText("Exit 0", { exact: true })).toBeVisible();
+    await expect(summary.getByText(repo, { exact: true })).toBeVisible();
+    await expect(summary.getByRole("heading", { name: "Changed files (1)" })).toBeVisible();
+    await expect(summary.getByText(sourceName, { exact: true })).toBeVisible();
+    await expect(summary.getByText(/1 stale · 0 missing/)).toBeVisible();
+    await expect(summary.getByRole("button", { name: "Ask Architect to Sync" })).toBeEnabled();
+    await summary.getByRole("button", { name: "Refresh SHA-256" }).click();
+    await expect(summary.getByText("SHA-256 refreshed", { exact: true })).toBeVisible();
+    expect(await readFile(source, "utf8")).toBe("value = 3\n");
+  });
+});

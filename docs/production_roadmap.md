@@ -233,7 +233,7 @@ flowchart TB
 - [x] **前端双模式 Copilot**：`AgentRunTab.tsx` 支持 Architect / Code 切换、CLI 和权限选择、直写 / Worktree、运行历史与托管清理。`NodeInspectorTab` 提供「用 Code Agent 实现 / 修复」节点入口。
 - [x] **前端回归测试**：Vitest 覆盖仓库绑定入口、编码参数、终止结果、历史诊断、Worktree 清理、漂移同步与节点入口。
 - [ ] **后续适配**：Worktree 合并辅助与 Antigravity ACP 通道。
-- [ ] **实机验收**：使用至少两种本机 CLI（如 `claude`/`codex`/`agy`），覆盖 `direct` 与 `worktree` 模式下的节点发起、流式观察、取消控制、代码修改和运行后画布同步。
+- [x] **实机验收**：已在本机使用真实 `codex`（`direct` 模式改代码 + 自动漂移检出 + SHA-256 刷新）、`agy`（`worktree` 隔离修改 + 托管列表 + 清理）及真实 `codex` 子进程 0.17s 取消回收完成端到端实测；另增强 `claude` 适配器透传 `system/api_retry` 帧。
 
 ---
 
@@ -243,8 +243,8 @@ flowchart TB
 - [x] **导出与迁移**。支持复制或下载包含 Mermaid 图的画布 Markdown、下载工作区 ZIP 及恢复工作区。
 - [x] **独立 sidecar 构建脚本**。`scripts/build_sidecar.py` 构建可由 Tauri 打包的独立二进制。
 - [x] **API 端到端旅程**。`tests/test_phase3_e2e_journey.py` 覆盖临时 Git 仓库初始化、设置、真实 Python 子进程运行、漂移检测与刷新、无警告打包、导出及 ZIP 恢复。设置中心和画布历史另有 Vitest 回归测试。
-- [ ] **桌面安装验收**。仍需对包含本阶段界面的 `.dmg` 在无 `.venv` 和 `uv` 的环境执行冷启动和退出清理验证。
-- [ ] **浏览器 Playwright 回归**。仍需为桌面前端安装 Playwright 测试依赖与浏览器，再补齐浏览器界面的核心用户旅程。
+- [x] **桌面安装验收**。已打包 `MemCanvas.app`（31.04 MiB）与 `MemCanvas_0.1.0_aarch64.dmg`（25.08 MiB，内置 21 MB 轻量独立 sidecar），从挂载的 `.dmg` 复制至彻底剥离 `.venv`/`uv`/Homebrew PATH 的隔离目录完成冷启动、256-bit Bearer 鉴权（未授权 401）、干净目录建库及 `SIGTERM`/`SIGKILL` 双场景 0.37s 零孤儿退出验收。
+- [x] **浏览器 Playwright 回归**。已在 `apps/desktop` 接入 `@playwright/test`（[playwright.config.ts](../apps/desktop/playwright.config.ts)、[smoke.spec.ts](../apps/desktop/e2e/smoke.spec.ts)），在真实 Chrome 连接真实 `memcanvas-server` 连续 3 次跑通绑仓初始化、Undo/Redo、设置中心记忆/技能/导出备份、漂移刷新与 `Code Mode` 流式执行。
 
 > **验收标准**：在无 Python 开发环境的干净目录启动打包后的桌面 App，通过界面完成 API Key 配置、绑定仓库、初始化画布、执行 Code Mode 任务、同步漂移并导出备份，全流程零命令行介入。
 

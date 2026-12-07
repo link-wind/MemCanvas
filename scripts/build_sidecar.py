@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Build the standalone MemCanvas daemon with PyInstaller.
 
-Run from the checkout with `uv run --with pyinstaller python scripts/build_sidecar.py`.
+Run from the checkout with:
+  `uv run --no-group research --no-dev --with pyinstaller python scripts/build_sidecar.py`
 Use `--tauri-triple` with the native Rust target for a Tauri release bundle.
 """
 
@@ -35,6 +36,23 @@ HIDDEN_IMPORTS = (
     "networkx",
     "memcanvas",
     "memcanvas_server",
+)
+EXCLUDED_MODULES = (
+    "fastembed",
+    "huggingface_hub",
+    "IPython",
+    "llvmlite",
+    "matplotlib",
+    "numba",
+    "numpy",
+    "onnxruntime",
+    "PIL",
+    "pytest",
+    "scipy",
+    "sklearn",
+    "tkinter",
+    "tokenizers",
+    "umap",
 )
 
 
@@ -132,6 +150,11 @@ def main() -> None:
     layout.add_argument("--onedir", dest="layout", action="store_const", const="onedir")
     parser.set_defaults(layout="onefile")
     parser.add_argument("--smoke-test", action="store_true")
+    parser.add_argument(
+        "--include-research",
+        action="store_true",
+        help="Bundle optional research/embedding packages instead of excluding them.",
+    )
     args = parser.parse_args()
     if args.tauri_triple and not re.fullmatch(
         r"[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+){2,4}", args.tauri_triple
@@ -164,6 +187,9 @@ def main() -> None:
         ]
         for module in HIDDEN_IMPORTS:
             command.extend(("--hidden-import", module))
+        if not args.include_research:
+            for module in EXCLUDED_MODULES:
+                command.extend(("--exclude-module", module))
         command.append(str(wrapper))
         destination = output_dir / (f"{name}{EXE_SUFFIX}" if args.layout == "onefile" else name)
         print(shlex.join(command), flush=True)

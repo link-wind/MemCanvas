@@ -344,6 +344,21 @@ def test_claude_ndjson() -> None:
     assert done.call_id == call.call_id == "u1" and not done.ok
     assert delta.text == final.text == "Finished" and final.final
 
+    retry_session, retry_notice = _events(
+        ClaudeCodeAdapter(),
+        {
+            "type": "system",
+            "subtype": "api_retry",
+            "attempt": 2,
+            "max_retries": 10,
+            "error_status": 503,
+            "session_id": "claude-session",
+        },
+    )
+    assert retry_session.session_id == "claude-session"
+    assert retry_notice.kind == "reasoning"
+    assert "2/10" in retry_notice.text and "503" in retry_notice.text
+
 
 def test_codex_ndjson() -> None:
     session, call, done, changes, mcp, thinking, answer, error = _events(

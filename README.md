@@ -90,10 +90,15 @@ uv run memcanvas-server --dev --port 8765
 npm --prefix apps/desktop run dev
 ```
 
-### 4. Native Tauri v2 Desktop App
+### 4. Native Tauri v2 Desktop App (Dev & Standalone `.app`/`.dmg` Release)
 Automatically spawns `memcanvas-server` on an ephemeral localhost port with a 256-bit Bearer token and stdin/PID orphan watchdog:
 ```bash
+# Development mode (hot reload)
 npm --prefix apps/desktop run tauri -- dev
+
+# Standalone macOS .app/.dmg bundle (zero .venv/uv runtime dependency)
+uv run --with pyinstaller python scripts/build_sidecar.py --tauri-triple aarch64-apple-darwin --smoke-test
+npm --prefix apps/desktop run tauri -- build --config src-tauri/tauri.sidecar.conf.json
 ```
 
 ---
@@ -120,9 +125,9 @@ Add MemCanvas to your MCP client configuration:
 }
 ```
 
-**Exposed MCP Tools (6 lean cognitive memory primitives — zero overlap with host search/file tools):**
-`memcanvas_overview`, `memcanvas_compile`, `memcanvas_mutate`, `memcanvas_pack`, `memcanvas_expand`, `memcanvas_trace_impact`.  
-**Exposed MCP Resources:** `memcanvas://workspace/summary`, `memcanvas://canvas/{canvas_id}/context`.  
+**Exposed MCP Tools (8 orthogonal cognitive memory & drift-sync primitives — zero overlap with host search/file tools):**
+`memcanvas_overview`, `memcanvas_compile`, `memcanvas_mutate`, `memcanvas_pack`, `memcanvas_expand`, `memcanvas_trace_impact`, `memcanvas_memory`, `memcanvas_sync_drift`.  
+**Exposed MCP Resources:** `memcanvas://workspace/summary`, `memcanvas://workspace/memory`, `memcanvas://canvas/{canvas_id}/context`.  
 Ready-to-use plugin templates: [`packages/memcanvas-mcp/plugin-templates/mcp.json`](packages/memcanvas-mcp/plugin-templates/mcp.json) and [`SKILL.md`](packages/memcanvas-mcp/plugin-templates/SKILL.md).
 
 ---
@@ -130,11 +135,15 @@ Ready-to-use plugin templates: [`packages/memcanvas-mcp/plugin-templates/mcp.jso
 ## Testing & Verification
 
 ```bash
-# Backend unit, streaming SSE, HITL, OTLP, and MCP protocol tests
-uv run ruff check packages tests
+# Backend unit, streaming SSE, HITL, OTLP, coding orchestrator, and full-stack journey tests
+uv run ruff check packages tests scripts
 uv run pytest -v
 
-# Frontend typecheck, production bundle, and Vitest suite
+# Frontend typecheck, production bundle, Vitest suite, and Playwright browser E2E
 npm --prefix apps/desktop run build
 npm --prefix apps/desktop test
+npm --prefix apps/desktop run test:e2e
+
+# Native Tauri Rust shell tests
+cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
 ```

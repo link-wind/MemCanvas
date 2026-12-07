@@ -106,7 +106,18 @@ def _conversation_frame(frame: dict[str, Any]) -> list[NormalizedStreamEvent]:
     kind = frame.get("type") or frame.get("event") or frame.get("kind")
     match kind:
         case "system" | "init" | "session" | "session.started":
-            return _session(frame.get("session_id") or frame.get("conversation_id"))
+            events = _session(frame.get("session_id") or frame.get("conversation_id"))
+            if frame.get("subtype") == "api_retry":
+                attempt = frame.get("attempt")
+                max_retries = frame.get("max_retries")
+                status = frame.get("error_status") or frame.get("error") or "retry"
+                label = (
+                    f"API retry {attempt}/{max_retries}"
+                    if attempt is not None and max_retries is not None
+                    else "API retry"
+                )
+                events.append(NormalizedStreamEvent(kind="reasoning", text=f"{label} ({status})\n"))
+            return events
         case "assistant" | "user" | "message":
             message = _object(frame.get("message"))
             return _message_blocks(message.get("content", frame.get("content", frame.get("text"))))
