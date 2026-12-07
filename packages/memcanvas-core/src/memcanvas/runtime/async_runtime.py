@@ -44,9 +44,9 @@ INTERACTIVE_SYSTEM_PROMPT = (
     "before recommending or modifying downstream work. When a local code repository is bound, "
     "use `list_repo_files`, `read_repo_file`, and `search_repo_code` to inspect real README, "
     "docs, manifests, and module source files instead of guessing from filenames alone.\n"
-    "3. When planning, researching, or progressively constructing a project on the canvas: first "
+    "3. When planning, designing, or progressively constructing a project on the canvas: first "
     "inspect `get_canvas_overview`, gather external references sparingly with short 2-4 keyword "
-    "queries (1-3 targeted `search_github` / `search_arxiv` calls max, never long sentences or "
+    "queries (1-3 targeted `search_github` calls max, never long sentences or "
     "bulk polling), then persist structured "
     "nodes (`module`, `artifact`, `reference`, `decision`, `evidence`) with `progress` "
     "(`planned`, `building`, `verified`, `blocked`) and multimodal `attachments` (UI/diagram "
@@ -357,9 +357,9 @@ class AsyncAgentRuntime:
         task_state: TaskState,
         task_prompt: str,
         initial_images: list[ImageAttachmentInput] | None = None,
-        working_budget: int = 1600,
-        max_steps: int = 16,
-        max_total_tokens: int = 400000,
+        working_budget: int = 2400,
+        max_steps: int = 32,
+        max_total_tokens: int | None = None,
         conversation_history: list[ChatMessage] | None = None,
         workspace_memory_text: str | None = None,
         cancel_event: asyncio.Event | None = None,
@@ -917,7 +917,10 @@ class AsyncAgentRuntime:
                 traces.append(step_trace)
                 if response.content.strip():
                     last_tool_narration = response.content.strip()
-                if tracker.summary.total_llm_tokens >= max_total_tokens:
+                if (
+                    max_total_tokens is not None
+                    and tracker.summary.total_llm_tokens >= max_total_tokens
+                ):
                     terminated_reason = "token_budget_exceeded"
                     # Leave final_answer empty so the synthesis turn summarizes gathered findings
                     # instead of returning a mid-run pre-tool narration.
@@ -926,14 +929,15 @@ class AsyncAgentRuntime:
 
                 # Soft wrap-up nudge before hard step/token cap so the model stops reading and
                 # persists architecture mutations (mutate_graph / remember_preference) in time.
+                near_token_cap = (
+                    max_total_tokens is not None
+                    and tracker.summary.total_llm_tokens >= int(max_total_tokens * 0.72)
+                )
                 if (
                     not budget_nudge_sent
                     and max_steps >= 4
                     and step < max_steps
-                    and (
-                        step >= max_steps - 2
-                        or tracker.summary.total_llm_tokens >= int(max_total_tokens * 0.72)
-                    )
+                    and (step >= max_steps - 2 or near_token_cap)
                 ):
                     budget_nudge_sent = True
                     live_history.append(

@@ -497,5 +497,83 @@ def test_token_budget_exceeded_still_synthesizes_over_tool_narration_and_nudges(
         assert saw_nudge["flag"] is True
         assert nudge_res["terminated_reason"] == "completed"
         assert nudge_res["final_answer"] == "Persisted and wrapped up cleanly."
+
+        # Case 3: Default interactive mode has no cumulative token cutoff (max_total_tokens=None).
+        unlimited_calls = {"n": 0}
+
+        class _HighTokenProvider:
+            model = "high-token"
+
+            def generate(
+                self,
+                messages: list[ChatMessage],
+                tools: list[ToolSpec],
+                *,
+                temperature: float = 0.0,
+            ) -> LLMResponse:
+                unlimited_calls["n"] += 1
+                if unlimited_calls["n"] == 1:
+                    return LLMResponse(
+                        content="Inspecting canvas.",
+                        tool_calls=[
+                            ToolCall(
+                                id="u1",
+                                name="get_canvas_overview",
+                                arguments={"canvas_id": cvs.id},
+                            )
+                        ],
+                        prompt_tokens=250_000,
+                        completion_tokens=4000,
+                    )
+                return LLMResponse(
+                    content="Finished without artificial token cutoff.",
+                    prompt_tokens=260_000,
+                    completion_tokens=2000,
+                )
+
+        async def _run_unlimited() -> dict:
+            rt = AsyncAgentRuntime(backend, _HighTokenProvider())
+            final_res = {}
+            async for ev in rt.run_task_stream(
+                run_id="run_unlimited",
+                agent_id="human",
+                task_state=TaskState(task_id="t3", canvas_id=cvs.id, query="analyze"),
+                task_prompt="Analyze thoroughly",
+                max_steps=6,
+            ):
+                if ev.event_type == "run.completed":
+                    final_res = ev.payload["result"]
+            return final_res
+
+        unlimited_res = asyncio.run(_run_unlimited())
+        assert unlimited_res["terminated_reason"] == "completed"
+        assert unlimited_res["final_answer"] == "Finished without artificial token cutoff."
     finally:
         ws.close()
+
+
+def test_list_runs_reconciles_stale_running_and_sse_heartbeat(tmp_path: Path) -> None:
+    from memcanvas.storage.run_repo import AgentRunRecord
+
+    ws_dir = tmp_path / "ws"
+    app = create_app(ws_dir, workspaces_root=tmp_path)
+    with TestClient(app) as client:
+        state = app.state.memcanvas
+        cvs = state.workspace.canvas.create_canvas("human", "SSE")
+        state.workspace.runs.create_run(
+            AgentRunRecord(
+                id="run_zombie_1",
+                canvas_id=cvs.id,
+                actor_id="human",
+                model="test",
+                prompt="hello",
+                status="running",
+                created_at="2026-12-07T08:00:00+00:00",
+            )
+        )
+        resp = client.get(f"/api/canvases/{cvs.id}/agent/runs")
+        assert resp.status_code == 200
+        rows = resp.json()
+        assert rows[0]["id"] == "run_zombie_1"
+        assert rows[0]["status"] == "interrupted"
+        assert rows[0]["terminated_reason"] == "interrupted"

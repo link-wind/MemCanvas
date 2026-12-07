@@ -204,11 +204,6 @@ export function TopBar() {
       dividerBefore: true,
     },
     {
-      value: "demo_research",
-      label: locale === "zh" ? "加载科研实验示例" : "Load Research Demo",
-      icon: <Sparkles size={13} aria-hidden="true" />,
-    },
-    {
       value: "toggle_minimap",
       label: showMiniMap
         ? locale === "zh"
@@ -250,7 +245,6 @@ export function TopBar() {
     else if (action === "open_workspace") void handleOpenWorkspace();
     else if (action === "bind_repo") openWorkspaceModal("repo");
     else if (action === "demo_media") void handleSeedDemo("media_app");
-    else if (action === "demo_research") void handleSeedDemo("scientific");
     else if (action === "toggle_minimap") toggleMiniMap();
     else if (action === "settings") openSettings();
     else if (action === "toggle_locale") toggleLocale();

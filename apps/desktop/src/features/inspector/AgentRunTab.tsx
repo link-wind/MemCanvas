@@ -12,7 +12,6 @@ import {
   Lock,
   Plus,
   Shield,
-  SlidersHorizontal,
   Sparkles,
   Square,
   Zap,
@@ -37,7 +36,6 @@ import {
 import { ApprovalReviewCard } from "./ApprovalReviewCard";
 import { CodeModeControls } from "./CodeModeControls";
 import { CodingSummaryCard, ManagedWorktrees } from "./CodingSummaryCard";
-import { CompilerLensTab } from "./CompilerLensTab";
 import { MarkdownView } from "./MarkdownView";
 import { QuestionOptionCard } from "./QuestionOptionCard";
 
@@ -70,7 +68,6 @@ export function AgentRunTab() {
   const selectedCodingAgent = useInspectorStore((s) => s.selectedCodingAgent);
   const liveCodingSummary = useInspectorStore((s) => s.liveCodingSummary);
   const permissionMode = useInspectorStore((s) => s.permissionMode);
-  const compilerLensOpen = useInspectorStore((s) => s.compilerLensOpen);
   const streamingText = useInspectorStore((s) => s.streamingText);
   const streamingReasoning = useInspectorStore((s) => s.streamingReasoning);
   const liveSteps = useInspectorStore((s) => s.liveSteps);
@@ -85,7 +82,6 @@ export function AgentRunTab() {
   const setAgentPrompt = useInspectorStore((s) => s.setAgentPrompt);
   const setPermissionMode = useInspectorStore((s) => s.setPermissionMode);
   const setCopilotMode = useInspectorStore((s) => s.setCopilotMode);
-  const setCompilerLensOpen = useInspectorStore((s) => s.setCompilerLensOpen);
   const setRightPanelMode = useInspectorStore((s) => s.setRightPanelMode);
   const setActiveRunIndex = useInspectorStore((s) => s.setActiveRunIndex);
   const startNewAgentDraft = useInspectorStore((s) => s.startNewAgentDraft);
@@ -94,7 +90,6 @@ export function AgentRunTab() {
   const cancelActiveRun = useInspectorStore((s) => s.cancelActiveRun);
   const respondApproval = useInspectorStore((s) => s.respondApproval);
   const answerQuestion = useInspectorStore((s) => s.answerQuestion);
-  const exportActiveRunOtlp = useInspectorStore((s) => s.exportActiveRunOtlp);
 
   const t = TRANSLATIONS[locale];
   const [promptExpanded, setPromptExpanded] = useState(false);
@@ -400,17 +395,6 @@ export function AgentRunTab() {
               }))}
             />
           )}
-          {!isCode && (
-            <IconButton
-              aria-label={t.compilerLens}
-              title={t.compilerLens}
-              size="sm"
-              active={compilerLensOpen}
-              onClick={() => setCompilerLensOpen(!compilerLensOpen)}
-            >
-              <SlidersHorizontal size={15} aria-hidden="true" />
-            </IconButton>
-          )}
         </div>
       </div>
 
@@ -451,12 +435,6 @@ export function AgentRunTab() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {header}
-      {/* On-Demand Context Compiler Lens Drawer */}
-      {!isCode && compilerLensOpen && (
-        <div className="max-h-[340px] shrink-0 overflow-y-auto border-b border-border-subtle bg-surface-subtle">
-          <CompilerLensTab />
-        </div>
-      )}
 
       {/* Single Clean Tab-Free Vertical Flow */}
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3.5">
@@ -508,10 +486,15 @@ export function AgentRunTab() {
                                 : ` · ${canvasChanges.total} changes`
                               : ""
                           }${
-                            activeRecord.result.terminated_reason &&
-                            activeRecord.result.terminated_reason !== "completed"
-                              ? ` · ${activeRecord.result.terminated_reason}`
-                              : ""
+                            activeRecord.status === "running"
+                              ? locale === "zh"
+                                ? " · 运行中"
+                                : " · running"
+                              : activeRecord.status === "failed"
+                                ? locale === "zh"
+                                  ? " · 失败"
+                                  : " · failed"
+                                : ""
                           }`
                         : ""}
                   </span>
@@ -551,9 +534,6 @@ export function AgentRunTab() {
                       : undefined
                   }
                   onFocusTool={focusFromToolArgs}
-                  onExportOtlp={
-                    !agentRunning && activeRecord ? () => void exportActiveRunOtlp() : undefined
-                  }
                 />
               </div>
             </details>
@@ -624,11 +604,48 @@ export function AgentRunTab() {
                 )}
               </div>
             ) : !agentRunning && activeRecord && (!codingSummary || activeRecord.status === "failed") ? (
-              <div className="rounded-md border border-warning-border bg-warning-bg px-3.5 py-2.5 text-xs text-warning-ink">
-                {locale === "zh"
-                  ? `本次运行已提前结束（${activeRecord.result.terminated_reason || "未生成总结"}），可点开上方步骤条查看详情或重新运行。`
-                  : `Run stopped early (${activeRecord.result.terminated_reason || "no summary"}).`}
-              </div>
+              activeRecord.status === "failed" ? (
+                <div className="rounded-md border border-danger-border bg-danger-bg px-3.5 py-2.5 text-xs text-danger-ink">
+                  {locale === "zh"
+                    ? `请求失败：${activeRecord.result.terminated_reason || "请检查模型配置或稍后重试"}`
+                    : `Request failed: ${activeRecord.result.terminated_reason || "check provider settings and retry"}`}
+                </div>
+              ) : activeRecord.status === "running" ? (
+                <div className="flex items-center justify-between gap-2 rounded-md border border-border-subtle bg-surface-subtle px-3.5 py-2.5 text-xs text-ink-secondary">
+                  <span>
+                    {locale === "zh"
+                      ? "该任务仍在后台等待或执行中。"
+                      : "This run is still active in the background."}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      const client = useWorkspaceStore.getState().client;
+                      if (client) {
+                        void client
+                          .cancelAgentRun(activeRecord.id)
+                          .then(() => {
+                            if (activeCanvasId) void loadCanvasRuns(activeCanvasId);
+                          })
+                          .catch(() => {});
+                      }
+                    }}
+                  >
+                    {locale === "zh" ? "停止" : "Stop"}
+                  </Button>
+                </div>
+              ) : activeRecord.status === "cancelled" || activeRecord.status === "interrupted" ? (
+                <div className="rounded-md border border-border-subtle bg-surface-subtle px-3.5 py-2 text-xs text-ink-muted">
+                  {locale === "zh" ? "本次对话已停止。" : "Conversation stopped."}
+                </div>
+              ) : displaySteps.some((s) => s.tool_calls.length > 0) ? (
+                <div className="rounded-md border border-border-subtle bg-surface-subtle px-3.5 py-2 text-xs text-ink-secondary">
+                  {locale === "zh"
+                    ? "已完成画布操作，可展开上方步骤查看详情。"
+                    : "Canvas updates completed. Expand the steps above for details."}
+                </div>
+              ) : null
             ) : null}
           </div>
         ) : !isCode ? (

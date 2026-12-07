@@ -48,7 +48,6 @@ export function CommandPalette() {
   const runTraceImpact = useCanvasStore((s) => s.runTraceImpact);
 
   const setRightPanelMode = useInspectorStore((s) => s.setRightPanelMode);
-  const setCompilerLensOpen = useInspectorStore((s) => s.setCompilerLensOpen);
 
   const t = TRANSLATIONS[locale];
   const [query, setQuery] = useState("");
@@ -92,6 +91,12 @@ export function CommandPalette() {
         run: () => openWorkspaceTreeModal(),
       },
       {
+        id: "act-import-repo",
+        label: locale === "zh" ? "导入已有项目 (.memcanvas/)" : "Import Existing Repo (.memcanvas/)",
+        group: locale === "zh" ? "工作区" : "Workspace",
+        run: () => openWorkspaceModal("import"),
+      },
+      {
         id: "act-bind-repo",
         label: locale === "zh" ? "绑定代码仓库" : "Bind Code Repository",
         group: locale === "zh" ? "工作区" : "Workspace",
@@ -109,16 +114,6 @@ export function CommandPalette() {
         group: locale === "zh" ? "面板" : "View",
         run: () => {
           setRightPanelMode("agent");
-          setRightSidebarOpen(true);
-        },
-      },
-      {
-        id: "act-tab-compiler",
-        label: t.compilerLens,
-        group: locale === "zh" ? "面板" : "View",
-        run: () => {
-          setRightPanelMode("agent");
-          setCompilerLensOpen(true);
           setRightSidebarOpen(true);
         },
       },
@@ -212,7 +207,6 @@ export function CommandPalette() {
     runTraceImpact,
     openCreateCanvasModal,
     setRightPanelMode,
-    setCompilerLensOpen,
     setRightSidebarOpen,
     setLeftTab,
     setLeftSidebarOpen,

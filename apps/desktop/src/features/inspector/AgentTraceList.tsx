@@ -2,7 +2,6 @@ import {
   ArrowRight,
   CheckCircle2,
   ChevronRight,
-  Download,
   FileCode2,
   FolderPlus,
   Loader2,
@@ -477,7 +476,6 @@ export function AgentProcessView({
   locale,
   costMeta,
   onFocusTool,
-  onExportOtlp,
 }: {
   steps: TraceStepView[];
   nodes: NodeModel[];
@@ -489,7 +487,6 @@ export function AgentProcessView({
     terminatedReason?: string;
   };
   onFocusTool: (args: Record<string, unknown>, toolName: string) => void;
-  onExportOtlp?: () => void;
 }) {
   const nodeTitleById = new Map(nodes.map((n) => [n.id, n.title]));
 
@@ -608,19 +605,8 @@ export function AgentProcessView({
       {costMeta && (
         <div className="flex items-center justify-between gap-2 border-t border-border-subtle pt-3 text-xs text-ink-muted">
           <span className="mc-tabular font-mono">
-            {costMeta.steps} steps · {(costMeta.tokens / 1000).toFixed(1)}k tok · $
-            {costMeta.costUsd.toFixed(4)}
+            {costMeta.steps} steps · {(costMeta.tokens / 1000).toFixed(1)}k tok
           </span>
-          {onExportOtlp && (
-            <button
-              type="button"
-              onClick={onExportOtlp}
-              className="inline-flex items-center gap-1 rounded-sm border border-border-subtle bg-surface px-2 py-1 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink-primary cursor-pointer"
-            >
-              <Download size={12} aria-hidden="true" />
-              <span>OTLP</span>
-            </button>
-          )}
         </div>
       )}
     </div>

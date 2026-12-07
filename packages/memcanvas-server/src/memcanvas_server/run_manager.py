@@ -364,8 +364,8 @@ class RunManager:
         model: str,
         provider_name: str = "magpie",
         reasoning_effort: str | None = None,
-        working_budget: int = 800,
-        max_steps: int = 16,
+        working_budget: int = 2400,
+        max_steps: int = 32,
         query: str | None = None,
         permission_mode: str = "auto",
         require_approval_for: list[str] | None = None,
@@ -541,7 +541,7 @@ class RunManager:
                     initial_images=initial_images or None,
                     working_budget=working_budget,
                     max_steps=max_steps,
-                    max_total_tokens=max(400_000, max_steps * 40_000),
+                    max_total_tokens=None,
                     conversation_history=prior_history,
                     workspace_memory_text=workspace_memory,
                     cancel_event=active.cancel_event,
@@ -775,6 +775,43 @@ class RunManager:
                 }
             )
 
+    async def subscribe_sse(
+        self, run_id: str, *, heartbeat_seconds: float = 15.0
+    ) -> AsyncIterator[AgentEvent | None]:
+        """Yield AgentEvents with periodic None heartbeats so idle SSE streams stay alive."""
+        active = self._active.get(run_id)
+        if active is None:
+            return
+        queue: asyncio.Queue[tuple[int, AgentEvent] | None] = asyncio.Queue()
+        if not active.done:
+            active.subscribers.add(queue)
+        last_yielded_seq = 0
+        try:
+            for seq, past in list(active.event_log):
+                last_yielded_seq = seq
+                yield past
+            if active.done:
+                return
+            while True:
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=heartbeat_seconds)
+                except TimeoutError:
+                    if active.done:
+                        break
+                    yield None
+                    continue
+                if item is None:
+                    break
+                seq, ev = item
+                if seq <= last_yielded_seq:
+                    continue
+                last_yielded_seq = seq
+                yield ev
+        finally:
+            active.subscribers.discard(queue)
+            if active.done:
+                self._prune_completed_runs()
+
     async def subscribe(self, run_id: str) -> AsyncIterator[AgentEvent]:
         active = self._active.get(run_id)
         if active is None:
@@ -817,6 +854,10 @@ class RunManager:
                 if active.done or active.cancel_event.is_set():
                     self._active.pop(rid, None)
         return cancelled
+
+    def is_run_active(self, run_id: str) -> bool:
+        active = self._active.get(run_id)
+        return active is not None and not active.done
 
     def is_coding_run_active(self, run_id: str) -> bool:
         active = self._active.get(run_id)

@@ -1410,7 +1410,10 @@ def create_app(
 
     def _sse_run(run_id: str) -> StreamingResponse:
         async def _event_generator() -> AsyncIterator[str]:
-            async for event in state.run_manager.subscribe(run_id):
+            async for event in state.run_manager.subscribe_sse(run_id, heartbeat_seconds=15.0):
+                if event is None:
+                    yield ": keepalive\n\n"
+                    continue
                 data = json.dumps(event.model_dump(mode="json"), ensure_ascii=False)
                 yield f"event: {event.event_type}\ndata: {data}\n\n"
 
@@ -1455,7 +1458,14 @@ def create_app(
     @app.get("/api/canvases/{canvas_id}/agent/runs")
     def list_canvas_agent_runs(canvas_id: str, limit: int = 20) -> list[dict[str, Any]]:
         runs = state.workspace.runs.list_runs(canvas_id=canvas_id, limit=limit)
-        return [r.model_dump(mode="json") for r in runs]
+        payload: list[dict[str, Any]] = []
+        for r in runs:
+            item = r.model_dump(mode="json")
+            if item.get("status") == "running" and not state.run_manager.is_run_active(r.id):
+                item["status"] = "interrupted"
+                item["terminated_reason"] = item.get("terminated_reason") or "interrupted"
+            payload.append(item)
+        return payload
 
     @app.get("/api/agent/runs/{run_id}")
     def get_agent_run_detail(run_id: str) -> dict[str, Any]:

@@ -42,6 +42,7 @@ export function App() {
 
   const resetForContextSwitch = useInspectorStore((s) => s.resetForContextSwitch);
   const openCommandPalette = useModalStore((s) => s.openCommandPalette);
+  const openWorkspaceModal = useModalStore((s) => s.openWorkspaceModal);
 
   const prevWorkspaceDirRef = useRef<string | null>(null);
   const prevCanvasIdRef = useRef<string | null>(null);
@@ -148,6 +149,13 @@ export function App() {
                       <Button
                         variant="primary"
                         size="md"
+                        onClick={() => openWorkspaceModal("import")}
+                      >
+                        {locale === "zh" ? "导入已有项目 (.memcanvas/)" : "Import Existing Repo"}
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="md"
                         onClick={async () => {
                           try {
                             const defaultId = await seedDemo("media_app");
@@ -159,20 +167,6 @@ export function App() {
                       >
                         <Sparkles size={14} aria-hidden="true" />
                         {locale === "zh" ? "加载音视频 App 架构示例" : "Load Media App Demo"}
-                      </Button>
-                      <Button
-                        variant="secondary"
-                        size="md"
-                        onClick={async () => {
-                          try {
-                            const defaultId = await seedDemo("scientific");
-                            if (defaultId) await selectCanvas(defaultId);
-                          } catch (err) {
-                            pushToast(err instanceof Error ? err.message : String(err), "error");
-                          }
-                        }}
-                      >
-                        {locale === "zh" ? "加载科研实验示例" : "Load Research Demo"}
                       </Button>
                     </div>
                   }

@@ -2,7 +2,6 @@ import {
   BookText,
   ChevronRight,
   Code2,
-  Download,
   FileText,
   GitBranch,
   Globe,
@@ -43,11 +42,8 @@ export function CorpusProvenanceTab() {
   const searchCorpus = useInspectorStore((s) => s.searchCorpus);
   const uploadDocument = useInspectorStore((s) => s.uploadDocument);
   const uploadWorkspaceArtifact = useInspectorStore((s) => s.uploadWorkspaceArtifact);
-  const ingestArxiv = useInspectorStore((s) => s.ingestArxiv);
 
   const t = TRANSLATIONS[locale];
-  const [arxivId, setArxivId] = useState("");
-  const [fetchingArxiv, setFetchingArxiv] = useState(false);
   const [provenanceView, setProvenanceView] = useState<"text" | "pdf">("text");
   const [previewPdfDocId, setPreviewPdfDocId] = useState<string | null>(null);
 
@@ -75,14 +71,6 @@ export function CorpusProvenanceTab() {
     }
     return items;
   }, [detail]);
-
-  const handleFetchArxiv = async () => {
-    if (!arxivId.trim()) return;
-    setFetchingArxiv(true);
-    const ok = await ingestArxiv(arxivId);
-    setFetchingArxiv(false);
-    if (ok) setArxivId("");
-  };
 
   return (
     <div className="flex-1 overflow-y-auto divide-y divide-border-subtle">
@@ -263,7 +251,7 @@ export function CorpusProvenanceTab() {
         <details className="mc-disclosure rounded-sm border border-border-subtle bg-surface-subtle">
           <summary className="flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium text-ink-secondary hover:text-ink-primary">
             <ChevronRight size={13} className="mc-chevron shrink-0 text-ink-muted" aria-hidden="true" />
-            <span>{locale === "zh" ? "导入 PDF / MD / arXiv" : "Import PDF / MD / arXiv"}</span>
+            <span>{locale === "zh" ? "导入本地文档 (PDF / MD / TXT)" : "Import Local Docs (PDF / MD / TXT)"}</span>
           </summary>
           <div className="space-y-2 border-t border-border-subtle bg-surface p-2.5">
             <label className="flex h-8 w-full cursor-pointer items-center justify-center gap-1.5 rounded-sm border border-dashed border-border-default bg-surface-subtle text-xs font-medium text-ink-secondary hover:border-border-strong hover:text-ink-primary">
@@ -282,23 +270,6 @@ export function CorpusProvenanceTab() {
                 }}
               />
             </label>
-            <div className="flex items-center gap-1">
-              <Input
-                value={arxivId}
-                onChange={(e) => setArxivId(e.target.value)}
-                placeholder="arXiv ID"
-                className="h-7 text-xs"
-              />
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={fetchingArxiv || !arxivId.trim()}
-                onClick={() => void handleFetchArxiv()}
-                className="px-2"
-              >
-                <Download size={12} aria-hidden="true" />
-              </Button>
-            </div>
           </div>
         </details>
 
