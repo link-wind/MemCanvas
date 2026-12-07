@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import subprocess
 import sys
@@ -13,11 +14,13 @@ import pytest
 from fastapi.testclient import TestClient
 from memcanvas import cli as memcanvas_cli
 from memcanvas.engine.repo_sync import find_project_workspace, scan_repository
+from memcanvas.runtime import ChatMessage, LLMResponse, ToolCall, ToolSpec
 from memcanvas.workspace import MemCanvasWorkspace
 from memcanvas_mcp import MemCanvasMCPServer
 from memcanvas_mcp.cli import resolve_default_workspace
 from memcanvas_server import create_app
 from memcanvas_server import main as server_main
+from memcanvas_server.toolsets import build_desktop_acquisition_tools
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -224,3 +227,151 @@ def test_mcp_init_repo_and_dot_memcanvas_autodiscovery(tmp_path: Path) -> None:
         assert resolve_default_workspace(repo / "src" / "auth") == ws_dir
     finally:
         server.workspace.close()
+
+
+def test_repo_inspection_tools_and_safety_guards(tmp_path: Path) -> None:
+    ws_root = tmp_path / "ws_root"
+    repo = _make_mid_dev_repo(tmp_path / "code" / "inspect-proj")
+    (repo / ".env").write_text("SECRET_TOKEN=super-secret-value\n", encoding="utf-8")
+    (repo / ".env.example").write_text("SECRET_TOKEN=placeholder\n", encoding="utf-8")
+    (repo / "cert.pem").write_text("PRIVATE KEY\n", encoding="utf-8")
+    (repo / "binary.dat").write_bytes(b"\x89PNG\x00\x00binary")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("do not leak\n", encoding="utf-8")
+    (repo / "escape_link.txt").symlink_to(outside)
+
+    app = create_app(ws_root / "default", workspaces_root=ws_root, allow_any_workspace=True)
+    with TestClient(app):
+        state = app.state.memcanvas
+        state.import_repo_workspace(repo, workspace_strategy="in_repo")
+        tools = {
+            tool.spec.name: tool.handler
+            for tool in build_desktop_acquisition_tools(state)
+        }
+
+        listing = tools["list_repo_files"]("human", {})
+        assert "README.md" in listing["key_docs"]
+        assert "src/auth/tokens.py" in listing["files"]
+        assert ".env.example" in listing["files"]
+        assert ".env" not in listing["files"]
+        assert "cert.pem" not in listing["files"]
+        assert "escape_link.txt" not in listing["files"]
+
+        readme = tools["read_repo_file"]("human", {"path": "README.md"})
+        assert readme["path"] == "README.md"
+        assert "Billing Service" in readme["content"]
+        assert readme["line_start"] == 1
+
+        example_env = tools["read_repo_file"]("human", {"path": ".env.example"})
+        assert "placeholder" in example_env["content"]
+
+        for blocked in (".env", "cert.pem", "../outside.txt", "escape_link.txt"):
+            with pytest.raises(PermissionError):
+                tools["read_repo_file"]("human", {"path": blocked})
+
+        with pytest.raises(ValueError, match="binary"):
+            tools["read_repo_file"]("human", {"path": "binary.dat"})
+
+        hits = tools["search_repo_code"]("human", {"query": "TokenVerifier"})
+        assert any(h["path"] == "src/auth/tokens.py" for h in hits["hits"])
+        secret_hits = tools["search_repo_code"]("human", {"query": "super-secret-value"})
+        assert secret_hits["hits"] == []
+
+
+def test_ai_onboarding_agent_reads_repo_and_enriches_canvas(tmp_path: Path) -> None:
+    ws_root = tmp_path / "ws_root"
+    repo = _make_mid_dev_repo(tmp_path / "code" / "ai-onboard-proj")
+    app = create_app(ws_root / "default", workspaces_root=ws_root, allow_any_workspace=True)
+
+    with TestClient(app):
+        state = app.state.memcanvas
+        imported = state.import_repo_workspace(repo, workspace_strategy="in_repo")
+        canvas_id = imported["init"]["canvas_id"]
+        onboarding_prompt = imported["init"]["suggested_onboarding_prompt"]
+        assert "list_repo_files" in onboarding_prompt
+        assert "read_repo_file" in onboarding_prompt
+
+        step_counter = {"n": 0}
+        seen_tools: list[str] = []
+
+        class _OnboardingMockProvider:
+            model = "onboard-mock"
+
+            def generate(
+                self,
+                messages: list[ChatMessage],
+                tools: list[ToolSpec],
+                *,
+                temperature: float = 0.0,
+            ) -> LLMResponse:
+                seen_tools[:] = [t.name for t in tools]
+                step_counter["n"] += 1
+                n = step_counter["n"]
+                if n == 1:
+                    return LLMResponse(
+                        content="Listing repository structure.",
+                        tool_calls=[
+                            ToolCall(id="c1", name="list_repo_files", arguments={}),
+                            ToolCall(
+                                id="c2",
+                                name="read_repo_file",
+                                arguments={"path": "README.md"},
+                            ),
+                        ],
+                    )
+                if n == 2:
+                    return LLMResponse(
+                        content="Recording architecture decision and memory rule.",
+                        tool_calls=[
+                            ToolCall(
+                                id="c3",
+                                name="mutate_graph",
+                                arguments={
+                                    "canvas_id": canvas_id,
+                                    "upsert_nodes": [
+                                        {
+                                            "kind": "decision",
+                                            "title": "Webhook Signature Verification",
+                                            "content": (
+                                                "Verify HMAC signatures via src/auth "
+                                                "before invoicing."
+                                            ),
+                                            "progress": "verified",
+                                        }
+                                    ],
+                                },
+                            ),
+                            ToolCall(
+                                id="c4",
+                                name="remember_preference",
+                                arguments={
+                                    "category": "Architecture",
+                                    "note": "Billing checkout depends on auth token verification.",
+                                },
+                            ),
+                        ],
+                    )
+                return LLMResponse(content="Finished AI onboarding analysis.")
+
+        async def _run() -> str:
+            run_id = state.run_manager.start_run(
+                canvas_id=canvas_id,
+                actor_id="human",
+                prompt=onboarding_prompt,
+                model="onboard-mock",
+                permission_mode="auto",
+                max_steps=8,
+                provider_override=_OnboardingMockProvider(),
+            )
+            async for _ in state.run_manager.subscribe(run_id):
+                pass
+            return run_id
+
+        run_id = asyncio.run(_run())
+        rec = state.workspace.runs.get_run(run_id)
+        assert rec.status == "completed"
+        assert {"list_repo_files", "read_repo_file", "search_repo_code"} <= set(seen_tools)
+        nodes = state.workspace.store.list_working_nodes(canvas_id)
+        assert any(node.title == "Webhook Signature Verification" for node in nodes)
+        memory_text = (repo / ".memcanvas" / "MEMORY.md").read_text(encoding="utf-8")
+        assert "Billing checkout depends on auth token verification." in memory_text

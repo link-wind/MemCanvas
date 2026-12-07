@@ -11,6 +11,7 @@ import subprocess
 import threading
 import time
 import uuid
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -19,8 +20,9 @@ from memcanvas.domain.models import Attachment
 from memcanvas.engine.artifacts import (
     default_allowed_code_roots,
     hydrate_code_ref_attachment,
+    load_workspace_repo_root,
 )
-from memcanvas.engine.repo_sync import analyze_canvas_drift
+from memcanvas.engine.repo_sync import analyze_canvas_drift, read_workspace_meta
 from memcanvas.runtime.protocol import ToolSpec
 from memcanvas.runtime.toolsets import RegisteredTool
 
@@ -31,6 +33,97 @@ if TYPE_CHECKING:
     from memcanvas_server.state import ServerState
 
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_REPO_IGNORED_DIRS = frozenset(
+    {
+        ".cache",
+        ".git",
+        ".memcanvas",
+        ".mypy_cache",
+        ".next",
+        ".nuxt",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".venv",
+        "__pycache__",
+        "build",
+        "dist",
+        "node_modules",
+        "target",
+        "venv",
+    }
+)
+_SECRET_FILENAMES = frozenset({"id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"})
+_SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks")
+_SAFE_ENV_SUFFIXES = (".example", ".sample", ".template", ".dist")
+_KEY_DOC_NAMES = frozenset(
+    {
+        "README.md",
+        "PROJECT_GOALS.md",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "ARCHITECTURE.md",
+        "pyproject.toml",
+        "package.json",
+        "Cargo.toml",
+        "go.mod",
+    }
+)
+_MAX_REPO_READ_BYTES = 2 * 1024 * 1024
+_MAX_REPO_SEARCH_FILE_BYTES = 256 * 1024
+_MAX_REPO_SEARCH_FILES = 400
+
+
+def _is_secret_repo_path(rel_posix: str) -> bool:
+    name = Path(rel_posix).name.lower()
+    if name == ".env" or (name.startswith(".env.") and not name.endswith(_SAFE_ENV_SUFFIXES)):
+        return True
+    if name in _SECRET_FILENAMES or name.endswith(_SECRET_SUFFIXES):
+        return True
+    return False
+
+
+def _is_repo_ignored(rel_posix: str, ignored_globs: list[str]) -> bool:
+    return any(
+        fnmatchcase(rel_posix, glob) or rel_posix == glob.removesuffix("/**")
+        for glob in ignored_globs
+    )
+
+
+def _repo_ignored_globs(workspace_dir: Path) -> list[str]:
+    meta = read_workspace_meta(workspace_dir)
+    repo = meta.get("repo")
+    if isinstance(repo, dict) and isinstance(repo.get("ignored_globs"), list):
+        return [str(g) for g in repo["ignored_globs"] if isinstance(g, str)]
+    return []
+
+
+def _resolve_bound_repo(state: ServerState, workspace_dir: Path) -> Path:
+    state._require_repo_in_scope(workspace_dir)
+    repo_root = load_workspace_repo_root(workspace_dir)
+    if repo_root is None:
+        raise ValueError("No code repository is bound to this workspace.")
+    return repo_root
+
+
+def _resolve_repo_path(repo_root: Path, raw_path: str, *, allow_root: bool = False) -> Path:
+    cleaned = (raw_path or "").strip()
+    if not cleaned or cleaned in {".", "./"}:
+        if allow_root:
+            return repo_root
+        raise ValueError("Provide a repository-relative file path.")
+    candidate = Path(cleaned)
+    if candidate.is_absolute():
+        raise ValueError("Path must be relative to the bound repository root.")
+    resolved = (repo_root / candidate).resolve()
+    if not resolved.is_relative_to(repo_root):
+        raise PermissionError(f"Path '{raw_path}' escapes the bound repository root.")
+    if resolved != repo_root:
+        rel_posix = resolved.relative_to(repo_root).as_posix()
+        if _is_secret_repo_path(rel_posix):
+            raise PermissionError(f"Reading secret file '{rel_posix}' is blocked for safety.")
+    return resolved
+
+
 _GH_TOKEN_LOCK = threading.Lock()
 _GH_TOKEN_CACHE: tuple[bool, str | None] = (False, None)
 _GH_SEARCH_CACHE_LOCK = threading.Lock()
@@ -459,6 +552,178 @@ def build_desktop_acquisition_tools(
     def _sync_drift(agent_id: str, args: dict[str, Any]) -> dict[str, Any]:
         return analyze_canvas_drift(bound_ws, bound_dir, agent_id, str(args["canvas_id"]))
 
+    def _list_repo_files(_agent_id: str, args: dict[str, Any]) -> dict[str, Any]:
+        repo_root = _resolve_bound_repo(state, bound_dir)
+        subpath = str(args.get("subpath") or "").strip()
+        start = _resolve_repo_path(repo_root, subpath, allow_root=True)
+        if not start.is_dir():
+            raise ValueError(f"Directory does not exist in repository: {subpath or '.'}")
+        max_entries = max(1, min(300, int(args.get("max_entries", 120))))
+        ignored_globs = _repo_ignored_globs(bound_dir)
+        directories: list[str] = []
+        files: list[str] = []
+        key_docs: list[str] = []
+        truncated = False
+
+        if start == repo_root:
+            for doc_name in sorted(_KEY_DOC_NAMES):
+                candidate = repo_root / doc_name
+                if candidate.is_file() and not candidate.is_symlink():
+                    key_docs.append(doc_name)
+
+        for current, dirs, names in os.walk(start, followlinks=False):
+            cur_dir = Path(current)
+            filtered_dirs: list[str] = []
+            for dname in sorted(dirs):
+                if dname in _REPO_IGNORED_DIRS:
+                    continue
+                dpath = cur_dir / dname
+                if dpath.is_symlink():
+                    continue
+                rel = dpath.relative_to(repo_root).as_posix()
+                if _is_repo_ignored(rel, ignored_globs):
+                    continue
+                filtered_dirs.append(dname)
+                if len(directories) + len(files) < max_entries:
+                    directories.append(rel + "/")
+                else:
+                    truncated = True
+            dirs[:] = filtered_dirs
+
+            for fname in sorted(names):
+                fpath = cur_dir / fname
+                if fpath.is_symlink():
+                    continue
+                rel = fpath.relative_to(repo_root).as_posix()
+                if _is_secret_repo_path(rel) or _is_repo_ignored(rel, ignored_globs):
+                    continue
+                if len(directories) + len(files) >= max_entries:
+                    truncated = True
+                    break
+                files.append(rel)
+            if truncated:
+                break
+
+        rel_sub = "" if start == repo_root else start.relative_to(repo_root).as_posix()
+        return {
+            "repo_name": repo_root.name,
+            "subpath": rel_sub or ".",
+            "key_docs": key_docs,
+            "directories": directories,
+            "files": files,
+            "truncated": truncated,
+        }
+
+    def _read_repo_file(_agent_id: str, args: dict[str, Any]) -> dict[str, Any]:
+        repo_root = _resolve_bound_repo(state, bound_dir)
+        raw_path = str(args["path"])
+        target = _resolve_repo_path(repo_root, raw_path, allow_root=False)
+        if not target.is_file():
+            raise ValueError(f"File not found in repository: {raw_path}")
+        size = target.stat().st_size
+        if size > _MAX_REPO_READ_BYTES:
+            raise ValueError(f"File '{raw_path}' exceeds 2 MiB read limit.")
+        raw_bytes = target.read_bytes()
+        if b"\x00" in raw_bytes[:8192]:
+            raise ValueError(f"File '{raw_path}' appears to be binary.")
+        lines = raw_bytes.decode("utf-8", errors="replace").splitlines()
+        total_lines = len(lines)
+        line_start = max(1, int(args.get("line_start") or 1))
+        raw_end = args.get("line_end")
+        default_end = line_start + 239
+        line_end = min(
+            total_lines,
+            max(line_start, int(raw_end) if raw_end is not None else default_end),
+        )
+        max_chars = max(500, min(20000, int(args.get("max_chars") or 8000)))
+        selected = lines[line_start - 1 : line_end] if total_lines > 0 else []
+        numbered_lines: list[str] = []
+        used_chars = 0
+        truncated = line_end < total_lines
+        actual_end = line_start - 1
+        for idx, line in enumerate(selected, start=line_start):
+            formatted = f"{idx}: {line}"
+            if used_chars + len(formatted) + 1 > max_chars and numbered_lines:
+                truncated = True
+                break
+            numbered_lines.append(formatted)
+            used_chars += len(formatted) + 1
+            actual_end = idx
+        rel_posix = target.relative_to(repo_root).as_posix()
+        return {
+            "path": rel_posix,
+            "line_start": line_start if total_lines > 0 else 0,
+            "line_end": max(line_start, actual_end) if total_lines > 0 else 0,
+            "total_lines": total_lines,
+            "truncated": truncated,
+            "content": "\n".join(numbered_lines),
+        }
+
+    def _search_repo_code(_agent_id: str, args: dict[str, Any]) -> dict[str, Any]:
+        repo_root = _resolve_bound_repo(state, bound_dir)
+        query = str(args.get("query") or "").strip()
+        if not query:
+            raise ValueError("Provide a non-empty search query.")
+        subpath = str(args.get("subpath") or "").strip()
+        start = _resolve_repo_path(repo_root, subpath, allow_root=True)
+        if not start.is_dir():
+            raise ValueError(f"Directory does not exist in repository: {subpath or '.'}")
+        max_hits = max(1, min(50, int(args.get("max_hits") or 25)))
+        ignored_globs = _repo_ignored_globs(bound_dir)
+        needle = query.lower()
+        hits: list[dict[str, Any]] = []
+        scanned = 0
+        truncated = False
+
+        for current, dirs, names in os.walk(start, followlinks=False):
+            cur_dir = Path(current)
+            dirs[:] = [
+                dname
+                for dname in sorted(dirs)
+                if dname not in _REPO_IGNORED_DIRS
+                and not (cur_dir / dname).is_symlink()
+                and not _is_repo_ignored(
+                    (cur_dir / dname).relative_to(repo_root).as_posix(), ignored_globs
+                )
+            ]
+            for fname in sorted(names):
+                if scanned >= _MAX_REPO_SEARCH_FILES or len(hits) >= max_hits:
+                    truncated = True
+                    break
+                fpath = cur_dir / fname
+                if fpath.is_symlink():
+                    continue
+                rel = fpath.relative_to(repo_root).as_posix()
+                if _is_secret_repo_path(rel) or _is_repo_ignored(rel, ignored_globs):
+                    continue
+                try:
+                    if fpath.stat().st_size > _MAX_REPO_SEARCH_FILE_BYTES:
+                        continue
+                    raw = fpath.read_bytes()
+                except OSError:
+                    continue
+                if b"\x00" in raw[:4096]:
+                    continue
+                scanned += 1
+                text = raw.decode("utf-8", errors="replace")
+                if needle not in text.lower():
+                    continue
+                for lineno, line in enumerate(text.splitlines(), start=1):
+                    if needle in line.lower():
+                        hits.append({"path": rel, "line": lineno, "text": line.strip()[:220]})
+                        if len(hits) >= max_hits:
+                            truncated = True
+                            break
+            if truncated:
+                break
+
+        return {
+            "query": query,
+            "hits": hits,
+            "scanned_files": scanned,
+            "truncated": truncated,
+        }
+
     def _ask_user_fallback(_agent_id: str, args: dict[str, Any]) -> dict[str, Any]:
         return {
             "answers": [],
@@ -468,6 +733,75 @@ def build_desktop_acquisition_tools(
         }
 
     return [
+        RegisteredTool(
+            spec=ToolSpec(
+                name="list_repo_files",
+                description=(
+                    "List directories, source files, and key project docs (README, manifests, "
+                    "AGENTS.md/CLAUDE.md) inside the bound code repository."
+                ),
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "subpath": {
+                            "type": "string",
+                            "description": "Optional repository-relative subdirectory to inspect.",
+                        },
+                        "max_entries": {"type": "integer", "default": 120},
+                    },
+                },
+            ),
+            handler=_list_repo_files,
+            mutating=False,
+            category="repo",
+        ),
+        RegisteredTool(
+            spec=ToolSpec(
+                name="read_repo_file",
+                description=(
+                    "Read a bounded line slice from a text file in the bound code repository "
+                    "(e.g. README.md, manifests, architecture docs, or module source files). "
+                    "Secret files like .env are automatically blocked."
+                ),
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Repository-relative file path.",
+                        },
+                        "line_start": {"type": "integer", "default": 1},
+                        "line_end": {"type": "integer"},
+                        "max_chars": {"type": "integer", "default": 8000},
+                    },
+                    "required": ["path"],
+                },
+            ),
+            handler=_read_repo_file,
+            mutating=False,
+            category="repo",
+        ),
+        RegisteredTool(
+            spec=ToolSpec(
+                name="search_repo_code",
+                description=(
+                    "Search for a case-insensitive text pattern across source and documentation "
+                    "files in the bound code repository to trace symbols, configs, or call sites."
+                ),
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "subpath": {"type": "string"},
+                        "max_hits": {"type": "integer", "default": 25},
+                    },
+                    "required": ["query"],
+                },
+            ),
+            handler=_search_repo_code,
+            mutating=False,
+            category="repo",
+        ),
         RegisteredTool(
             spec=ToolSpec(
                 name="sync_drift",

@@ -91,6 +91,10 @@ interface InspectorState {
   askAgentAboutNode: (nodeTitle: string, nodeId: string) => void;
   sendNodeToCodeAgent: (nodeTitle: string, nodeId: string) => void;
   prepareAgentSyncPrompt: (prompt: string) => void;
+  startProjectAiAnalysis: (
+    prompt: string,
+    opts?: { permissionMode?: AgentPermissionMode; maxSteps?: number }
+  ) => Promise<void>;
   startNewAgentDraft: () => void;
   setCompilerLensOpen: (open: boolean) => void;
   setCompileQuery: (query: string) => void;
@@ -124,7 +128,7 @@ interface InspectorState {
   } | null>;
   ingestArxiv: (arxivId: string) => Promise<boolean>;
   loadCanvasRuns: (canvasId: string, terminalRecord?: AgentRunRecord) => Promise<void>;
-  runAgent: () => Promise<void>;
+  runAgent: (opts?: { maxSteps?: number }) => Promise<void>;
   cancelActiveRun: () => Promise<void>;
   respondApproval: (
     approved: boolean,
@@ -231,6 +235,21 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
       agentPrompt,
     });
     useWorkspaceStore.getState().setRightSidebarOpen(true);
+  },
+
+  startProjectAiAnalysis: async (agentPrompt, opts) => {
+    get().setCompilerLensOpen(false);
+    set({
+      rightPanelMode: "agent",
+      copilotMode: "architect",
+      draftMode: true,
+      permissionMode: opts?.permissionMode ?? "auto",
+      allowDangerousAuto: false,
+      focusedCodingNodeId: null,
+      agentPrompt,
+    });
+    useWorkspaceStore.getState().setRightSidebarOpen(true);
+    await get().runAgent({ maxSteps: opts?.maxSteps ?? 16 });
   },
 
   startNewAgentDraft: () => {
@@ -474,7 +493,7 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
     }
   },
 
-  runAgent: async () => {
+  runAgent: async (opts) => {
     const {
       client, workspace, codingAgents, models, selectedProvider, locale, pushToast,
       refreshRepoStatus, refreshWorkspaceLists, refreshWorktrees,
@@ -494,14 +513,23 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
     const defaultModelForProvider =
       selectedProvider === "openai"
         ? "gpt-4o-mini"
-        : selectedProvider === "deepseek"
-          ? "deepseek-chat"
-          : "deepseek-v3.2";
+        : selectedProvider === "anthropic"
+          ? "claude-sonnet-4-5"
+          : selectedProvider === "gemini"
+            ? "gemini-2.5-flash"
+            : selectedProvider === "deepseek"
+              ? "deepseek-chat"
+              : "deepseek-v3.2";
     const fallbackModel =
       models.find((m) => m.tool_call)?.id || models[0]?.id || defaultModelForProvider;
+    const trimmedModel = draft.selectedModel.trim();
+    const validSelectedModel =
+      trimmedModel && (models.length === 0 || models.some((m) => m.id === trimmedModel))
+        ? trimmedModel
+        : "";
     const model = isCode
       ? draft.codingModel.trim() || draft.selectedCodingAgent
-      : draft.selectedModel.trim() || fallbackModel;
+      : validSelectedModel || fallbackModel;
 
     set({
       agentRunning: true,
@@ -723,6 +751,7 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
           provider: selectedProvider,
           model,
           working_budget: draft.compileBudget,
+          max_steps: opts?.maxSteps,
           permission_mode: draft.permissionMode,
           skill_id: draft.selectedSkillId || null,
           include_history: true,
@@ -744,7 +773,7 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
       }
     } catch (err) {
       if (!streamAbort.signal.aborted) {
-        if (isCode && !get().activeRunId && !get().agentPrompt) {
+        if (!get().activeRunId && !get().agentPrompt) {
           set({ agentPrompt: prompt, draftMode: true });
         }
         pushToast(err instanceof Error ? err.message : String(err), "error");

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MemCanvasApiClient } from "../../api/client";
 import type { CanvasModel, InitFromRepoResponse, RepoStatusResponse, WorkspaceInfo } from "../../api/types";
 import { useCanvasStore } from "../../stores/useCanvasStore";
+import { useInspectorStore } from "../../stores/useInspectorStore";
 import { useModalStore } from "../../stores/useModalStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import { WorkspaceModal } from "./WorkspaceModal";
@@ -61,6 +62,8 @@ describe("WorkspaceModal repository tab", () => {
     getCanvasDetail: vi.fn(),
     listCanvasEvents: vi.fn(),
     lintCanvas: vi.fn(),
+    listModels: vi.fn(),
+    streamAgent: vi.fn(),
   };
 
   afterEach(cleanup);
@@ -72,7 +75,10 @@ describe("WorkspaceModal repository tab", () => {
     ]) list.mockResolvedValue([]);
     client.getRepoStatus.mockResolvedValue(repoStatus);
     client.lintCanvas.mockResolvedValue(null);
+    client.listModels.mockResolvedValue({ models: [] });
+    client.streamAgent.mockResolvedValue(undefined);
     useCanvasStore.setState(useCanvasStore.getInitialState(), true);
+    useInspectorStore.setState(useInspectorStore.getInitialState(), true);
     useWorkspaceStore.setState({
       ...useWorkspaceStore.getInitialState(),
       workspace,
@@ -164,7 +170,7 @@ describe("WorkspaceModal repository tab", () => {
     expect(screen.getByRole("tab", { name: "Bind Repo" })).toHaveAttribute("aria-selected", "true");
   });
 
-  it("imports an existing project into in-repo .memcanvas/ in one step and prepares onboarding prompt", async () => {
+  it("imports an existing project into .memcanvas/ and auto-runs AI analysis when a provider is configured", async () => {
     const importedWs: WorkspaceInfo = {
       workspace_dir: `${repoDir}/.memcanvas`,
       name: "audio-player",
@@ -190,6 +196,28 @@ describe("WorkspaceModal repository tab", () => {
     client.getCanvasDetail.mockResolvedValue({
       canvas, nodes: [], edges: [], imports: [], imported_capsules: {}, view_states: [],
     });
+    useWorkspaceStore.setState({
+      providers: [
+        {
+          name: "anthropic",
+          adapter: "anthropic",
+          base_url: "https://api.anthropic.com",
+          configured: true,
+          source: "builtin",
+          has_override_key: true,
+        },
+      ],
+      selectedProvider: "anthropic",
+      models: [
+        {
+          id: "claude-sonnet-4-5",
+          display_name: "Claude Sonnet 4.5",
+          tool_call: true,
+          reasoning: true,
+          reasoning_levels: [],
+        },
+      ],
+    });
 
     useModalStore.getState().openWorkspaceModal("import");
     const { container } = render(<WorkspaceModal />);
@@ -202,7 +230,7 @@ describe("WorkspaceModal repository tab", () => {
     expect(dialogBody?.className).not.toMatch(/\bflex-1\b/);
 
     fireEvent.change(screen.getByLabelText("Existing project folder"), { target: { value: repoDir } });
-    fireEvent.click(screen.getByRole("button", { name: "Initialize & Open" }));
+    fireEvent.click(screen.getByRole("button", { name: "Initialize & Run AI Analysis" }));
 
     await waitFor(() => expect(useModalStore.getState().workspaceModalOpen).toBe(false));
     expect(client.importRepo).toHaveBeenCalledWith({
@@ -212,9 +240,58 @@ describe("WorkspaceModal repository tab", () => {
       write_agent_guides: false,
     });
     expect(useCanvasStore.getState().detail?.canvas).toEqual(canvas);
-    expect(useWorkspaceStore.getState().pushToast).toHaveBeenCalledWith(
-      'Initialized "audio-player" · 3 nodes seeded',
-      "success"
+    await waitFor(() => expect(client.streamAgent).toHaveBeenCalledTimes(1));
+    expect(client.streamAgent).toHaveBeenCalledWith(
+      canvas.id,
+      expect.objectContaining({
+        prompt: "Deep onboard audio-player modules.",
+        provider: "anthropic",
+        model: "claude-sonnet-4-5",
+        permission_mode: "auto",
+        max_steps: 16,
+      }),
+      expect.any(Function),
+      expect.any(AbortSignal),
     );
+  });
+
+  it("guides user to configure AI and falls back to prefilled prompt when no provider key is set", async () => {
+    const importedWs: WorkspaceInfo = {
+      workspace_dir: `${repoDir}/.memcanvas`,
+      name: "audio-player",
+      canvas_count: 1,
+      capsule_count: 0,
+      repo_root: repoDir,
+    };
+    client.importRepo.mockResolvedValue({
+      ...importedWs,
+      init: {
+        canvas_id: canvas.id,
+        canvas,
+        working_rev: 1,
+        effective_mode: "existing",
+        repo_root: repoDir,
+        seeded_node_ids: ["root", "src_api"],
+        written_guides: [],
+        suggested_onboarding_prompt: "Deep onboard audio-player modules.",
+      },
+    });
+    client.getWorkspace.mockResolvedValue(importedWs);
+    client.listCanvases.mockResolvedValue([canvas]);
+    client.getCanvasDetail.mockResolvedValue({
+      canvas, nodes: [], edges: [], imports: [], imported_capsules: {}, view_states: [],
+    });
+
+    useModalStore.getState().openWorkspaceModal("import");
+    render(<WorkspaceModal />);
+
+    expect(screen.getByRole("button", { name: "Configure AI…" })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Existing project folder"), { target: { value: repoDir } });
+    fireEvent.click(screen.getByRole("button", { name: "Initialize & Open" }));
+
+    await waitFor(() => expect(useModalStore.getState().workspaceModalOpen).toBe(false));
+    expect(client.streamAgent).not.toHaveBeenCalled();
+    expect(useInspectorStore.getState().agentPrompt).toBe("Deep onboard audio-player modules.");
+    expect(useWorkspaceStore.getState().rightSidebarOpen).toBe(true);
   });
 });

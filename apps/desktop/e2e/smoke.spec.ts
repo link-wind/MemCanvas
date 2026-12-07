@@ -200,6 +200,8 @@ test("repository canvas, workspace settings, drift and a live coding run", async
     await workspace.getByRole("button", { name: "Bind", exact: true }).click();
     await expect(workspace.getByText(repo, { exact: true })).toBeVisible();
     await workspace.getByLabel("Canvas title (optional)").fill(canvasTitle);
+    const aiToggle = workspace.getByLabel("Automatically run AI architecture analysis after init");
+    if (await aiToggle.isChecked()) await aiToggle.uncheck();
     await workspace.getByRole("button", { name: "Initialize Canvas", exact: true }).click();
     await expect(workspace).toBeHidden();
     await expect(nodes.getByText(repoName, { exact: true })).toBeVisible();

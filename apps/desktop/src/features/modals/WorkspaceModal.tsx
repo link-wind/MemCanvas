@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 
 import type { ImportRepoRequest, InitFromRepoRequest } from "../../api/types";
 import { buildCanvasHierarchyTree } from "../../components/canvasHierarchy";
-import { Button, Dialog, Input, SegmentedControl } from "../../components/ui";
+import { Button, Dialog, Input, SegmentedControl, SelectMenu } from "../../components/ui";
 import { TRANSLATIONS } from "../../i18n/translations";
 import { isTauriRuntime, pickWorkspaceFolder } from "../../platform/bridge";
 import { useCanvasStore } from "../../stores/useCanvasStore";
@@ -197,6 +197,103 @@ export function WorkspaceModal() {
   );
 }
 
+function AiAnalysisControls({
+  zh,
+  submitting,
+  runAiAnalysis,
+  setRunAiAnalysis,
+  aiAutoApply,
+  setAiAutoApply,
+  onOpenAiSettings,
+}: {
+  zh: boolean;
+  submitting: boolean;
+  runAiAnalysis: boolean;
+  setRunAiAnalysis: (value: boolean) => void;
+  aiAutoApply: boolean;
+  setAiAutoApply: (value: boolean) => void;
+  onOpenAiSettings: () => void;
+}) {
+  const providers = useWorkspaceStore((s) => s.providers);
+  const selectedProvider = useWorkspaceStore((s) => s.selectedProvider);
+  const selectProvider = useWorkspaceStore((s) => s.selectProvider);
+  const models = useWorkspaceStore((s) => s.models);
+
+  const configuredProviders = providers.filter((p) => p.configured);
+  const activeProvider =
+    configuredProviders.find((p) => p.name === selectedProvider) ?? configuredProviders[0] ?? null;
+  const activeModel = models.find((m) => m.tool_call)?.id || models[0]?.id || "";
+
+  return (
+    <div className="space-y-2 rounded-md border border-border-subtle bg-surface-subtle p-2.5">
+      <label className="flex items-center gap-2 text-xs font-medium text-ink-primary">
+        <input
+          type="checkbox"
+          className="size-4 shrink-0 accent-accent-primary"
+          checked={runAiAnalysis}
+          disabled={submitting}
+          onChange={(e) => setRunAiAnalysis(e.target.checked)}
+        />
+        <span>
+          {zh
+            ? "初始化后立即使用 AI 深度分析项目架构"
+            : "Automatically run AI architecture analysis after init"}
+        </span>
+      </label>
+
+      {runAiAnalysis && (
+        activeProvider ? (
+          <div className="space-y-2 pl-6">
+            <div className="flex flex-wrap items-center gap-2">
+              <SelectMenu
+                ariaLabel={zh ? "AI 分析服务商" : "AI analysis provider"}
+                value={activeProvider.name}
+                onSelect={(name) => void selectProvider(name)}
+                size="xs"
+                variant="outline"
+                options={configuredProviders.map((item) => ({
+                  value: item.name,
+                  label: item.name,
+                }))}
+              />
+              {activeModel && (
+                <span className="truncate font-mono text-[11px] text-ink-muted" title={activeModel}>
+                  {activeModel}
+                </span>
+              )}
+            </div>
+            <label className="flex items-center gap-2 text-xs text-ink-secondary">
+              <input
+                type="checkbox"
+                className="size-3.5 shrink-0 accent-accent-primary"
+                checked={aiAutoApply}
+                disabled={submitting}
+                onChange={(e) => setAiAutoApply(e.target.checked)}
+              />
+              <span>
+                {zh
+                  ? "AI 直接更新画布与 MEMORY.md（取消则每步写入前需确认）"
+                  : "Auto-apply AI graph & MEMORY.md updates (uncheck to review each write)"}
+              </span>
+            </label>
+          </div>
+        ) : (
+          <div className="ml-6 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-warning-border bg-warning-bg px-2.5 py-1.5 text-xs text-warning-ink">
+            <span>
+              {zh
+                ? "尚未配置 AI 大模型密钥，将先执行静态扫描并预填提示词。"
+                : "No AI provider key configured yet; will run static scan & prefill prompt."}
+            </span>
+            <Button size="sm" variant="secondary" disabled={submitting} onClick={onOpenAiSettings}>
+              {zh ? "配置 AI…" : "Configure AI…"}
+            </Button>
+          </div>
+        )
+      )}
+    </div>
+  );
+}
+
 function RepoWorkspaceSettings({
   submitting,
   setSubmitting,
@@ -209,20 +306,31 @@ function RepoWorkspaceSettings({
   const repoRoot = useWorkspaceStore((s) => s.workspace?.repo_root);
   const repoStatus = useWorkspaceStore((s) => s.repoStatus);
   const client = useWorkspaceStore((s) => s.client);
+  const providers = useWorkspaceStore((s) => s.providers);
+  const selectedProvider = useWorkspaceStore((s) => s.selectedProvider);
+  const selectProvider = useWorkspaceStore((s) => s.selectProvider);
   const bindRepo = useWorkspaceStore((s) => s.bindRepo);
   const initFromRepo = useWorkspaceStore((s) => s.initFromRepo);
   const refreshWorkspaceLists = useWorkspaceStore((s) => s.refreshWorkspaceLists);
   const pushToast = useWorkspaceStore((s) => s.pushToast);
   const selectCanvas = useCanvasStore((s) => s.selectCanvas);
+  const prepareAgentSyncPrompt = useInspectorStore((s) => s.prepareAgentSyncPrompt);
+  const startProjectAiAnalysis = useInspectorStore((s) => s.startProjectAiAnalysis);
   const close = useModalStore((s) => s.closeWorkspaceModal);
+  const openSettingsModal = useModalStore((s) => s.openSettingsModal);
 
   const [directory, setDirectory] = useState(repoRoot ?? "");
   const [title, setTitle] = useState("");
   const [initMode, setInitMode] = useState<NonNullable<InitFromRepoRequest["mode"]>>("auto");
   const [writeGuides, setWriteGuides] = useState(false);
+  const [runAiAnalysis, setRunAiAnalysis] = useState(true);
+  const [aiAutoApply, setAiAutoApply] = useState(true);
   const [error, setError] = useState("");
   const blocked = submitting || !client;
   const canBind = !blocked && Boolean(directory.trim()) && directory.trim() !== repoRoot;
+  const configuredProviders = providers.filter((p) => p.configured);
+  const activeConfiguredProvider =
+    configuredProviders.find((p) => p.name === selectedProvider) ?? configuredProviders[0] ?? null;
 
   const updateBinding = async (repoPath: string | null) => {
     setError("");
@@ -262,6 +370,38 @@ function RepoWorkspaceSettings({
       if (useWorkspaceStore.getState().workspace?.workspace_dir !== workspaceDir) return;
       await selectCanvas(result.canvas_id);
       const count = result.seeded_node_ids.length;
+      const basePrompt = result.suggested_onboarding_prompt?.trim() ?? "";
+      if (runAiAnalysis && basePrompt) {
+        const aiPrompt = zh
+          ? `${basePrompt}\n请使用中文撰写画布节点标题、架构说明、决策依据与最终总结。`
+          : basePrompt;
+        if (activeConfiguredProvider) {
+          if (selectedProvider !== activeConfiguredProvider.name) {
+            await selectProvider(activeConfiguredProvider.name);
+          }
+          pushToast(
+            zh
+              ? `画布骨架已生成（${count} 节点），正在启动 AI 深度分析…`
+              : `Canvas skeleton ready (${count} nodes) · starting AI analysis…`,
+            "success"
+          );
+          close();
+          void startProjectAiAnalysis(aiPrompt, {
+            permissionMode: aiAutoApply ? "auto" : "ask",
+            maxSteps: 16,
+          });
+          return;
+        }
+        prepareAgentSyncPrompt(aiPrompt);
+        pushToast(
+          zh
+            ? `画布骨架已生成（${count} 节点）；请先在设置中配置 AI 密钥后再运行分析`
+            : `Canvas skeleton ready (${count} nodes); configure an AI key to run analysis`,
+          "info"
+        );
+        close();
+        return;
+      }
       pushToast(zh ? `画布已初始化，生成 ${count} 个节点` : `Canvas initialized · ${count} nodes added`, "success");
       close();
     } catch (err) {
@@ -344,6 +484,18 @@ function RepoWorkspaceSettings({
             </label>
             <Input id="repo-canvas-title" value={title} disabled={submitting} onChange={(event) => setTitle(event.target.value)} />
           </div>
+          <AiAnalysisControls
+            zh={zh}
+            submitting={submitting}
+            runAiAnalysis={runAiAnalysis}
+            setRunAiAnalysis={setRunAiAnalysis}
+            aiAutoApply={aiAutoApply}
+            setAiAutoApply={setAiAutoApply}
+            onOpenAiSettings={() => {
+              close();
+              openSettingsModal("providers");
+            }}
+          />
           <label className="flex items-center gap-2 text-xs text-ink-secondary">
             <input
               type="checkbox"
@@ -356,7 +508,9 @@ function RepoWorkspaceSettings({
           </label>
           <div className="flex justify-end">
             <Button size="sm" type="submit" variant="primary" disabled={blocked}>
-              {zh ? "初始化画布" : "Initialize Canvas"}
+              {runAiAnalysis && activeConfiguredProvider
+                ? (zh ? "初始化并启动 AI 分析" : "Initialize & Run AI Analysis")
+                : (zh ? "初始化画布" : "Initialize Canvas")}
             </Button>
           </div>
         </form>
@@ -376,19 +530,28 @@ function ImportRepoSettings({
 }) {
   const zh = useWorkspaceStore((s) => s.locale === "zh");
   const client = useWorkspaceStore((s) => s.client);
+  const providers = useWorkspaceStore((s) => s.providers);
+  const selectedProvider = useWorkspaceStore((s) => s.selectedProvider);
+  const selectProvider = useWorkspaceStore((s) => s.selectProvider);
   const importRepo = useWorkspaceStore((s) => s.importRepo);
   const pushToast = useWorkspaceStore((s) => s.pushToast);
   const selectCanvas = useCanvasStore((s) => s.selectCanvas);
   const prepareAgentSyncPrompt = useInspectorStore((s) => s.prepareAgentSyncPrompt);
+  const startProjectAiAnalysis = useInspectorStore((s) => s.startProjectAiAnalysis);
   const close = useModalStore((s) => s.closeWorkspaceModal);
+  const openSettingsModal = useModalStore((s) => s.openSettingsModal);
 
   const [repoPath, setRepoPath] = useState("");
   const [strategy, setStrategy] = useState<NonNullable<ImportRepoRequest["workspace_strategy"]>>("in_repo");
   const [initMode, setInitMode] = useState<NonNullable<ImportRepoRequest["mode"]>>("auto");
   const [writeGuides, setWriteGuides] = useState(false);
-  const [prepareOnboarding, setPrepareOnboarding] = useState(true);
+  const [runAiAnalysis, setRunAiAnalysis] = useState(true);
+  const [aiAutoApply, setAiAutoApply] = useState(true);
   const [error, setError] = useState("");
   const blocked = submitting || !client || !repoPath.trim();
+  const configuredProviders = providers.filter((p) => p.configured);
+  const activeConfiguredProvider =
+    configuredProviders.find((p) => p.name === selectedProvider) ?? configuredProviders[0] ?? null;
 
   const pickRepo = async () => {
     try {
@@ -412,10 +575,39 @@ function ImportRepoSettings({
       });
       if (!res) return;
       await selectCanvas(res.init.canvas_id);
-      if (prepareOnboarding && res.init.suggested_onboarding_prompt?.trim()) {
-        prepareAgentSyncPrompt(res.init.suggested_onboarding_prompt);
-      }
       const count = res.init.seeded_node_ids.length;
+      const basePrompt = res.init.suggested_onboarding_prompt?.trim() ?? "";
+      if (runAiAnalysis && basePrompt) {
+        const aiPrompt = zh
+          ? `${basePrompt}\n请使用中文撰写画布节点标题、架构说明、决策依据与最终总结。`
+          : basePrompt;
+        if (activeConfiguredProvider) {
+          if (selectedProvider !== activeConfiguredProvider.name) {
+            await selectProvider(activeConfiguredProvider.name);
+          }
+          pushToast(
+            zh
+              ? `已生成「${res.name}」初始骨架（${count} 节点），正在启动 AI 深度分析…`
+              : `Seeded "${res.name}" (${count} nodes) · starting AI analysis…`,
+            "success"
+          );
+          close();
+          void startProjectAiAnalysis(aiPrompt, {
+            permissionMode: aiAutoApply ? "auto" : "ask",
+            maxSteps: 16,
+          });
+          return;
+        }
+        prepareAgentSyncPrompt(aiPrompt);
+        pushToast(
+          zh
+            ? `已生成「${res.name}」静态骨架（${count} 节点）；请先配置 AI 密钥再运行深度分析`
+            : `Initialized "${res.name}" (${count} nodes); configure an AI key to run deep analysis`,
+          "info"
+        );
+        close();
+        return;
+      }
       pushToast(
         zh
           ? `已初始化项目「${res.name}」（${count} 个初始节点）`
@@ -440,8 +632,8 @@ function ImportRepoSettings({
     >
       <p className="m-0 text-xs leading-relaxed text-ink-secondary">
         {zh
-          ? "适合开发中途接入现有项目：一步创建 .memcanvas/ 工作区（自带 .gitignore 不污染 git status）、扫描子模块与真实导入依赖，并生成初始架构画布。"
-          : "Adopt MemCanvas mid-development: create a project-local .memcanvas/ workspace (auto-gitignored), scan modules & static import edges, and seed the architecture canvas in one step."}
+          ? "适合开发中途接入现有项目：先快速创建 .memcanvas/（自带 .gitignore）并生成静态骨架，再自动调用 AI 阅读 README 与核心源码深化架构图和记忆。"
+          : "Adopt MemCanvas mid-development: quickly create .memcanvas/ (auto-gitignored) with a static skeleton, then run AI to read your README and source code and build a real architecture map."}
       </p>
 
       <div className="space-y-1.5">
@@ -496,21 +688,20 @@ function ImportRepoSettings({
         ]}
       />
 
+      <AiAnalysisControls
+        zh={zh}
+        submitting={submitting}
+        runAiAnalysis={runAiAnalysis}
+        setRunAiAnalysis={setRunAiAnalysis}
+        aiAutoApply={aiAutoApply}
+        setAiAutoApply={setAiAutoApply}
+        onOpenAiSettings={() => {
+          close();
+          openSettingsModal("providers");
+        }}
+      />
+
       <div className="space-y-1.5">
-        <label className="flex items-center gap-2 text-xs text-ink-secondary">
-          <input
-            type="checkbox"
-            className="size-4 shrink-0 accent-accent-primary"
-            checked={prepareOnboarding}
-            disabled={submitting}
-            onChange={(e) => setPrepareOnboarding(e.target.checked)}
-          />
-          <span>
-            {zh
-              ? "初始化后预填 Architect Agent 深度梳理提示词"
-              : "Prepare Architect Agent deep-onboarding prompt"}
-          </span>
-        </label>
         <label className="flex items-center gap-2 text-xs text-ink-secondary">
           <input
             type="checkbox"
@@ -527,7 +718,9 @@ function ImportRepoSettings({
         <Button size="sm" type="submit" variant="primary" disabled={blocked}>
           {submitting
             ? (zh ? "正在初始化…" : "Initializing…")
-            : (zh ? "初始化并打开项目" : "Initialize & Open")}
+            : runAiAnalysis && activeConfiguredProvider
+              ? (zh ? "初始化并启动 AI 分析" : "Initialize & Run AI Analysis")
+              : (zh ? "初始化并打开项目" : "Initialize & Open")}
         </Button>
       </div>
 

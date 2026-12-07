@@ -545,13 +545,23 @@ def _build_onboarding_prompt(
         f" Recent commits: {'; '.join(recent_commits[:3])}." if recent_commits else ""
     )
     return (
-        f"Perform a deep mid-project architecture onboarding for `{repo_root.name}` "
-        f"(canvas `{canvas_id}`). Static scan detected languages [{langs_str}] and modules "
-        f"[{modules_str}].{commits_note}{wip_note} "
-        "Please read README.md, key manifests, existing CLAUDE.md/AGENTS.md, and module entry "
-        "files; refine each module node's real responsibility and contracts, record key "
-        "architecture decisions and caveats/tech-debt nodes, fold dense areas into sub-canvases "
-        "if needed, and capture durable project conventions into MEMORY.md."
+        f"Analyze the bound repository `{repo_root.name}` and upgrade the initial static-scan "
+        f"skeleton on canvas `{canvas_id}` into an accurate, deep architecture map. "
+        f"Static scan detected languages [{langs_str}] and candidate modules [{modules_str}]."
+        f"{commits_note}{wip_note}\n"
+        "Workflow:\n"
+        "1. Call `get_canvas_overview` to inspect the seeded skeleton node IDs, and call "
+        "`list_repo_files` + `read_repo_file` on README.md, design docs (e.g. PROJECT_GOALS.md, "
+        "AGENTS.md, CLAUDE.md), manifests, and key module entry files (use `search_repo_code` "
+        "when tracing important interfaces or pipelines).\n"
+        "2. Use `mutate_graph` to refine each seeded module node (reuse existing node IDs where "
+        "appropriate) with real responsibilities, interfaces/dataflows, accurate `progress`, and "
+        "key `code_ref` attachments; add real architecture `decision` nodes and `evidence` / "
+        "tech-debt caveat nodes grounded in the files you read; fix or enrich dependency edges.\n"
+        "3. If the root canvas becomes dense (>= 8-9 modules), fold cohesive subsystems into "
+        "sub-canvases via `compact_subcanvas` or `create_canvas` + `pack_canvas`.\n"
+        "4. Record durable project conventions, tech-stack choices, and redlines to MEMORY.md "
+        "via `remember_preference`."
     )
 
 

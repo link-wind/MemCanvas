@@ -142,6 +142,9 @@ def test_webpage_html_extraction_ssrf_guard_and_corpus_tool(tmp_path: Path) -> N
         # Desktop acquisition toolset finds the ingested webpage with clickable source_ref
         tools = {t.spec.name: t for t in build_desktop_acquisition_tools(state)}
         assert set(tools.keys()) == {
+            "list_repo_files",
+            "read_repo_file",
+            "search_repo_code",
             "search_corpus",
             "search_github",
             "attach_artifact",

@@ -267,6 +267,38 @@ export function describeToolCall(
         label: locale === "zh" ? "导入胶囊到画布" : "Import capsule",
         detail: String(args.capsule_id ?? ""),
       };
+    case "list_repo_files":
+      return {
+        label: locale === "zh" ? "浏览仓库目录" : "List repo files",
+        detail: String(args.subpath ?? summary.subpath ?? "."),
+      };
+    case "read_repo_file": {
+      const path = String(args.path ?? summary.path ?? "");
+      const start = args.line_start ?? summary.line_start;
+      const end = args.line_end ?? summary.line_end;
+      const range = start && end ? `:L${start}-L${end}` : "";
+      return {
+        label: locale === "zh" ? "读取仓库源码" : "Read repo file",
+        detail: `${path}${range}`,
+      };
+    }
+    case "search_repo_code":
+      return {
+        label: locale === "zh" ? "检索仓库代码" : "Search repo code",
+        detail: String(args.query ?? ""),
+      };
+    case "sync_drift":
+      return { label: locale === "zh" ? "检查代码漂移" : "Check code drift", detail: "" };
+    case "remember_preference":
+      return {
+        label: locale === "zh" ? "记录工作区记忆" : "Save workspace memory",
+        detail: String(args.category ?? ""),
+      };
+    case "compact_subcanvas":
+      return {
+        label: locale === "zh" ? "折叠为子画布" : "Compact sub-canvas",
+        detail: String(args.subcanvas_title ?? ""),
+      };
     case "lint_canvas":
       return { label: locale === "zh" ? "画布体检" : "Lint canvas", detail: "" };
     case "trace_impact":
