@@ -21,6 +21,8 @@ import { useCanvasStore } from "./stores/useCanvasStore";
 import { useModalStore } from "./stores/useModalStore";
 import { useWorkspaceStore } from "./stores/useWorkspaceStore";
 
+const FOCUS_DRIFT_COOLDOWN_MS = 10_000;
+
 export function App() {
   const locale = useWorkspaceStore((s) => s.locale);
   const client = useWorkspaceStore((s) => s.client);
@@ -29,6 +31,7 @@ export function App() {
   const bootstrap = useWorkspaceStore((s) => s.bootstrap);
   const setWsConnected = useWorkspaceStore((s) => s.setWsConnected);
   const syncSidebarWidth = useWorkspaceStore((s) => s.syncSidebarWidth);
+  const gitBound = useWorkspaceStore((s) => Boolean(s.repoStatus?.bound && s.repoStatus.is_git_repo !== false));
 
   const activeCanvasId = useCanvasStore((s) => s.activeCanvasId);
   const detail = useCanvasStore((s) => s.detail);
@@ -59,6 +62,28 @@ export function App() {
       () => void resyncMissedEvents()
     );
   }, [client, connectionState, handleServerEvent, setWsConnected, resyncMissedEvents]);
+
+  useEffect(() => {
+    if (!gitBound || connectionState !== "ready") return;
+    let lastRefresh = -Infinity;
+    let refreshing = false;
+    const refreshOnReturn = () => {
+      const now = Date.now();
+      if (document.visibilityState === "hidden" || refreshing || now - lastRefresh < FOCUS_DRIFT_COOLDOWN_MS) return;
+      const { refreshRepoStatus } = useWorkspaceStore.getState();
+      lastRefresh = now;
+      refreshing = true;
+      void refreshRepoStatus(useCanvasStore.getState().activeCanvasId ?? undefined).finally(() => {
+        refreshing = false;
+      });
+    };
+    window.addEventListener("focus", refreshOnReturn);
+    document.addEventListener("visibilitychange", refreshOnReturn);
+    return () => {
+      window.removeEventListener("focus", refreshOnReturn);
+      document.removeEventListener("visibilitychange", refreshOnReturn);
+    };
+  }, [connectionState, gitBound]);
 
   useLayoutEffect(() => {
     syncSidebarWidth();

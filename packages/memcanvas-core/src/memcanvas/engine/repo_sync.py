@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from contextlib import suppress
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict
 from uuid import uuid4
 
 from pydantic import BaseModel, Field, ValidationError
@@ -24,21 +24,19 @@ from memcanvas.domain.errors import (
     PermissionDeniedError,
     RevisionConflictError,
 )
-from memcanvas.domain.models import Attachment, Node, NodeRef
+from memcanvas.domain.models import Attachment, Edge, Node, NodeRef
 from memcanvas.engine.artifacts import (
     check_code_ref_drift,
-    compute_code_ref_fingerprint,
     default_allowed_code_roots,
     hydrate_code_ref_attachment,
     load_workspace_repo_root,
     resolve_code_ref_path,
 )
-from memcanvas.engine.code_symbols import build_repo_symbol_graph
+from memcanvas.engine.code_symbols import build_repo_symbol_graph, reverse_import_distances
 from memcanvas.engine.compaction import analyze_canvas_compaction
 from memcanvas.engine.composition import trace_canvas_node_impact
 from memcanvas.engine.memory import memory_file_path
 from memcanvas.engine.project_files import root_gitignore
-from memcanvas.runtime.toolsets import run_epistemic_lint
 
 if TYPE_CHECKING:
     from memcanvas.workspace import MemCanvasWorkspace
@@ -107,6 +105,7 @@ _ENTRY_STEMS = {"__init__", "__main__", "app", "cli", "index", "lib", "main", "s
 _SCAN_SUFFIXES = _LANGUAGES.keys() | _DOCUMENT_SUFFIXES | _ASSET_SUFFIXES
 _GUIDE_START = "<!-- memcanvas:start -->"
 _GUIDE_END = "<!-- memcanvas:end -->"
+_GIT_DIFF_FLAGS = ("--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "-M")
 
 
 class RepoBindingConfig(BaseModel):
@@ -120,6 +119,7 @@ class RepoBindingConfig(BaseModel):
 class _DirtyFile(TypedDict):
     path: str
     status: str
+    previous_path: NotRequired[str]
 
 
 class _ModuleScan(TypedDict):
@@ -176,7 +176,7 @@ def _git(repo_root: Path, *args: str) -> str | None:
             timeout=5,
             check=False,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
     return result.stdout if result.returncode == 0 else None
 
@@ -187,7 +187,7 @@ def _is_git_repo(root: Path) -> bool:
 
 
 def _dirty_files(root: Path) -> list[_DirtyFile]:
-    # NUL delimiters preserve literal paths. Separate renames into old/new paths for matching.
+    # Porcelain -z puts the destination before the source for renames.
     status = (
         _git(
             root,
@@ -195,12 +195,64 @@ def _dirty_files(root: Path) -> list[_DirtyFile]:
             "--porcelain=v1",
             "-z",
             "--untracked-files=all",
-            "--no-renames",
+            "--renames",
             "--ignore-submodules=all",
         )
         or ""
     )
-    return [{"path": entry[3:], "status": entry[:2]} for entry in status.split("\0") if entry]
+    entries = iter(status.rstrip("\0").split("\0"))
+    files: list[_DirtyFile] = []
+    for entry in entries:
+        if not entry:
+            continue
+        item: _DirtyFile = {"path": entry[3:], "status": entry[:2]}
+        if "R" in item["status"] or "C" in item["status"]:
+            item["previous_path"] = next(entries)
+        files.append(item)
+    return files
+
+
+def _commit_ref(root: Path, ref: str) -> str | None:
+    return (
+        _git(root, "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}") or ""
+    ).strip() or None
+
+
+def _committed_changes(
+    root: Path, base_ref: str | None, head_ref: str | None
+) -> tuple[list[_DirtyFile], str, str | None, str | None]:
+    if base_ref is None and head_ref is None:
+        return [], "", None, None
+    head = _commit_ref(root, head_ref if head_ref is not None else "HEAD")
+    base = _commit_ref(root, base_ref if base_ref is not None else f"{head}^1")
+    if head is None or (base_ref is not None and base is None):
+        raise InvalidReferenceError("Git comparison requires valid commit refs.")
+    command = ("diff",) if base else ("diff-tree", "--root", "--no-commit-id", "-r")
+    refs = (base, head) if base else (head,)
+    output = _git(root, *command, *_GIT_DIFF_FLAGS, "--name-status", "-z", *refs, "--")
+    if output is None:
+        raise InvalidReferenceError("Cannot read the requested Git comparison.")
+    entries = iter(output.rstrip("\0").split("\0"))
+    files: list[_DirtyFile] = []
+    for status in entries:
+        if not status:
+            continue
+        path = next(entries)
+        if status.startswith(("R", "C")):
+            files.append({"path": next(entries), "status": status, "previous_path": path})
+        else:
+            files.append({"path": path, "status": status})
+    stat = _git(root, *command, *_GIT_DIFF_FLAGS, "--stat=80,50,40", *refs, "--") or ""
+    return files, stat.strip(), base, head
+
+
+def _change_paths(item: _DirtyFile) -> tuple[str, ...]:
+    previous = item.get("previous_path")
+    return (previous, item["path"]) if previous else (item["path"],)
+
+
+def _change_label(item: _DirtyFile) -> str:
+    return " -> ".join(_change_paths(item))
 
 
 def bind_workspace_repo(
@@ -403,7 +455,8 @@ def scan_repository(
 
 
 def _code_refs(
-    workspace_dir: Path, nodes: list[Node], roots: list[Path] | None
+    workspace_dir: Path, nodes: list[Node], roots: list[Path] | None,
+    *, include_review_data: bool = False,
 ) -> Iterator[tuple[Node, Attachment, dict[str, Any]]]:
     for node in nodes:
         if node.status != "active":
@@ -413,7 +466,10 @@ def _code_refs(
                 yield (
                     node,
                     attachment,
-                    check_code_ref_drift(attachment, base_dir=workspace_dir, allowed_roots=roots),
+                    check_code_ref_drift(
+                        attachment, base_dir=workspace_dir, allowed_roots=roots,
+                        include_review_data=include_review_data,
+                    ),
                 )
 
 
@@ -449,6 +505,16 @@ def get_repo_status(
     }
 
 
+def _resolve_mcp_command(workspace_dir: Path) -> tuple[str, list[str]]:
+    args = ["--workspace", str(workspace_dir)]
+    if getattr(sys, "frozen", False):
+        return sys.executable, ["--mcp", *args]
+    sibling = Path(sys.executable).with_name("memcanvas-mcp")
+    return shutil.which("memcanvas-mcp") or (
+        str(sibling) if sibling.is_file() else "memcanvas-mcp"
+    ), args
+
+
 def _agent_guides(repo_root: Path, workspace_dir: Path) -> dict[Path, str]:
     config_path = repo_root / ".mcp.json"
     guide_path = repo_root / "MEMCANVAS.md"
@@ -465,11 +531,8 @@ def _agent_guides(repo_root: Path, workspace_dir: Path) -> dict[Path, str]:
         raise InvalidReferenceError(
             ".mcp.json must contain a JSON object for mcpServers.memcanvas."
         )
-    sibling = Path(sys.executable).with_name("memcanvas-mcp")
-    command = shutil.which("memcanvas-mcp") or (
-        str(sibling) if sibling.is_file() else "memcanvas-mcp"
-    )
-    entry = {**current_entry, "command": command, "args": ["--workspace", str(workspace_dir)]}
+    command, args = _resolve_mcp_command(workspace_dir)
+    entry = {**current_entry, "command": command, "args": args}
     updates: dict[Path, str] = {}
     if current_entry != entry:
         servers["memcanvas"] = entry
@@ -846,6 +909,8 @@ def init_canvas_from_repo(
     mode: Literal["auto", "new", "existing"] = "auto",
     write_agent_guides: bool = False,
 ) -> dict[str, Any]:
+    from memcanvas.runtime.toolsets import run_epistemic_lint
+
     repo_root = load_workspace_repo_root(workspace_dir)
     if repo_root is None:
         raise InvalidReferenceError("Bind a repository to this workspace before initializing.")
@@ -1063,13 +1128,102 @@ def _drift_item(node: Node, attachment: Attachment, drift: dict[str, Any]) -> di
         "status": drift["status"],
         "expected_sha256": drift["expected_sha256"],
         "current_sha256": drift["current_sha256"],
+        "current_file_sha256": drift.get("current_file_sha256"),
         "line_start": attachment.line_start,
         "line_end": attachment.line_end,
     }
 
 
+def _repo_relative_path(root: Path | None, resolved: Path) -> str | None:
+    return resolved.relative_to(root).as_posix() if root and resolved.is_relative_to(root) else None
+
+
+def _code_impact(
+    root: Path,
+    workspace_dir: Path,
+    mounted: dict[str, set[str]],
+    source_paths: set[str],
+) -> list[dict[str, Any]]:
+    if not source_paths or not mounted:
+        return []
+    repo = read_workspace_meta(workspace_dir).get("repo") or {}
+    graph = build_repo_symbol_graph(root, ignored_globs=repo.get("ignored_globs"))
+    impact: list[dict[str, Any]] = []
+    for source in sorted(source_paths & graph["importers"].keys()):
+        distances = reverse_import_distances(graph["importers"], source)
+        for path in sorted(mounted.keys() & distances.keys()):
+            depth = distances[path]
+            for node_id in sorted(mounted[path] - mounted.get(source, set())):
+                impact.append({
+                    "node_id": node_id,
+                    "source_path": source,
+                    "dependent_path": path,
+                    "depth": depth,
+                    "reason": (
+                        f"{path} {'directly' if depth == 1 else 'transitively'} imports {source}"
+                    ),
+                })
+    return impact
+
+
+def trace_bound_canvas_node_impact(
+    workspace_dir: Path | None,
+    nodes: list[Node],
+    edges: list[Edge],
+    canvas_id: str,
+    node_id: str | None,
+) -> dict[str, Any]:
+    """Trace canvas edges and repo-local reverse imports from a mounted source node."""
+    affected, traversed, total, dormant_ratio = trace_canvas_node_impact(
+        nodes, edges, canvas_id, node_id
+    )
+    root = load_workspace_repo_root(workspace_dir)
+    impact: list[dict[str, Any]] = []
+    if workspace_dir is not None and node_id and root is not None and _is_git_repo(root):
+        roots = default_allowed_code_roots(workspace_dir)
+        mounted: dict[str, set[str]] = {}
+        for node in nodes:
+            if node.status != "active":
+                continue
+            for attachment in node.attachments:
+                if attachment.type == "code_ref":
+                    with suppress(OSError, ValueError):
+                        resolved = resolve_code_ref_path(
+                            attachment.uri, base_dir=workspace_dir, allowed_roots=roots
+                        )
+                        if (path := _repo_relative_path(root, resolved)) is not None:
+                            mounted.setdefault(path, set()).add(node.id)
+        sources = {path for path, ids in mounted.items() if node_id in ids}
+        impact = [row for row in _code_impact(root, workspace_dir, mounted, sources)
+                  if row["node_id"] != node_id]
+        downstream_ids = dict.fromkeys(row["node_id"] for row in impact)
+        for dependent_id in downstream_ids:
+            downstream, edge_ids, _, _ = trace_canvas_node_impact(
+                nodes, edges, canvas_id, dependent_id
+            )
+            affected = list(dict.fromkeys([*affected, dependent_id, *downstream]))
+            traversed = list(dict.fromkeys([*traversed, *edge_ids]))
+        if impact:
+            affected = [nid for nid in affected if nid != node_id]
+            dormant_ratio = round(max(0, total - 1 - len(affected)) / total, 4)
+    return {
+        "affected_node_ids": affected,
+        "affected_edge_ids": traversed,
+        "total_nodes": total,
+        "dormant_ratio": dormant_ratio,
+        "code_impact": impact,
+    }
+
+
 def analyze_canvas_drift(
-    workspace: MemCanvasWorkspace, workspace_dir: Path, actor_id: str, canvas_id: str
+    workspace: MemCanvasWorkspace,
+    workspace_dir: Path,
+    actor_id: str,
+    canvas_id: str,
+    *,
+    base_ref: str | None = None,
+    head_ref: str | None = None,
+    changed_files: list[str] | None = None,
 ) -> dict[str, Any]:
     canvas = workspace.canvas.get_canvas(actor_id, canvas_id)
     nodes = workspace.canvas.list_working_nodes(actor_id, canvas_id)
@@ -1077,34 +1231,62 @@ def analyze_canvas_drift(
     root = load_workspace_repo_root(workspace_dir)
     roots = default_allowed_code_roots(workspace_dir)
     items: dict[str, list[dict[str, Any]]] = {"stale": [], "missing": [], "untracked": []}
-    mounted_paths: set[str] = set()
-    for node, attachment, drift in _code_refs(workspace_dir, nodes, roots):
+    mounted: dict[str, set[str]] = {}
+    changed_paths: set[str] = set()
+    missing_by_path: dict[str, list[dict[str, Any]]] = {}
+    source_ids: set[str] = set()
+    for node, attachment, drift in _code_refs(
+        workspace_dir, nodes, roots, include_review_data=True
+    ):
         status = drift["status"]
+        path = _repo_relative_path(root, Path(drift["resolved_path"]))
         if status in items:
-            items[status].append(_drift_item(node, attachment, drift))
-        path = Path(drift["resolved_path"])
-        if root is not None and path.is_relative_to(root):
-            mounted_paths.add(path.relative_to(root).as_posix())
-
-    source_ids = sorted({item["node_id"] for group in items.values() for item in group})
-    affected_nodes: set[str] = set()
-    affected_edges: set[str] = set()
-    for node_id in source_ids:
-        downstream, traversed, _, _ = trace_canvas_node_impact(nodes, edges, canvas_id, node_id)
-        affected_nodes.update(downstream)
-        affected_edges.update(traversed)
+            item = _drift_item(node, attachment, drift)
+            items[status].append(item)
+            source_ids.add(node.id)
+            if path is not None:
+                changed_paths.add(path)
+                if status == "missing":
+                    missing_by_path.setdefault(path, []).append(item)
+        if path is not None:
+            mounted.setdefault(path, set()).add(node.id)
 
     tracked: list[_DirtyFile] = []
     untracked: list[_DirtyFile] = []
     diff_stat = ""
+    code_impact: list[dict[str, Any]] = []
+    renames: list[_DirtyFile] = []
+    base_sha = head_sha = None
     if root is not None and _is_git_repo(root):
-        for item in _dirty_files(root):
-            path = Path(item["path"])
-            if item["path"] in mounted_paths:
+        committed, committed_stat, base_sha, head_sha = _committed_changes(root, base_ref, head_ref)
+        explicit_paths = {path for item in committed for path in _change_paths(item)}
+        changes_by_path = {
+            _change_paths(item): item for item in [*committed, *_dirty_files(root)]
+        }
+        reported_paths = {path for paths in changes_by_path for path in paths}
+        for raw_path in changed_files or ():
+            relative = Path(raw_path)
+            if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+                raise InvalidReferenceError("Changed files must be repository-relative paths.")
+            path = relative.as_posix()
+            explicit_paths.add(path)
+            if path not in reported_paths:
+                changes_by_path[(path,)] = {"path": path, "status": "changed"}
+        for paths, item in changes_by_path.items():
+            changed_paths.update(paths)
+            if item["status"].strip().startswith("R") and "previous_path" in item:
+                renames.append(item)
+                for missing in missing_by_path.get(item["previous_path"], ()):
+                    missing["renamed_to"] = item["path"]
+            if any(path in mounted for path in paths):
                 tracked.append(item)
-            elif path.suffix.lower() in _LANGUAGES or path.name in _MANIFESTS:
+            elif any(
+                path in explicit_paths or Path(path).suffix.lower() in _LANGUAGES
+                or Path(path).name in _MANIFESTS for path in paths
+            ):
                 untracked.append(item)
-        diff_sections = []
+        code_impact = _code_impact(root, workspace_dir, mounted, changed_paths)
+        diff_sections = [f"Committed\n{committed_stat}"] if committed_stat else []
         for label, flags in (("Unstaged", []), ("Staged", ["--cached"])):
             stat = (
                 _git(
@@ -1112,9 +1294,7 @@ def analyze_canvas_drift(
                     "diff",
                     *flags,
                     "--stat=80,50,40",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "--ignore-submodules=all",
+                    *_GIT_DIFF_FLAGS,
                 )
                 or ""
             ).strip()
@@ -1124,7 +1304,14 @@ def analyze_canvas_drift(
         if len(diff_stat) > 4000:
             diff_stat = diff_stat[:3984].rstrip() + "\n… (truncated)"
 
-    has_drift = bool(source_ids or untracked)
+    affected_nodes = {row["node_id"] for row in code_impact}
+    affected_edges: set[str] = set()
+    for node_id in sorted(source_ids | affected_nodes):
+        downstream, traversed, _, _ = trace_canvas_node_impact(nodes, edges, canvas_id, node_id)
+        affected_nodes.update(downstream)
+        affected_edges.update(traversed)
+
+    has_drift = bool(source_ids or untracked or code_impact or renames)
     prompt = ""
     if has_drift:
         changes = [
@@ -1133,7 +1320,9 @@ def analyze_canvas_drift(
                 for status, group in items.items()
                 for item in group[:6]
             ),
-            *(f"unmounted change: {item['path']}" for item in untracked[:8]),
+            *(f"unmounted change: {_change_label(item)}" for item in untracked[:8]),
+            *(f"renamed file: {_change_label(item)}" for item in renames if item in tracked),
+            *(f"code impact on {row['node_id']}: {row['reason']}" for row in code_impact[:8]),
         ]
         prompt = (
             f"Review source changes on canvas {canvas_id} at revision {canvas.working_rev}. "
@@ -1145,19 +1334,22 @@ def analyze_canvas_drift(
         "canvas_id": canvas_id,
         "working_rev": canvas.working_rev,
         "repo_bound": root is not None,
+        "base_ref": base_sha,
+        "head_ref": head_sha,
         "has_drift": has_drift,
         "stale_items": items["stale"],
         "missing_items": items["missing"],
         "untracked_items": items["untracked"],
         "impact": {
-            "source_node_ids": source_ids,
+            "source_node_ids": sorted(source_ids),
             "affected_node_ids": sorted(affected_nodes.difference(source_ids)),
             "affected_edge_ids": sorted(affected_edges),
             "affected_canvas_ids": workspace.scope.accessible_canvas_ids(
                 actor_id, workspace.composition.trace_impact(canvas_id)
             )
-            if source_ids
+            if source_ids or code_impact
             else [],
+            "code_impact": code_impact,
         },
         "tracked_dirty_files": tracked,
         "untracked_repo_changes": untracked,
@@ -1174,6 +1366,8 @@ def refresh_canvas_code_refs(
     *,
     node_ids: list[str] | None = None,
     expected_rev: int | None = None,
+    expected_hashes: dict[str, str] | None = None,
+    expected_file_hashes: dict[str, str] | None = None,
     mark_verified: bool = False,
 ) -> dict[str, Any]:
     workspace.scope.require(actor_id, canvas_id, "write")
@@ -1188,33 +1382,43 @@ def refresh_canvas_code_refs(
     roots = default_allowed_code_roots(workspace_dir)
     updates: dict[str, dict[str, Attachment]] = {}
     skipped_missing: list[dict[str, Any]] = []
-    for node, attachment, drift in _code_refs(workspace_dir, nodes, roots):
+    mismatches: list[dict[str, Any]] = []
+    for node, attachment, drift in _code_refs(
+        workspace_dir, nodes, roots, include_review_data=True
+    ):
         status = drift["status"]
-        if status == "ok":
+        key = f"{node.id}:{attachment.id}"
+        reviewed = (expected_hashes or {}).get(key, (expected_hashes or {}).get(attachment.id))
+        reviewed_file = (expected_file_hashes or {}).get(
+            key, (expected_file_hashes or {}).get(attachment.id)
+        )
+        if status == "missing":
+            skipped_missing.append(_drift_item(node, attachment, drift))
+        if (
+            (reviewed is not None and reviewed != drift["current_sha256"])
+            or (reviewed_file is not None and reviewed_file != drift.get("current_file_sha256"))
+            or (
+                expected_hashes is not None
+                and reviewed is None
+                and status in {"stale", "untracked"}
+            )
+        ):
+            mismatches.append({
+                **_drift_item(node, attachment, drift),
+                "reviewed_sha256": reviewed,
+                "reviewed_file_sha256": reviewed_file,
+            })
             continue
-        if status != "missing":
-            try:
-                sha, excerpt, total_lines = compute_code_ref_fingerprint(
-                    attachment.uri,
-                    attachment.line_start,
-                    attachment.line_end,
-                    base_dir=workspace_dir,
-                    allowed_roots=roots,
-                )
-            except (OSError, ValueError):
-                drift = {**drift, "status": "missing", "current_sha256": None}
-            else:
-                updates.setdefault(node.id, {})[attachment.id] = attachment.model_copy(
-                    update={
-                        "sha256": sha,
-                        "excerpt": excerpt,
-                        "metadata": {**attachment.metadata, "total_lines": total_lines},
-                    }
-                )
-                continue
-        skipped_missing.append(_drift_item(node, attachment, drift))
+        if status in {"stale", "untracked"}:
+            updates.setdefault(node.id, {})[attachment.id] = attachment.model_copy(
+                update={
+                    "sha256": drift["current_sha256"],
+                    "excerpt": drift["excerpt"],
+                    "metadata": {**attachment.metadata, "total_lines": drift["total_lines"]},
+                }
+            )
 
-    incomplete_nodes = {item["node_id"] for item in skipped_missing}
+    incomplete_nodes = {item["node_id"] for item in [*skipped_missing, *mismatches]}
     batch = [
         {
             **node.model_dump(),
@@ -1234,5 +1438,6 @@ def refresh_canvas_code_refs(
         "updated_node_ids": [node.id for node in saved],
         "refreshed_attachment_count": sum(len(attachments) for attachments in updates.values()),
         "skipped_missing": skipped_missing,
+        "hash_mismatches": mismatches,
         "working_rev": working_rev,
     }

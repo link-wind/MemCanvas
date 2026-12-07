@@ -428,7 +428,9 @@ async def stream_coding_run(
                 drift_report = {"error": "Workspace repository binding changed during the run."}
             else:
                 drift_report = await asyncio.to_thread(
-                    analyze_canvas_drift, workspace, workspace_dir, actor_id, packet.canvas_id
+                    analyze_canvas_drift, workspace, workspace_dir, actor_id, packet.canvas_id,
+                    base_ref=env.base_head, head_ref=diff.get("head_sha"),
+                    changed_files=diff["changed_files"],
                 )
         except asyncio.CancelledError:
             cancel_event.set()

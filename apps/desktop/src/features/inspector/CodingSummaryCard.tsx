@@ -10,6 +10,7 @@ import { Badge, Button } from "../../components/ui";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import { useInspectorStore } from "../../stores/useInspectorStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
+import { driftReviewWarning, formatCodeImpact, reviewedDriftHashes } from "../canvas/driftReview";
 
 function Disclosure({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -42,6 +43,7 @@ function Caveat({ item }: { item: CodingCaveatItem }) {
 function CodingDriftActions({ report, canSync }: { report: DriftReport; canSync: boolean }) {
   const zh = useWorkspaceStore((s) => s.locale === "zh");
   const client = useWorkspaceStore((s) => s.client);
+  const pushToast = useWorkspaceStore((s) => s.pushToast);
   const refreshRepoStatus = useWorkspaceStore((s) => s.refreshRepoStatus);
   const refreshActiveCanvas = useCanvasStore((s) => s.refreshActiveCanvas);
   const nodes = useCanvasStore((s) => s.detail?.nodes);
@@ -58,10 +60,11 @@ function CodingDriftActions({ report, canSync }: { report: DriftReport; canSync:
     setBusy(true);
     setError("");
     try {
-      await client.syncDrift(canvasId, {
+      const result = await client.syncDrift(canvasId, {
         action: "refresh_fingerprints",
         expected_rev: current.working_rev,
         mark_verified: true,
+        ...reviewedDriftHashes(current),
       });
       setUpdatedReport(null);
       const latestWorkspace = useWorkspaceStore.getState().workspace;
@@ -70,8 +73,18 @@ function CodingDriftActions({ report, canSync }: { report: DriftReport; canSync:
         latestWorkspace?.workspace_dir !== workspace?.workspace_dir ||
         latestWorkspace?.repo_root !== workspace?.repo_root
       ) return;
+      const mismatches = result.hash_mismatches ?? [];
+      if (mismatches.length) {
+        const warning = driftReviewWarning(zh, mismatches.map((item) => item.uri));
+        setError(warning);
+        pushToast(warning, "error");
+      }
       const [next] = await Promise.all([
-        client.syncDrift(canvasId, { action: "analyze" }),
+        client.syncDrift(canvasId, {
+          action: "analyze",
+          ...(current.base_ref && { base_ref: current.base_ref }),
+          ...(current.head_ref && { head_ref: current.head_ref }),
+        }),
         refreshActiveCanvas(),
         refreshRepoStatus(canvasId),
       ]);
@@ -99,7 +112,14 @@ function CodingDriftActions({ report, canSync }: { report: DriftReport; canSync:
             <Disclosure title={zh ? `受影响节点（${impacted.length}）` : `Affected nodes (${impacted.length})`}>
               <ul className="m-0 list-none space-y-1 py-1 pl-4">
                 {impacted.map((id) => (
-                  <li key={id} className="break-words">{nodes?.find((node) => node.id === id)?.title ?? id}</li>
+                  <li key={id} className="break-words">
+                    {nodes?.find((node) => node.id === id)?.title ?? id}
+                    {current.impact.code_impact?.filter((item) => item.node_id === id).map((item) => (
+                      <p key={`${item.source_path}:${item.dependent_path}`} className="m-0 break-all font-mono">
+                        {formatCodeImpact(zh, item)}
+                      </p>
+                    ))}
+                  </li>
                 ))}
               </ul>
             </Disclosure>

@@ -8,7 +8,8 @@ import os
 import re
 import stat
 import tokenize
-from collections.abc import Callable, Iterator, Sequence
+from collections import deque
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -509,6 +510,25 @@ def build_repo_symbol_graph(
     }
 
 
+def reverse_import_distances(
+    importers: Mapping[str, list[str]], source: str, *, max_depth: int | None = None
+) -> dict[str, int]:
+    """Return the shortest reverse import distance from a file to each dependent file."""
+    distances = {source: 0}
+    pending = deque([source])
+    while pending:
+        path = pending.popleft()
+        depth = distances[path]
+        if max_depth is not None and depth >= max_depth:
+            continue
+        for importer in importers.get(path, ()):
+            if importer not in distances:
+                distances[importer] = depth + 1
+                pending.append(importer)
+    del distances[source]
+    return distances
+
+
 def query_symbol_impact(
     repo_root: Path,
     *,
@@ -536,18 +556,14 @@ def query_symbol_impact(
         seeds = {symbol["file_path"] for symbol in matched} if symbol_name is not None else set()
 
     direct_imports = {target for seed in seeds for target in files.get(seed, {}).get("imports", ())}
-    visited = set(seeds)
-    frontier = set(seeds)
     direct_importers: set[str] = set()
-    for depth in range(max_depth):
-        frontier = {
-            importer for target in frontier for importer in graph["importers"].get(target, ())
-        } - visited
-        if not frontier:
-            break
-        if depth == 0:
-            direct_importers = frontier
-        visited.update(frontier)
+    transitive_importers: set[str] = set()
+    for seed in seeds:
+        for path, depth in reverse_import_distances(
+            graph["importers"], seed, max_depth=max_depth
+        ).items():
+            (direct_importers if depth == 1 else transitive_importers).add(path)
+    direct_importers.difference_update(seeds)
     return {
         "repo_root": graph["repo_root"],
         "file_path": file_path,
@@ -555,8 +571,8 @@ def query_symbol_impact(
         "matched_symbols": matched,
         "direct_imports": sorted(direct_imports),
         "direct_importers": sorted(direct_importers),
-        "transitive_importers": sorted(visited - seeds - direct_importers),
-        "affected_files": sorted(visited),
+        "transitive_importers": sorted(transitive_importers - seeds - direct_importers),
+        "affected_files": sorted(seeds | direct_importers | transitive_importers),
         "total_files_indexed": graph["total_files_indexed"],
         "total_symbols": graph["total_symbols"],
         "truncated": graph["truncated"],

@@ -175,13 +175,61 @@ describe("DriftSyncPanel", () => {
     });
     expect(client.syncDrift.mock.calls).toEqual([
       [canvasId, { action: "analyze" }],
-      [canvasId, { action: "refresh_fingerprints", expected_rev: 7, mark_verified: true }],
+      [
+        canvasId,
+        {
+          action: "refresh_fingerprints",
+          expected_rev: 7,
+          expected_hashes: { "parser:ref-parser": "after" },
+          mark_verified: true,
+        },
+      ],
       [canvasId, { action: "analyze" }],
     ]);
     expect(client.getRepoStatus.mock.calls).toEqual([[canvasId], [canvasId]]);
     expect(useCanvasStore.getState().lintResult).toEqual(lint);
     expect(useWorkspaceStore.getState().repoStatus).toEqual(refreshedStatus);
     expect(refresh).toBeDisabled();
+  });
+
+  it("warns and re-analyzes when a reviewed file changes before confirmation", async () => {
+    const lint = { canvas_id: canvasId, stale_artifact_node_ids: ["parser"] };
+    client.syncDrift
+      .mockResolvedValueOnce(report)
+      .mockResolvedValueOnce({
+        updated_node_ids: [],
+        refreshed_attachment_count: 0,
+        skipped_missing: [],
+        hash_mismatches: [{ ...stale, current_sha256: "changed-again" }],
+        working_rev: 7,
+      })
+      .mockResolvedValueOnce({
+        ...report,
+        stale_items: [{ ...stale, current_sha256: "changed-again" }],
+      });
+    client.getRepoStatus.mockResolvedValue(status);
+    client.getCanvasDetail.mockResolvedValue(detail);
+    client.lintCanvas.mockResolvedValue(lint);
+    render(<DriftSyncPanel canvasId={canvasId} onClose={vi.fn()} />);
+
+    await screen.findByText(stale.uri);
+    fireEvent.click(screen.getByRole("button", { name: "Refresh SHA-256" }));
+
+    await waitFor(() => {
+      expect(useWorkspaceStore.getState().pushToast).toHaveBeenCalledWith(
+        expect.stringContaining("Files changed after review"),
+        "error"
+      );
+    });
+    expect(client.syncDrift.mock.calls[1]).toEqual([
+      canvasId,
+      {
+        action: "refresh_fingerprints",
+        expected_rev: 7,
+        expected_hashes: { "parser:ref-parser": "after" },
+        mark_verified: true,
+      },
+    ]);
   });
 
   it("opens an agent draft in approval mode without running it", async () => {

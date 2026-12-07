@@ -1018,12 +1018,12 @@ const createCanvasState = (
     const detail = get().detail;
     if (!detail) return;
     if (typeof source === "object") {
-      const sourceNodeId = source.source_node_ids[0];
-      if (!sourceNodeId) return;
+      const sourceNodeId = source.source_node_ids[0] ?? null;
+      if (!sourceNodeId && !source.affected_node_ids.length) return;
       const total = detail.nodes.filter((node) => node.status !== "archived").length;
       const untouched = Math.max(0, total - source.source_node_ids.length - source.affected_node_ids.length);
       set({
-        selectedNodeId: sourceNodeId,
+        selectedNodeId: sourceNodeId ?? source.affected_node_ids[0],
         expandedResult: null,
         linkSourceNodeId: null,
         impactResult: {

@@ -452,7 +452,11 @@ def build_desktop_acquisition_tools(
         }
 
     def _sync_drift(agent_id: str, args: dict[str, Any]) -> dict[str, Any]:
-        return analyze_canvas_drift(bound_ws, bound_dir, agent_id, str(args["canvas_id"]))
+        return analyze_canvas_drift(
+            bound_ws, bound_dir, agent_id, str(args["canvas_id"]),
+            base_ref=args.get("base_ref"), head_ref=args.get("head_ref"),
+            changed_files=args.get("changed_files"),
+        )
 
     def _list_repo_files(_agent_id: str, args: dict[str, Any]) -> dict[str, Any]:
         repo_root = _resolve_bound_repo(state, bound_dir)
@@ -727,7 +731,12 @@ def build_desktop_acquisition_tools(
                 ),
                 parameters_schema={
                     "type": "object",
-                    "properties": {"canvas_id": {"type": "string"}},
+                    "properties": {
+                        "canvas_id": {"type": "string"},
+                        "base_ref": {"type": "string"},
+                        "head_ref": {"type": "string"},
+                        "changed_files": {"type": "array", "items": {"type": "string"}},
+                    },
                     "required": ["canvas_id"],
                 },
             ),

@@ -7,6 +7,7 @@ import { useCanvasStore } from "../../stores/useCanvasStore";
 import { useInspectorStore } from "../../stores/useInspectorStore";
 import { useModalStore } from "../../stores/useModalStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
+import { driftReviewWarning, formatCodeImpact, reviewedDriftHashes } from "./driftReview";
 
 export const driftSyncPanelId = "canvas-drift-sync";
 
@@ -34,6 +35,11 @@ export function DriftSyncPanel({ canvasId, onClose }: { canvasId: string; onClos
   const statusMatchesBinding = repoStatus?.repo_root === repoRoot;
   const affectedNodes = report?.impact.affected_node_ids.length ?? 0;
   const affectedCanvases = report?.impact.affected_canvas_ids.length ?? 0;
+  const codeImpact = report?.impact.code_impact ?? [];
+  const trackedRenames = report?.tracked_dirty_files.filter((file) =>
+    file.previous_path && file.status.trim().startsWith("R") &&
+    !report.missing_items.some((item) => item.renamed_to === file.path)
+  ) ?? [];
 
   const readReport = useCallback(async () => {
     if (!client) return null;
@@ -71,13 +77,21 @@ export function DriftSyncPanel({ canvasId, onClose }: { canvasId: string; onClos
         action: "refresh_fingerprints",
         expected_rev: report.working_rev,
         mark_verified: true,
+        ...reviewedDriftHashes(report),
       });
       if (useWorkspaceStore.getState().workspace?.workspace_dir !== workspaceDir) return;
-      const count = result.refreshed_attachment_count;
-      pushToast(
-        zh ? `已刷新 ${count} 个指纹` : `Refreshed ${count} ${count === 1 ? "fingerprint" : "fingerprints"}`,
-        "success"
-      );
+      const mismatches = result.hash_mismatches ?? [];
+      if (mismatches.length) {
+        const warning = driftReviewWarning(zh, mismatches.map((item) => item.uri));
+        setError(warning);
+        pushToast(warning, "error");
+      } else {
+        const count = result.refreshed_attachment_count;
+        pushToast(
+          zh ? `已刷新 ${count} 个指纹` : `Refreshed ${count} ${count === 1 ? "fingerprint" : "fingerprints"}`,
+          "success"
+        );
+      }
       if (useCanvasStore.getState().activeCanvasId !== canvasId) return;
       setReport(null);
       const [, nextReport] = await Promise.all([refreshActiveCanvas(), readReport()]);
@@ -169,7 +183,7 @@ export function DriftSyncPanel({ canvasId, onClose }: { canvasId: string; onClos
               items={report.untracked_items}
               onSelect={focusItem}
             />
-            {report.impact.source_node_ids.length > 0 && (
+            {(report.impact.source_node_ids.length > 0 || affectedNodes > 0) && (
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-3">
                 <div className="space-y-1">
                   <h3 className="m-0 font-semibold text-ink-primary">{zh ? "下游影响" : "Downstream impact"}</h3>
@@ -184,13 +198,29 @@ export function DriftSyncPanel({ canvasId, onClose }: { canvasId: string; onClos
                 </Button>
               </div>
             )}
+            {codeImpact.length > 0 && (
+              <ul className="m-0 list-none space-y-1 p-0 text-ink-secondary">
+                {codeImpact.map((impact) => (
+                  <li key={`${impact.node_id}:${impact.source_path}:${impact.dependent_path}`} className="break-all font-mono">
+                    {formatCodeImpact(zh, impact)}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {trackedRenames.length > 0 && (
+              <ul className="m-0 list-none space-y-1 p-0 text-ink-secondary" aria-label={zh ? "已挂载的重命名" : "Mounted renames"}>
+                {trackedRenames.map(({ path, previous_path }) => (
+                  <li key={`${previous_path}:${path}`} className="break-all font-mono">{previous_path} → {path}</li>
+                ))}
+              </ul>
+            )}
             {report.untracked_repo_changes.length > 0 && (
               <div className="space-y-1.5">
                 <h3 className="m-0 font-semibold text-ink-primary">{zh ? "未挂载的仓库变更" : "Unmounted repo changes"}</h3>
                 <ul className="m-0 list-none divide-y divide-border-subtle p-0">
-                  {report.untracked_repo_changes.map(({ path, status }) => (
-                    <li key={path} className="flex items-start justify-between gap-2 py-1.5">
-                      <span className="min-w-0 break-all font-mono text-ink-secondary">{path}</span>
+                  {report.untracked_repo_changes.map(({ path, status, previous_path }) => (
+                    <li key={`${previous_path ?? ""}:${path}`} className="flex items-start justify-between gap-2 py-1.5">
+                      <span className="min-w-0 break-all font-mono text-ink-secondary">{previous_path ? `${previous_path} → ${path}` : path}</span>
                       <Badge className="font-mono">{status.trim()}</Badge>
                     </li>
                   ))}
@@ -253,7 +283,7 @@ function DriftItems({
             >
               <span className="min-w-0">
                 <span className="block break-words font-medium text-ink-primary">{item.node_title || item.title}</span>
-                <span className="block break-all font-mono text-ink-secondary">{item.uri}</span>
+                <span className="block break-all font-mono text-ink-secondary">{item.uri}{item.renamed_to && ` → ${item.renamed_to}`}</span>
               </span>
               <ChevronRight size={13} className="shrink-0 text-ink-muted" aria-hidden="true" />
             </button>

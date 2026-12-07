@@ -54,7 +54,6 @@ from memcanvas.engine.artifacts import (
 )
 from memcanvas.engine.code_symbols import query_symbol_impact
 from memcanvas.engine.compaction import compact_subcanvas
-from memcanvas.engine.composition import trace_canvas_node_impact
 from memcanvas.engine.export_backup import (
     MAX_BACKUP_BYTES,
     create_workspace_backup_zip,
@@ -69,6 +68,7 @@ from memcanvas.engine.repo_sync import (
     init_canvas_from_repo,
     read_workspace_meta,
     refresh_canvas_code_refs,
+    trace_bound_canvas_node_impact,
 )
 from memcanvas.runtime import run_epistemic_lint
 from memcanvas.workspace import MemCanvasWorkspace
@@ -585,7 +585,10 @@ def create_app(
         with state.repo_workspace() as (ws, directory):
             if req.action == "analyze":
                 _ensure_canvas_role(ws, req.actor_id, canvas_id, "read")
-                return analyze_canvas_drift(ws, directory, req.actor_id, canvas_id)
+                return analyze_canvas_drift(
+                    ws, directory, req.actor_id, canvas_id,
+                    base_ref=req.base_ref, head_ref=req.head_ref, changed_files=req.changed_files,
+                )
             _ensure_canvas_role(ws, req.actor_id, canvas_id, "write")
             return refresh_canvas_code_refs(
                 ws,
@@ -594,6 +597,8 @@ def create_app(
                 canvas_id,
                 node_ids=req.node_ids,
                 expected_rev=req.expected_rev,
+                expected_hashes=req.expected_hashes,
+                expected_file_hashes=req.expected_file_hashes,
                 mark_verified=req.mark_verified,
             )
 
@@ -872,26 +877,21 @@ def create_app(
     @app.post("/api/canvases/{canvas_id}/trace-impact")
     def trace_impact(canvas_id: str, req: TraceImpactRequest) -> dict[str, Any]:
         """Compute intra-canvas downstream node impact plus cross-canvas capsule cascade."""
-        ws = state.workspace
-        _ensure_canvas_role(ws, req.actor_id, canvas_id, "read")
-        nodes = ws.canvas.list_working_nodes(req.actor_id, canvas_id)
-        edges = ws.canvas.list_working_edges(req.actor_id, canvas_id)
-        affected_nodes, affected_edges, total_nodes, dormant_ratio = trace_canvas_node_impact(
-            nodes, edges, canvas_id, req.node_id
-        )
-        affected_canvases = ws.composition.trace_impact(
-            canvas_id,
-            include_source=req.include_source_canvas,
-        )
-        return {
-            "source_canvas_id": canvas_id,
-            "source_node_id": req.node_id,
-            "affected_node_ids": affected_nodes,
-            "affected_edge_ids": affected_edges,
-            "affected_canvas_ids": affected_canvases,
-            "total_nodes": total_nodes,
-            "dormant_ratio": dormant_ratio,
-        }
+        with state.repo_workspace() as (ws, directory):
+            _ensure_canvas_role(ws, req.actor_id, canvas_id, "read")
+            nodes = ws.canvas.list_working_nodes(req.actor_id, canvas_id)
+            edges = ws.canvas.list_working_edges(req.actor_id, canvas_id)
+            affected_canvases = ws.composition.trace_impact(
+                canvas_id, include_source=req.include_source_canvas,
+            )
+            return {
+                "source_canvas_id": canvas_id,
+                "source_node_id": req.node_id,
+                "affected_canvas_ids": ws.scope.accessible_canvas_ids(
+                    req.actor_id, affected_canvases
+                ),
+                **trace_bound_canvas_node_impact(directory, nodes, edges, canvas_id, req.node_id),
+            }
 
     @app.get("/api/canvases/{canvas_id}/events")
     def list_canvas_events(canvas_id: str, since_seq: int = 0) -> list[dict[str, Any]]:

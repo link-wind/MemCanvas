@@ -17,7 +17,7 @@ def resolve_default_workspace(cwd: Path | None = None) -> Path:
     return Path.home() / ".memcanvas" / "default_workspace"
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="MemCanvas MCP Server (stdio JSON-RPC 2.0 for Claude Code / Cursor / Codex)."
     )
@@ -34,7 +34,7 @@ def main() -> None:
         default="mcp_agent",
         help="Actor identifier recorded in MemCanvas audit logs.",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     workspace_dir = Path(args.workspace) if args.workspace else resolve_default_workspace()
 
     server = MemCanvasMCPServer.from_workspace_dir(workspace_dir, actor_id=args.actor_id)

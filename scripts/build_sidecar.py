@@ -35,6 +35,7 @@ HIDDEN_IMPORTS = (
     "pypdf",
     "networkx",
     "memcanvas",
+    "memcanvas_mcp",
     "memcanvas_server",
 )
 EXCLUDED_MODULES = (
@@ -72,6 +73,49 @@ def _ready_frame(stream, frames: queue.Queue[dict | None]) -> None:
             frames.put(frame)
             return
     frames.put(None)
+
+
+def _smoke_test_mcp(binary: Path, directory: Path, env: dict[str, str]) -> None:
+    mcp_log = directory / "mcp-stderr.log"
+    requests = (
+        json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        + "\n"
+        + json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        + "\n"
+    )
+    with mcp_log.open("wb") as stderr:
+        proc = subprocess.run(
+            [
+                str(binary),
+                "--mcp",
+                "--workspace",
+                str(directory / "workspace"),
+            ],
+            input=requests,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=directory,
+            env=env,
+            timeout=20,
+            check=False,
+        )
+        stderr.write(proc.stderr.encode("utf-8", errors="replace"))
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"Sidecar --mcp exited with status {proc.returncode}.\n{proc.stderr}".rstrip()
+        )
+    frames = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+    if len(frames) < 2:
+        raise RuntimeError(f"Expected 2 MCP JSON-RPC responses, got {len(frames)}: {proc.stdout!r}")
+    init_resp, list_resp = frames[0], frames[1]
+    if init_resp.get("id") != 1 or "serverInfo" not in (init_resp.get("result") or {}):
+        raise RuntimeError(f"Invalid MCP initialize response: {init_resp!r}")
+    tools = (list_resp.get("result") or {}).get("tools") or []
+    tool_names = {tool.get("name") for tool in tools if isinstance(tool, dict)}
+    if "memcanvas_overview" not in tool_names or "memcanvas_mutate" not in tool_names:
+        raise RuntimeError(f"Unexpected MCP tool list: {sorted(n for n in tool_names if n)}")
 
 
 def smoke_test(binary: Path) -> None:
@@ -137,7 +181,10 @@ def smoke_test(binary: Path) -> None:
                 raise RuntimeError(f"{exc}\n{log.read_text(errors='replace')}".rstrip()) from exc
             finally:
                 reader.join(timeout=1)
-    print("Smoke test passed: ready handshake and clean stdin EOF exit.")
+        _smoke_test_mcp(binary, directory, env)
+    print(
+        "Smoke test passed: HTTP ready handshake, --mcp stdio handshake, and clean stdin EOF exit."
+    )
 
 
 def main() -> None:
@@ -203,7 +250,16 @@ def main() -> None:
                     parser.error("Output path already exists. Choose a separate --output-dir.")
             elif not destination.is_file():
                 parser.error("Output path already exists. Choose a separate --output-dir.")
-        wrapper.write_text("from memcanvas_server.main import main\n\nmain()\n", encoding="utf-8")
+        wrapper.write_text(
+            "import sys\n\n"
+            "if len(sys.argv) > 1 and sys.argv[1] == '--mcp':\n"
+            "    from memcanvas_mcp.cli import main as mcp_main\n"
+            "    mcp_main(sys.argv[2:])\n"
+            "else:\n"
+            "    from memcanvas_server.main import main as server_main\n"
+            "    server_main()\n",
+            encoding="utf-8",
+        )
         subprocess.run(command, check=True, cwd=ROOT)
         artifact = dist / (f"{NAME}{EXE_SUFFIX}" if args.layout == "onefile" else NAME)
         if args.smoke_test:

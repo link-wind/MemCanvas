@@ -424,6 +424,10 @@ class ServerState:
             previous = None
             if overwrite_current:
                 old.close()
+            for sidecar in ("memcanvas.db-wal", "memcanvas.db-shm"):
+                stale = staging / sidecar
+                if stale.exists():
+                    stale.unlink()
             try:
                 if overwrite_current:
                     previous = target.parent / f".memcanvas-previous-{uuid.uuid4().hex}"

@@ -319,11 +319,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const { client, workspace } = get();
     if (!client) return;
     const requestSeq = ++repoStatusRequestSeq;
-    let repoStatus: RepoStatusResponse | null = null;
+    let repoStatus: RepoStatusResponse;
     try {
       repoStatus = await client.getRepoStatus(canvasId);
     } catch {
-      // Workspace lists can still load when repo status is unavailable.
+      // Keep the last status so a transient failure can be retried on the next focus.
+      return;
     }
     const current = get();
     if (

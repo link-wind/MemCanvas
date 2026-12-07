@@ -132,6 +132,7 @@ export interface BindRepoRequest {
 export interface RepoDirtyFile {
   path: string;
   status: string;
+  previous_path?: string;
 }
 
 export interface RepoStatusResponse {
@@ -208,8 +209,18 @@ export interface DriftItem {
   status: "stale" | "missing" | "untracked";
   expected_sha256: string | null;
   current_sha256: string | null;
+  current_file_sha256?: string | null;
+  renamed_to?: string;
   line_start: number | null;
   line_end: number | null;
+}
+
+export interface CodeImpact {
+  node_id: string;
+  source_path: string;
+  dependent_path: string;
+  depth: number;
+  reason: string;
 }
 
 export interface DriftImpactSummary {
@@ -217,12 +228,15 @@ export interface DriftImpactSummary {
   affected_node_ids: string[];
   affected_edge_ids: string[];
   affected_canvas_ids: string[];
+  code_impact?: CodeImpact[];
 }
 
 export interface DriftReport {
   canvas_id: string;
   working_rev: number;
   repo_bound: boolean;
+  base_ref?: string | null;
+  head_ref?: string | null;
   has_drift: boolean;
   stale_items: DriftItem[];
   missing_items: DriftItem[];
@@ -237,7 +251,12 @@ export interface DriftReport {
 export interface SyncDriftRequest {
   action: "analyze" | "refresh_fingerprints";
   node_ids?: string[] | null;
+  base_ref?: string | null;
+  head_ref?: string | null;
+  changed_files?: string[];
   expected_rev?: number | null;
+  expected_hashes?: Record<string, string>;
+  expected_file_hashes?: Record<string, string>;
   mark_verified?: boolean;
   actor_id?: string;
 }
@@ -246,6 +265,11 @@ export interface RefreshFingerprintsResponse {
   updated_node_ids: string[];
   refreshed_attachment_count: number;
   skipped_missing: DriftItem[];
+  hash_mismatches?: (Omit<DriftItem, "status"> & {
+    status: DriftItem["status"] | "ok";
+    reviewed_sha256: string | null;
+    reviewed_file_sha256: string | null;
+  })[];
   working_rev: number;
 }
 
@@ -605,6 +629,7 @@ export interface TraceImpactResult {
   affected_node_ids: string[];
   affected_edge_ids: string[];
   affected_canvas_ids: string[];
+  code_impact?: CodeImpact[];
   total_nodes: number;
   dormant_ratio: number;
 }

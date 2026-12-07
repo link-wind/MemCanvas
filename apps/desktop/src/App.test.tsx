@@ -89,3 +89,50 @@ it("keeps only one sidebar open when the window is 1024px wide", () => {
   store().setRightSidebarOpen(true);
   expect(store()).toMatchObject({ leftSidebarOpen: false, rightSidebarOpen: true });
 });
+
+it("throttles window-focus drift refresh for bound Git repositories", async () => {
+  let now = 100_000;
+  const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+  const refreshRepoStatus = vi.fn().mockResolvedValue(undefined);
+  const bootstrap = vi.fn().mockResolvedValue(null);
+  useWorkspaceStore.setState({
+    locale: "en",
+    connectionState: "ready",
+    bootstrap,
+    refreshRepoStatus,
+    repoStatus: {
+      bound: true,
+      repo: null,
+      is_git_repo: true,
+      repo_root: "/repo",
+      branch: "main",
+      head_sha: "abc1234",
+      dirty_files: [],
+      stale_code_ref_count: 0,
+      missing_code_ref_count: 0,
+    },
+  });
+  useCanvasStore.setState({ activeCanvasId: "c_main" });
+
+  render(<App />);
+
+  act(() => {
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("focus"));
+  });
+  await waitFor(() => expect(refreshRepoStatus).toHaveBeenCalledTimes(1));
+  expect(refreshRepoStatus).toHaveBeenLastCalledWith("c_main");
+
+  now += 5_000;
+  act(() => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  expect(refreshRepoStatus).toHaveBeenCalledTimes(1);
+
+  now += 10_000;
+  act(() => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  await waitFor(() => expect(refreshRepoStatus).toHaveBeenCalledTimes(2));
+  nowSpy.mockRestore();
+});

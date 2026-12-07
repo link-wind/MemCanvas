@@ -18,7 +18,7 @@ flowchart TB
   subgraph Edge["Protocol & Service Layer"]
     API["memcanvas-server (FastAPI)\nREST · SSE Stream · WS EventBus · Static Web"]
     RM["RunManager\nCancel · HITL Approval Gates · Hybrid RRF Search"]
-    MCP["memcanvas-mcp\n6 Lean Memory Tools · 2 Resources"]
+    MCP["memcanvas-mcp\n9 Lean Memory & Sync Tools · 3 Resources"]
   end
 
   subgraph Core["memcanvas-core (Python Engine)"]
@@ -45,7 +45,7 @@ flowchart TB
 | **Compile-Time Contract Linter** | Deterministic zero-LLM graph audit on `pack_canvas` detects undisclosed `contradicts`, `qualifies`, and `supersedes` edges and injects mandatory `system_caveat_refs` pointers into versioned Capsules. |
 | **Async Streaming Runtime + HITL** | `AsyncAgentRuntime` streams token deltas over SSE (`httpx.AsyncClient`), schedules parallel read-only tool batches via `asyncio.gather` with timeouts, supports cooperative cancellation, and pauses mutating tools for Human-in-the-Loop approval (`POST /api/agent/runs/{id}/approve`). |
 | **Observability & OTLP Export** | Every run persists step/tool/compile/HITL spans in SQLite (`agent_runs`, `agent_spans`) and exports standard **OpenTelemetry OTLP/JSON** traces (`GET /api/agent/runs/{id}/otlp`) for Langfuse, Phoenix, or Jaeger. |
-| **Dual-Surface Tool Architecture** | **Plugin surface** (`packages/memcanvas-mcp`) exposes 6 lean cognitive memory primitives so Claude Code / Codex reuse their own search/file tools; **Standalone desktop/web surface** adds self-contained provenance acquisition (`search_corpus`, `search_arxiv`, `ingest_arxiv`, SSRF-safe `fetch_webpage`) over the same shared SQLite WAL workspace. |
+| **Dual-Surface Tool Architecture** | **Plugin surface** (`packages/memcanvas-mcp` — also bundled via `memcanvas-sidecar --mcp`) exposes 9 lean memory, drift-sync, and repo-init primitives so Claude Code / Codex reuse their own search/file tools; **Standalone desktop/web surface** adds repo inspection (`list_repo_files`, `read_repo_file`, `search_repo_code`) and lightweight web/GitHub lookup over the same shared SQLite WAL workspace. |
 | **Targeted DAG Invalidation** | `trace_impact` computes minimal downstream affected nodes & dependent canvases so refuting one claim only wakes impacted subgraphs while unrelated memory stays dormant. |
 | **Hybrid Retrieval & Isolation** | SQLite WAL + FTS5 full-text search fused with cached local BGE dense embeddings (RRF) on `/api/corpus/search`, optimistic concurrency (`expected_rev` → HTTP `409`), and thread-safe transactions. |
 | **Minimalist Light Workbench** | React 19 + Tailwind CSS v4 design tokens ([DESIGN_SYSTEM.md](apps/desktop/DESIGN_SYSTEM.md)), Zustand stores, resilient incremental WebSocket sync, native `<dialog>` modals, live Contract Linter preview, Trace Impact ripple view, and Capsule version diff. |
@@ -125,9 +125,10 @@ Add MemCanvas to your MCP client configuration:
 }
 ```
 
-**Exposed MCP Tools (8 orthogonal cognitive memory & drift-sync primitives — zero overlap with host search/file tools):**
-`memcanvas_overview`, `memcanvas_compile`, `memcanvas_mutate`, `memcanvas_pack`, `memcanvas_expand`, `memcanvas_trace_impact`, `memcanvas_memory`, `memcanvas_sync_drift`.  
-**Exposed MCP Resources:** `memcanvas://workspace/summary`, `memcanvas://workspace/memory`, `memcanvas://canvas/{canvas_id}/context`.  
+**Exposed MCP Tools (9 orthogonal cognitive memory, repo-init & drift-sync primitives — zero overlap with host search/file tools):**
+`memcanvas_overview`, `memcanvas_compile`, `memcanvas_mutate`, `memcanvas_pack`, `memcanvas_expand`, `memcanvas_trace_impact`, `memcanvas_memory`, `memcanvas_sync_drift`, `memcanvas_init_repo`.  
+**Exposed MCP Resources:** `memcanvas://workspace/summary`, `memcanvas://workspace/memory`, `memcanvas://canvas/{canvas_id}/context` (plus one context URI per active canvas).  
+Packaged desktop builds also expose the same stdio MCP server directly via `memcanvas-sidecar --mcp --workspace <path>` (written automatically to `.mcp.json`).  
 Ready-to-use plugin templates: [`packages/memcanvas-mcp/plugin-templates/mcp.json`](packages/memcanvas-mcp/plugin-templates/mcp.json) and [`SKILL.md`](packages/memcanvas-mcp/plugin-templates/SKILL.md).
 
 ---

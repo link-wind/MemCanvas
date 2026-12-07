@@ -43,6 +43,12 @@ class _SyncDriftArguments(BaseModel):
     canvas_id: str
     action: Literal["analyze", "refresh_fingerprints"] = "analyze"
     node_ids: list[str] | None = None
+    expected_rev: int | None = None
+    expected_hashes: dict[str, str] | None = None
+    expected_file_hashes: dict[str, str] | None = None
+    base_ref: str | None = None
+    head_ref: str | None = None
+    changed_files: list[str] | None = None
     mark_verified: bool = False
 
 
@@ -469,92 +475,93 @@ class MemCanvasMCPServer:
                 ws.scope.require(self.actor_id, cid, "admin")
                 return ws.canvas.delete_canvas(self.actor_id, cid)
 
-            created_canvas: dict[str, Any] | None = None
-            if arguments.get("create_canvas_title"):
-                created_canvas = self._epistemic["create_canvas"].handler(
+            with ws.store.transaction():
+                created_canvas: dict[str, Any] | None = None
+                if arguments.get("create_canvas_title"):
+                    created_canvas = self._epistemic["create_canvas"].handler(
+                        self.actor_id,
+                        {
+                            "title": str(arguments["create_canvas_title"]),
+                            "description": str(arguments.get("create_canvas_description", "")),
+                            "canvas_id": str(canvas_id) if canvas_id else None,
+                        },
+                    )
+                    canvas_id = created_canvas["canvas_id"]
+                if not canvas_id:
+                    raise ValueError("Provide either canvas_id or create_canvas_title")
+                cid = str(canvas_id)
+                ws.scope.require(self.actor_id, cid, "write")
+
+                compact_ids = [str(x) for x in arguments.get("compact_node_ids") or []]
+                if compact_ids:
+                    return compact_subcanvas(
+                        ws,
+                        self.actor_id,
+                        cid,
+                        compact_ids,
+                        subcanvas_title=arguments.get("compact_subcanvas_title"),
+                        purpose=arguments.get("compact_purpose"),
+                        caveats=arguments.get("compact_caveats"),
+                        expected_rev=arguments.get("expected_rev"),
+                    )
+
+                imported_info: dict[str, Any] | None = None
+                if arguments.get("import_capsule_id"):
+                    cap_id = str(arguments["import_capsule_id"])
+                    cap = ws.store.get_capsule(cap_id)
+                    ws.scope.require(self.actor_id, cap.source_canvas_id, "read")
+                    rev_before = (
+                        int(arguments["expected_rev"])
+                        if arguments.get("expected_rev") is not None
+                        else ws.store.get_canvas(cid).working_rev
+                    )
+                    cap_node, next_rev = ws.composition.import_capsule(
+                        self.actor_id,
+                        cid,
+                        cap_id,
+                        expected_rev=rev_before,
+                        node_id=arguments.get("import_node_id"),
+                    )
+                    imported_info = {
+                        "node_id": cap_node.id,
+                        "capsule_id": cap.id,
+                        "source_canvas_id": cap.source_canvas_id,
+                        "source_version": cap.source_version,
+                        "working_rev": next_rev,
+                    }
+                    if (
+                        not arguments.get("upsert_nodes")
+                        and not arguments.get("link_edges")
+                        and not arguments.get("archive_node_ids")
+                    ):
+                        out: dict[str, Any] = {
+                            "canvas_id": cid,
+                            "working_rev": next_rev,
+                            "imported_capsule": imported_info,
+                        }
+                        if created_canvas is not None:
+                            out["created_canvas"] = created_canvas
+                        return out
+
+                result = self._epistemic["mutate_graph"].handler(
                     self.actor_id,
                     {
-                        "title": str(arguments["create_canvas_title"]),
-                        "description": str(arguments.get("create_canvas_description", "")),
-                        "canvas_id": str(canvas_id) if canvas_id else None,
+                        "canvas_id": cid,
+                        "expected_rev": (
+                            imported_info["working_rev"]
+                            if imported_info is not None
+                            else arguments.get("expected_rev")
+                        ),
+                        "upsert_nodes": arguments.get("upsert_nodes") or [],
+                        "link_edges": arguments.get("link_edges") or [],
+                        "archive_node_ids": arguments.get("archive_node_ids") or [],
                     },
                 )
-                canvas_id = created_canvas["canvas_id"]
-            if not canvas_id:
-                raise ValueError("Provide either canvas_id or create_canvas_title")
-            cid = str(canvas_id)
-            ws.scope.require(self.actor_id, cid, "write")
-
-            compact_ids = [str(x) for x in arguments.get("compact_node_ids") or []]
-            if compact_ids:
-                return compact_subcanvas(
-                    ws,
-                    self.actor_id,
-                    cid,
-                    compact_ids,
-                    subcanvas_title=arguments.get("compact_subcanvas_title"),
-                    purpose=arguments.get("compact_purpose"),
-                    caveats=arguments.get("compact_caveats"),
-                    expected_rev=arguments.get("expected_rev"),
-                )
-
-            imported_info: dict[str, Any] | None = None
-            if arguments.get("import_capsule_id"):
-                cap_id = str(arguments["import_capsule_id"])
-                cap = ws.store.get_capsule(cap_id)
-                ws.scope.require(self.actor_id, cap.source_canvas_id, "read")
-                rev_before = (
-                    int(arguments["expected_rev"])
-                    if arguments.get("expected_rev") is not None
-                    else ws.store.get_canvas(cid).working_rev
-                )
-                cap_node, next_rev = ws.composition.import_capsule(
-                    self.actor_id,
-                    cid,
-                    cap_id,
-                    expected_rev=rev_before,
-                    node_id=arguments.get("import_node_id"),
-                )
-                imported_info = {
-                    "node_id": cap_node.id,
-                    "capsule_id": cap.id,
-                    "source_canvas_id": cap.source_canvas_id,
-                    "source_version": cap.source_version,
-                    "working_rev": next_rev,
-                }
-                if (
-                    not arguments.get("upsert_nodes")
-                    and not arguments.get("link_edges")
-                    and not arguments.get("archive_node_ids")
-                ):
-                    out: dict[str, Any] = {
-                        "canvas_id": cid,
-                        "working_rev": next_rev,
-                        "imported_capsule": imported_info,
-                    }
-                    if created_canvas is not None:
-                        out["created_canvas"] = created_canvas
-                    return out
-
-            result = self._epistemic["mutate_graph"].handler(
-                self.actor_id,
-                {
-                    "canvas_id": cid,
-                    "expected_rev": (
-                        imported_info["working_rev"]
-                        if imported_info is not None
-                        else arguments.get("expected_rev")
-                    ),
-                    "upsert_nodes": arguments.get("upsert_nodes") or [],
-                    "link_edges": arguments.get("link_edges") or [],
-                    "archive_node_ids": arguments.get("archive_node_ids") or [],
-                },
-            )
-            if created_canvas is not None:
-                result["created_canvas"] = created_canvas
-            if imported_info is not None:
-                result["imported_capsule"] = imported_info
-            return result
+                if created_canvas is not None:
+                    result["created_canvas"] = created_canvas
+                if imported_info is not None:
+                    result["imported_capsule"] = imported_info
+                return result
 
         if name == "memcanvas_pack":
             canvas_id = str(arguments["canvas_id"])
@@ -654,7 +661,15 @@ class MemCanvasMCPServer:
             directory = self._require_workspace_dir()
             if args.action == "analyze":
                 ws.scope.require(self.actor_id, args.canvas_id, "read")
-                return analyze_canvas_drift(ws, directory, self.actor_id, args.canvas_id)
+                return analyze_canvas_drift(
+                    ws,
+                    directory,
+                    self.actor_id,
+                    args.canvas_id,
+                    base_ref=args.base_ref,
+                    head_ref=args.head_ref,
+                    changed_files=args.changed_files,
+                )
             ws.scope.require(self.actor_id, args.canvas_id, "write")
             return refresh_canvas_code_refs(
                 ws,
@@ -662,6 +677,9 @@ class MemCanvasMCPServer:
                 self.actor_id,
                 args.canvas_id,
                 node_ids=args.node_ids,
+                expected_rev=args.expected_rev,
+                expected_hashes=args.expected_hashes,
+                expected_file_hashes=args.expected_file_hashes,
                 mark_verified=args.mark_verified,
             )
 

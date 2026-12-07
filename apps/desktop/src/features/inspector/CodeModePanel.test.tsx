@@ -322,7 +322,10 @@ describe("Code Mode Copilot", () => {
     fireEvent.click(within(card).getByRole("button", { name: "Refresh SHA-256" }));
     await waitFor(() => expect(within(card).getByText("0 stale · 1 missing · 1 unmounted repo changes")).toBeVisible());
     expect(client.syncDrift).toHaveBeenCalledWith(canvasId, {
-      action: "refresh_fingerprints", expected_rev: 7, mark_verified: true,
+      action: "refresh_fingerprints",
+      expected_rev: 7,
+      expected_hashes: { "parser:parser-ref": "after" },
+      mark_verified: true,
     });
     expect(client.getCanvasDetail).toHaveBeenCalledWith(canvasId);
     expect(client.getRepoStatus).toHaveBeenCalledWith(canvasId);

@@ -81,8 +81,13 @@ class InitFromRepoRequest(BaseModel):
 
 class SyncDriftRequest(BaseModel):
     action: Literal["analyze", "refresh_fingerprints"] = "analyze"
+    base_ref: str | None = None
+    head_ref: str | None = None
+    changed_files: list[str] | None = None
     node_ids: list[str] | None = None
     expected_rev: int | None = None
+    expected_hashes: dict[str, str] | None = None
+    expected_file_hashes: dict[str, str] | None = None
     mark_verified: bool = False
     actor_id: str = "human"
 

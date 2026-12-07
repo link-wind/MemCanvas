@@ -21,7 +21,8 @@ from memcanvas.engine.artifacts import (
 )
 from memcanvas.engine.canvas_engine import _DAG_EDGE_RELATIONS, semantic_edge_mismatch_reason
 from memcanvas.engine.compaction import analyze_canvas_compaction, compact_subcanvas
-from memcanvas.engine.composition import estimate_tokens, trace_canvas_node_impact
+from memcanvas.engine.composition import estimate_tokens
+from memcanvas.engine.repo_sync import trace_bound_canvas_node_impact
 from memcanvas.runtime.protocol import MemoryBackend, TaskState, ToolResult, ToolSpec
 from memcanvas.workspace import MemCanvasWorkspace
 
@@ -891,18 +892,16 @@ def build_epistemic_canvas_tools(
         node_id = str(raw_node_id) if raw_node_id else None
         nodes = workspace.canvas.list_working_nodes(agent_id, canvas_id)
         edges = workspace.canvas.list_working_edges(agent_id, canvas_id)
-        affected_nodes, affected_edges, total, dormant_ratio = trace_canvas_node_impact(
-            nodes, edges, canvas_id, node_id
-        )
         affected_canvases = workspace.composition.trace_impact(canvas_id)
         return {
             "source_canvas_id": canvas_id,
             "source_node_id": node_id,
-            "affected_node_ids": affected_nodes,
-            "affected_edge_ids": affected_edges,
-            "affected_canvas_ids": affected_canvases,
-            "total_nodes": total,
-            "dormant_ratio": dormant_ratio,
+            "affected_canvas_ids": workspace.scope.accessible_canvas_ids(
+                agent_id, affected_canvases
+            ),
+            **trace_bound_canvas_node_impact(
+                _default_base_dir(workspace), nodes, edges, canvas_id, node_id
+            ),
         }
 
     tools = [

@@ -98,7 +98,7 @@ const nodeTypes = { memNode: CanvasNodeCard };
 const edgeTypes = { smartAvoid: SmartAvoidEdge };
 
 function CanvasBoardInner() {
-  const { screenToFlowPosition, fitView } = useReactFlow();
+  const { screenToFlowPosition, fitView, getInternalNode } = useReactFlow();
 
   const locale = useWorkspaceStore((s) => s.locale);
   const client = useWorkspaceStore((s) => s.client);
@@ -190,17 +190,34 @@ function CanvasBoardInner() {
   const lastNodeFocus = useRef<typeof nodeFocusRequest>(null);
   const hasFocusTarget = flowNodes.some((node) => node.id === nodeFocusRequest?.nodeId);
   useEffect(() => {
-    if (!nodeFocusRequest || !hasFocusTarget || !nodesInitialized || lastNodeFocus.current === nodeFocusRequest) return;
+    if (
+      !nodeFocusRequest ||
+      !hasFocusTarget ||
+      !nodesInitialized ||
+      lastNodeFocus.current === nodeFocusRequest
+    ) {
+      return;
+    }
+    let cancelled = false;
     const frame = window.requestAnimationFrame(() => {
-      lastNodeFocus.current = nodeFocusRequest;
+      if (cancelled) return;
+      const internal = getInternalNode(nodeFocusRequest.nodeId);
+      if (!internal?.measured?.width || !internal?.measured?.height) return;
       void fitView({
         nodes: [{ id: nodeFocusRequest.nodeId }],
         maxZoom: 1,
         duration: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 220,
+      }).then((fitted) => {
+        if (!cancelled && fitted) {
+          lastNodeFocus.current = nodeFocusRequest;
+        }
       });
     });
-    return () => window.cancelAnimationFrame(frame);
-  }, [fitView, hasFocusTarget, nodesInitialized, nodeFocusRequest]);
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frame);
+    };
+  }, [fitView, getInternalNode, hasFocusTarget, nodesInitialized, nodeFocusRequest, flowNodes]);
   const [pendingLink, setPendingLink] = useState<{ src: string; dst: string } | null>(null);
   const [editingEdgeId, setEditingEdgeId] = useState<string | null>(null);
   const [canvasDragOver, setCanvasDragOver] = useState(false);

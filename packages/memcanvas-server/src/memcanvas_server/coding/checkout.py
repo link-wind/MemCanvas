@@ -226,6 +226,7 @@ def collect_execution_diff(env: ExecutionEnv) -> dict[str, Any]:
     return {
         "workdir": str(root),
         "branch": env.branch,
+        "head_sha": head,
         "changed_files": sorted(changed),
         "diff_stat": (
             diff_stat if len(diff_stat) <= 4000 else diff_stat[:3980] + "\n… (truncated)"

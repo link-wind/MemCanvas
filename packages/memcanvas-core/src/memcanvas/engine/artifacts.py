@@ -87,7 +87,7 @@ def resolve_code_ref_path(
     return path
 
 
-def _read_text_bounded(resolved: Path, *, max_bytes: int = MAX_CODE_REF_BYTES) -> str:
+def _read_bytes_bounded(resolved: Path, *, max_bytes: int = MAX_CODE_REF_BYTES) -> bytes:
     info = resolved.stat()
     if not stat.S_ISREG(info.st_mode):
         raise OSError(f"Code reference '{resolved.name}' is not a regular file.")
@@ -95,7 +95,15 @@ def _read_text_bounded(resolved: Path, *, max_bytes: int = MAX_CODE_REF_BYTES) -
         raise ValueError(
             f"Code reference '{resolved.name}' exceeds {max_bytes // (1024 * 1024)} MiB limit."
         )
-    return resolved.read_text(encoding="utf-8", errors="replace")
+    with resolved.open("rb") as stream:
+        data = stream.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"Code reference '{resolved.name}' exceeds the size limit.")
+    return data
+
+
+def _read_text_bounded(resolved: Path, *, max_bytes: int = MAX_CODE_REF_BYTES) -> str:
+    return _read_bytes_bounded(resolved, max_bytes=max_bytes).decode("utf-8", errors="replace")
 
 
 def _slice_lines(
@@ -127,8 +135,13 @@ def compute_code_ref_fingerprint(
         base_dir=base_dir,
         allowed_roots=allowed_roots,
     )
-    text = _read_text_bounded(resolved)
-    lines = text.splitlines()
+    return _fingerprint_code_bytes(_read_bytes_bounded(resolved), line_start, line_end)
+
+
+def _fingerprint_code_bytes(
+    data: bytes, line_start: int | None, line_end: int | None
+) -> tuple[str, str, int]:
+    lines = data.decode("utf-8", errors="replace").splitlines()
     selected, _s, _e = _slice_lines(lines, line_start, line_end)
     payload = "\n".join(selected).encode("utf-8")
     digest = hashlib.sha256(payload).hexdigest()
@@ -212,6 +225,7 @@ def check_code_ref_drift(
     *,
     base_dir: Path | None = None,
     allowed_roots: Sequence[Path] | None = None,
+    include_review_data: bool = False,
 ) -> dict[str, Any]:
     """Check whether a mounted code_ref has drifted from its recorded SHA-256 hash."""
     try:
@@ -232,7 +246,7 @@ def check_code_ref_drift(
             "expected_sha256": attachment.sha256,
             "resolved_path": str(resolved),
         }
-    if not attachment.sha256:
+    if not attachment.sha256 and not include_review_data:
         return {
             "status": "untracked",
             "current_sha256": None,
@@ -240,11 +254,9 @@ def check_code_ref_drift(
             "resolved_path": str(resolved),
         }
     try:
-        current_sha, _, _ = compute_code_ref_fingerprint(
-            resolved,
-            attachment.line_start,
-            attachment.line_end,
-            allowed_roots=allowed_roots,
+        data = _read_bytes_bounded(resolved)
+        current_sha, excerpt, total_lines = _fingerprint_code_bytes(
+            data, attachment.line_start, attachment.line_end
         )
     except (OSError, PermissionError, ValueError):
         return {
@@ -253,9 +265,17 @@ def check_code_ref_drift(
             "expected_sha256": attachment.sha256,
             "resolved_path": str(resolved),
         }
-    return {
-        "status": "ok" if current_sha == attachment.sha256 else "stale",
+    status = "ok" if current_sha == attachment.sha256 else "stale"
+    result = {
+        "status": status if attachment.sha256 else "untracked",
         "current_sha256": current_sha,
         "expected_sha256": attachment.sha256,
         "resolved_path": str(resolved),
     }
+    if include_review_data:
+        result.update(
+            current_file_sha256=hashlib.sha256(data).hexdigest(),
+            excerpt=excerpt,
+            total_lines=total_lines,
+        )
+    return result
