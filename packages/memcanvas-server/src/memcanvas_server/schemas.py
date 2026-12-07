@@ -23,10 +23,50 @@ class OpenWorkspaceRequest(BaseModel):
     workspace_dir: str
 
 
+class ConfigureProviderRequest(BaseModel):
+    name: str
+    base_url: str | None = None
+    api_key: str | None = Field(default=None, repr=False)
+    api_key_env: str | None = None
+    clear_api_key: bool = False
+    persist: bool = False
+
+
+class PingProviderRequest(BaseModel):
+    provider: str
+    model: str | None = None
+    test_tool_call: bool = False
+
+
+class UpdateMemoryRequest(BaseModel):
+    content: str
+
+
+class SaveSkillRequest(BaseModel):
+    slug: str | None = None
+    name: str
+    description: str = ""
+    prompt_guidance: str
+
+
+class CodingPreferences(BaseModel):
+    preferred_coding_agent: CodingAgentId = "claude"
+    default_execution_mode: ExecutionMode = "direct"
+    auto_sync_drift_after_code_run: bool = True
+    cli_overrides: dict[str, str] = Field(default_factory=dict)
+
+
+class UpdateCodingPreferencesRequest(BaseModel):
+    preferred_coding_agent: CodingAgentId | None = None
+    default_execution_mode: ExecutionMode | None = None
+    auto_sync_drift_after_code_run: bool | None = None
+    cli_overrides: dict[CodingAgentId, str] | None = None
+
+
 class BindRepoRequest(BaseModel):
     repo_root: str | None = None
     default_execution_mode: Literal["direct", "worktree"] | None = None
-    preferred_coding_agent: str | None = None
+    preferred_coding_agent: CodingAgentId | None = None
     auto_sync_drift_after_code_run: bool | None = None
     ignored_globs: list[str] | None = None
 
@@ -86,6 +126,7 @@ class EdgeItemRequest(BaseModel):
     dst_ref: str
     relation: EdgeRelation
     rationale: str = ""
+    status: EdgeStatus = "active"
 
 
 class LinkEdgesRequest(BaseModel):

@@ -5,11 +5,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import signal
 import socket
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import uvicorn
@@ -35,7 +35,9 @@ def validate_server_security(
         )
 
 
-def _start_orphan_watchdog(parent_pid: int | None, watch_stdin: bool) -> None:
+def _start_orphan_watchdog(
+    parent_pid: int | None, watch_stdin: bool, shutdown: Callable[[], None]
+) -> None:
     """Exit cleanly if the parent Tauri process dies or closes the stdin pipe."""
     if watch_stdin:
 
@@ -45,7 +47,7 @@ def _start_orphan_watchdog(parent_pid: int | None, watch_stdin: bool) -> None:
                     pass
             except Exception:
                 pass
-            os.kill(os.getpid(), signal.SIGTERM)
+            shutdown()
 
         threading.Thread(target=_stdin_monitor, daemon=True, name="stdin-watchdog").start()
 
@@ -57,10 +59,23 @@ def _start_orphan_watchdog(parent_pid: int | None, watch_stdin: bool) -> None:
                 try:
                     os.kill(parent_pid, 0)
                 except OSError:
-                    os.kill(os.getpid(), signal.SIGTERM)
+                    shutdown()
                     return
 
         threading.Thread(target=_pid_monitor, daemon=True, name="pid-watchdog").start()
+
+
+class HandshakeServer(uvicorn.Server):
+    async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+        await super().startup(sockets=sockets)
+        if self.started and not self.should_exit:
+            frame = {
+                "event": "ready",
+                "host": self.config.host,
+                "port": self.config.port,
+                "protocol": 1,
+            }
+            print(json.dumps(frame), flush=True)
 
 
 def main() -> None:
@@ -115,9 +130,6 @@ def main() -> None:
         )
     except ValueError as exc:
         parser.exit(2, f"{parser.prog}: error: {exc}\n")
-    if args.sidecar or args.parent_pid is not None:
-        _start_orphan_watchdog(args.parent_pid, watch_stdin=args.sidecar)
-
     allow_any_workspace = (
         args.sidecar or args.allow_any_workspace or _env_flag("MEMCANVAS_ALLOW_ANY_WORKSPACE")
     )
@@ -138,17 +150,18 @@ def main() -> None:
     bound_port = int(sock.getsockname()[1])
     sock.listen(128)
 
-    # Emit single-line JSON readiness handshake for Tauri Rust sidecar launcher.
-    handshake = json.dumps({"event": "ready", "host": args.host, "port": bound_port, "protocol": 1})
-    print(handshake, flush=True)
-
     config = uvicorn.Config(
         app,
         host=args.host,
         port=bound_port,
         log_level="warning" if args.sidecar else "info",
     )
-    server = uvicorn.Server(config)
+    server = HandshakeServer(config)
+    if args.sidecar or args.parent_pid is not None:
+        _start_orphan_watchdog(
+            args.parent_pid, watch_stdin=args.sidecar,
+            shutdown=lambda: setattr(server, "should_exit", True),
+        )
     server.run(sockets=[sock])
 
 

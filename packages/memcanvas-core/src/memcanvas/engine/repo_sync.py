@@ -12,12 +12,12 @@ from collections.abc import Iterator
 from contextlib import suppress
 from fnmatch import fnmatchcase
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 from uuid import uuid4
 
 from pydantic import BaseModel, Field, ValidationError
 
+from memcanvas.atomic_files import atomic_write_text
 from memcanvas.domain.errors import (
     InvalidReferenceError,
     NotFoundError,
@@ -136,25 +136,12 @@ def _read_json_object(path: Path) -> dict[str, Any]:
     raise InvalidReferenceError(f"{path.name} must contain a JSON object.")
 
 
-def _atomic_write_text(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp_path: Path | None = None
-    try:
-        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as temp:
-            temp_path = Path(temp.name)
-            temp.write(content)
-        temp_path.replace(path)
-    finally:
-        if temp_path is not None:
-            temp_path.unlink(missing_ok=True)
-
-
 def read_workspace_meta(workspace_dir: Path) -> dict[str, Any]:
     return _read_json_object(workspace_dir / "workspace.json")
 
 
 def write_workspace_meta(workspace_dir: Path, meta: dict[str, Any]) -> None:
-    _atomic_write_text(
+    atomic_write_text(
         workspace_dir / "workspace.json", json.dumps(meta, ensure_ascii=False, indent=2) + "\n"
     )
 
@@ -242,7 +229,10 @@ def bind_workspace_repo(
             _git(target, "symbolic-ref", "--quiet", "--short", "HEAD") or ""
         ).strip()
     previous = meta.get("repo")
-    options = dict(previous) if isinstance(previous, dict) else {}
+    preferences = meta.get("coding_preferences")
+    options = dict(preferences) if isinstance(preferences, dict) else {}
+    if isinstance(previous, dict):
+        options.update(previous)
     options.update(
         {
             key: value
@@ -261,6 +251,10 @@ def bind_workspace_repo(
     except ValidationError as exc:
         raise InvalidReferenceError("Invalid repository binding options.") from exc
     repo = config.model_dump(mode="json")
+    if isinstance(preferences, dict):
+        for key in ("preferred_coding_agent", "default_execution_mode",
+                    "auto_sync_drift_after_code_run"):
+            preferences[key] = repo[key]
     meta.update(schema_version=2, repo=repo)
     write_workspace_meta(workspace_dir, meta)
     return {"bound": True, "repo": repo, "repo_root": str(target), "is_git_repo": is_git_repo}
@@ -627,7 +621,7 @@ def init_canvas_from_repo(
                 )
     written_guides = []
     for path, content in guide_updates.items():
-        _atomic_write_text(path, content)
+        atomic_write_text(path, content)
         written_guides.append(str(path))
 
     canvas = workspace.canvas.get_canvas(actor_id, canvas_id)

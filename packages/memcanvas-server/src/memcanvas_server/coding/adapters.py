@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -197,7 +198,12 @@ class CodingAgentAdapter:
     supports_resume = False
     supports_acp = False
 
+    def __init__(self, cli_override: str | None = None) -> None:
+        self.cli_override = cli_override
+
     def executable(self) -> list[str]:
+        if self.cli_override is not None:
+            return [validate_cli_override(self.cli_override)]
         binary = os.environ.get(f"MEMCANVAS_{self.id.upper()}_BIN") or self.id
         path = shutil.which(binary)
         return [str(Path(path).absolute())] if path else []
@@ -230,7 +236,7 @@ class CodingAgentAdapter:
             name=self.name,
             available=bool(command),
             executable=command[0] if command else None,
-            version=self._version(command),
+            version=self._version(command) if self.cli_override is None else None,
             supports_stream_json=self.supports_stream_json,
             supports_resume=self.supports_resume,
             supports_acp=self.supports_acp,
@@ -422,6 +428,8 @@ class CustomAdapter(CodingAgentAdapter):
     description = "Locally configured command receiving the task packet on stdin."
 
     def executable(self) -> list[str]:
+        if self.cli_override is not None:
+            return super().executable()
         try:
             argv = shlex.split(os.environ.get("MEMCANVAS_CUSTOM_CODING_CMD", ""))
         except ValueError as exc:
@@ -445,12 +453,36 @@ _ADAPTERS = {
 }
 
 
-def list_coding_agents() -> list[CodingAgentInfo]:
-    return [adapter.info() for adapter in _ADAPTERS.values()]
-
-
-def get_coding_adapter(agent_id: CodingAgentId) -> CodingAgentAdapter:
+def validate_cli_override(value: str) -> str:
+    """Accept one absolute executable path, including filenames containing spaces."""
     try:
-        return _ADAPTERS[agent_id]
+        path = Path(value).expanduser()
+    except RuntimeError as exc:
+        raise InvalidReferenceError("Cannot expand the CLI override path.") from exc
+    if (
+        re.search(r"[\x00-\x1f\x7f;&|<>`$]", value)
+        or not path.is_absolute()
+        or not path.is_file()
+        or not os.access(path, os.X_OK)
+    ):
+        raise InvalidReferenceError("CLI overrides must be absolute paths to executable files.")
+    if os.name == "nt" and path.suffix.lower() not in {".exe", ".com"}:
+        raise InvalidReferenceError("CLI overrides on Windows must be executable binaries.")
+    return str(path)
+
+
+def list_coding_agents(
+    cli_overrides: dict[str, str] | None = None,
+) -> list[CodingAgentInfo]:
+    return [get_coding_adapter(agent_id, cli_overrides).info() for agent_id in _ADAPTERS]
+
+
+def get_coding_adapter(
+    agent_id: CodingAgentId, cli_overrides: dict[str, str] | None = None
+) -> CodingAgentAdapter:
+    try:
+        adapter = _ADAPTERS[agent_id]
     except KeyError as exc:
         raise InvalidReferenceError(f"Unknown coding agent: {agent_id!r}.") from exc
+    override = (cli_overrides or {}).get(agent_id)
+    return type(adapter)(override) if override is not None else adapter

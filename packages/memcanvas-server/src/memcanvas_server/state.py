@@ -5,25 +5,43 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import threading
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import WebSocket
-from memcanvas.domain.errors import PermissionDeniedError
+from memcanvas.domain.errors import InvalidReferenceError, PermissionDeniedError
 from memcanvas.domain.models import EventRecord
 from memcanvas.engine.artifacts import default_allowed_code_roots, load_workspace_repo_root
+from memcanvas.engine.export_backup import safe_download_stem
 from memcanvas.engine.repo_sync import (
+    RepoBindingConfig,
     bind_workspace_repo,
     read_workspace_meta,
     write_workspace_meta,
 )
 from memcanvas.runtime.gateway import ProviderGateway
 from memcanvas.workspace import MemCanvasWorkspace
+from pydantic import ValidationError
 
+from memcanvas_server.coding.adapters import validate_cli_override
 from memcanvas_server.run_manager import RunManager
+from memcanvas_server.schemas import (
+    CodingPreferences,
+    ConfigureProviderRequest,
+    UpdateCodingPreferencesRequest,
+)
+
+_REPO_PREFERENCES = (
+    "preferred_coding_agent",
+    "default_execution_mode",
+    "auto_sync_drift_after_code_run",
+)
 
 
 class WebSocketEventHub:
@@ -92,16 +110,16 @@ class ServerState:
         self._hybrid_embedder: Any | None = None
         env_providers = os.environ.get("MEMCANVAS_PROVIDERS_TOML")
         home_providers = Path.home() / ".memcanvas" / "providers.toml"
-        if providers_toml and Path(providers_toml).exists():
-            self.gateway = ProviderGateway.from_toml(providers_toml)
-        elif env_providers and Path(env_providers).expanduser().exists():
-            self.gateway = ProviderGateway.from_toml(Path(env_providers).expanduser())
+        if providers_toml or env_providers:
+            self.providers_toml = Path(providers_toml or env_providers).expanduser()
         elif Path("providers.local.toml").exists():
-            self.gateway = ProviderGateway.from_toml("providers.local.toml")
-        elif home_providers.exists():
-            self.gateway = ProviderGateway.from_toml(home_providers)
+            self.providers_toml = Path("providers.local.toml").absolute()
         else:
-            self.gateway = ProviderGateway()
+            self.providers_toml = home_providers
+        self.gateway = (
+            ProviderGateway.from_toml(self.providers_toml)
+            if self.providers_toml.exists() else ProviderGateway()
+        )
         self.workspace_dir: Path = Path(workspace_dir).expanduser().resolve()
         if workspaces_root is None:
             workspaces_root = (
@@ -112,6 +130,17 @@ class ServerState:
         self._last_synced_seq: int
         self.workspace: MemCanvasWorkspace = self._open_workspace(self.workspace_dir)
         self.run_manager = RunManager(self)
+
+    def configure_provider(self, request: ConfigureProviderRequest) -> dict[str, Any]:
+        self.gateway.configure_provider(
+            request.name,
+            base_url=request.base_url,
+            api_key=request.api_key,
+            api_key_env=request.api_key_env,
+            clear_api_key=request.clear_api_key,
+            persist_to=self.providers_toml if request.persist else None,
+        )
+        return self.gateway.provider_summary(request.name)
 
     def _open_workspace(self, directory: Path) -> MemCanvasWorkspace:
         self._require_repo_in_scope(directory)
@@ -190,11 +219,95 @@ class ServerState:
             self.hub.publish_raw({"event_type": "workspace.switched", "payload": info})
             return info
 
-    def _discover_known_workspaces(self) -> list[dict[str, str]]:
+    def restore_target(self, name: str | None, overwrite_current: bool) -> Path:
+        if overwrite_current:
+            if self.workspaces_root.is_relative_to(self.workspace_dir):
+                raise PermissionDeniedError(message="Cannot overwrite the workspaces root.")
+            return self.workspace_dir
+        timestamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
+        default = f"restored_{timestamp}_{uuid.uuid4().hex[:8]}"
+        target = self.workspaces_root / safe_download_stem(name or "", default)
+        if target.exists() or target.is_symlink():
+            raise FileExistsError(target)
+        return target
+
+    def sanitize_restored_metadata(self, staging: Path) -> dict[str, bool]:
+        meta = read_workspace_meta(staging)
+        repo_cleared = False
+        cli_cleared = False
+        if "repo" in meta and meta["repo"] is not None:
+            try:
+                binding = RepoBindingConfig.model_validate(meta["repo"])
+                root = Path(binding.root).expanduser()
+                repo = root.resolve()
+                self._require_repo_in_scope(staging)
+                if not root.is_absolute() or repo == repo.parent or (
+                    not self.allow_any_workspace and not repo.is_relative_to(self.workspaces_root)
+                ):
+                    raise PermissionDeniedError(message="Restored repository is outside scope.")
+            except (PermissionDeniedError, ValidationError, OSError, ValueError, RuntimeError):
+                meta.pop("repo")
+                repo_cleared = True
+
+        preferences = meta.get("coding_preferences")
+        if isinstance(preferences, dict) and preferences.get("cli_overrides"):
+            # Imported metadata must never choose a local executable on its own.
+            preferences.pop("cli_overrides")
+            cli_cleared = True
+        self._coding_preferences(meta)
+        if repo_cleared or cli_cleared:
+            write_workspace_meta(staging, meta)
+        return {"repo_binding_cleared": repo_cleared, "cli_overrides_cleared": cli_cleared}
+
+    def activate_restored_workspace(
+        self, staging: Path, target: Path, *, overwrite_current: bool
+    ) -> dict[str, Any]:
+        """Activate the validated workspace and roll back if its database fails to open."""
+        with self._switch_lock:
+            old, old_dir = self.workspace, self.workspace_dir
+            old_seq = self._last_synced_seq
+            previous = None
+            if overwrite_current:
+                old.close()
+            try:
+                if overwrite_current:
+                    previous = target.parent / f".memcanvas-previous-{uuid.uuid4().hex}"
+                    target.rename(previous)
+                elif target.exists() or target.is_symlink():
+                    raise FileExistsError(target)
+                staging.rename(target)
+                opened = None
+                try:
+                    opened = self._open_workspace(target)
+                    info = self._workspace_info(opened, target)
+                except Exception:
+                    if opened is not None:
+                        opened.close()
+                    target.rename(staging)
+                    raise
+            except Exception:
+                if overwrite_current:
+                    if previous is not None and previous.exists():
+                        previous.rename(target)
+                    self.workspace = self._open_workspace(old_dir)
+                self._last_synced_seq = old_seq
+                raise
+
+            self.workspace, self.workspace_dir = opened, target
+            self._hybrid_embedder = None
+            self.run_manager.cancel_all_runs(clear_finished=True)
+            if not overwrite_current:
+                old.close()
+            if previous is not None:
+                shutil.rmtree(previous, ignore_errors=True)
+            self.hub.publish_raw({"event_type": "workspace.switched", "payload": info})
+            return info
+
+    def _discover_known_workspaces(self, directory: Path) -> list[dict[str, str]]:
         discovered: dict[str, dict[str, str]] = {}
         try:
             for child in sorted(self.workspaces_root.iterdir()):
-                if not child.is_dir():
+                if not child.is_dir() or child.name.startswith(".memcanvas-previous-"):
                     continue
                 resolved = child.resolve()
                 if not resolved.is_relative_to(self.workspaces_root) or resolved == resolved.parent:
@@ -204,24 +317,26 @@ class ServerState:
                     discovered[key] = {"name": resolved.name, "workspace_dir": key}
         except OSError:
             pass
-        cur = str(self.workspace_dir)
-        discovered.setdefault(cur, {"name": self.workspace_dir.name, "workspace_dir": cur})
+        cur = str(directory)
+        discovered.setdefault(cur, {"name": directory.name, "workspace_dir": cur})
         return sorted(discovered.values(), key=lambda item: item["name"].lower())
 
     def workspace_info(self) -> dict[str, Any]:
-        canvases = self.workspace.store.list_canvases()
-        capsules = self.workspace.store.list_capsules()
-        repo = read_workspace_meta(self.workspace_dir).get("repo")
-        repo_root = load_workspace_repo_root(self.workspace_dir)
+        with self._switch_lock:
+            return self._workspace_info(self.workspace, self.workspace_dir)
+
+    def _workspace_info(self, workspace: MemCanvasWorkspace, directory: Path) -> dict[str, Any]:
+        repo = read_workspace_meta(directory).get("repo")
+        repo_root = load_workspace_repo_root(directory)
         return {
-            "workspace_dir": str(self.workspace_dir),
-            "name": self.workspace_dir.name,
-            "canvas_count": len(canvases),
-            "capsule_count": len(capsules),
-            "hierarchy_edges": self.workspace.store.list_active_hierarchy_edges(),
-            "canvas_stats": self.workspace.store.list_canvas_stats(),
+            "workspace_dir": str(directory),
+            "name": directory.name,
+            "canvas_count": len(workspace.store.list_canvases()),
+            "capsule_count": len(workspace.store.list_capsules()),
+            "hierarchy_edges": workspace.store.list_active_hierarchy_edges(),
+            "canvas_stats": workspace.store.list_canvas_stats(),
             "workspaces_root": str(self.workspaces_root),
-            "known_workspaces": self._discover_known_workspaces(),
+            "known_workspaces": self._discover_known_workspaces(directory),
             "repo": repo if isinstance(repo, dict) else None,
             "repo_root": str(repo_root) if repo_root is not None else None,
         }
@@ -267,6 +382,45 @@ class ServerState:
             info = self.workspace_info()
             self.hub.publish_raw({"event_type": "workspace.repo_updated", "payload": info})
             return {**info, **binding}
+
+    @staticmethod
+    def _coding_preferences(meta: dict[str, Any]) -> CodingPreferences:
+        repo = meta.get("repo")
+        values = (
+            {key: repo[key] for key in _REPO_PREFERENCES if key in repo}
+            if isinstance(repo, dict) else {}
+        )
+        stored = meta.get("coding_preferences")
+        if isinstance(stored, dict):
+            values.update(stored)
+        try:
+            return CodingPreferences.model_validate(values)
+        except ValidationError as exc:
+            raise InvalidReferenceError("Invalid workspace coding preferences.") from exc
+
+    def coding_preferences(self) -> CodingPreferences:
+        with self._switch_lock:
+            return self._coding_preferences(read_workspace_meta(self.workspace_dir))
+
+    def update_coding_preferences(
+        self, request: UpdateCodingPreferencesRequest
+    ) -> CodingPreferences:
+        with self._switch_lock:
+            meta = read_workspace_meta(self.workspace_dir)
+            current = self._coding_preferences(meta)
+            changes = request.model_dump(exclude_none=True)
+            if request.cli_overrides is not None:
+                changes["cli_overrides"] = {
+                    agent: validate_cli_override(path)
+                    for agent, path in request.cli_overrides.items()
+                }
+            preferences = current.model_copy(update=changes)
+            values = preferences.model_dump(mode="json")
+            meta["coding_preferences"] = values
+            if isinstance(meta.get("repo"), dict):
+                meta["repo"].update({key: values[key] for key in _REPO_PREFERENCES})
+            write_workspace_meta(self.workspace_dir, meta)
+            return preferences
 
     def allowed_code_roots(self) -> list[Path]:
         self._require_repo_in_scope(self.workspace_dir)

@@ -7,10 +7,18 @@ freely as they evolve from research to engineering and back.
 
 from __future__ import annotations
 
+import hashlib
+import re
+import unicodedata
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel
+
+from memcanvas.atomic_files import atomic_write_text
+from memcanvas.domain.errors import InvalidReferenceError, NotFoundError, PermissionDeniedError
+
+_SKILL_SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 
 
 class SkillTemplate(BaseModel):
@@ -82,7 +90,8 @@ _BUILTIN_SKILLS: tuple[SkillTemplate, ...] = (
 
 
 def _parse_workspace_skill_file(path: Path) -> SkillTemplate:
-    raw = path.read_text(encoding="utf-8", errors="replace").strip()
+    text = path.read_bytes().decode("utf-8", errors="replace")
+    raw = text.strip()
     lines = raw.splitlines()
     name = path.stem.replace("-", " ").replace("_", " ").title()
     description = f"Workspace skill from skills/{path.name}"
@@ -91,6 +100,11 @@ def _parse_workspace_skill_file(path: Path) -> SkillTemplate:
         name = lines[0][2:].strip() or name
         if len(lines) > 1 and lines[1].strip() and not lines[1].startswith("#"):
             description = lines[1].strip()[:140]
+        header, _, remainder = text.partition("\n")
+        saved_description, separator, guidance = remainder.partition("\n\n")
+        if separator and "\n" not in saved_description and header.startswith("# "):
+            description = saved_description
+            body = guidance
     return SkillTemplate(
         id=f"ws:{path.stem}",
         name=name,
@@ -100,14 +114,58 @@ def _parse_workspace_skill_file(path: Path) -> SkillTemplate:
     )
 
 
+def _workspace_skill_path(workspace_dir: Path, slug: str) -> Path:
+    if not _SKILL_SLUG.fullmatch(slug):
+        raise InvalidReferenceError("Invalid workspace skill slug.")
+    skills_dir = workspace_dir / "skills"
+    path = skills_dir / f"{slug}.md"
+    if skills_dir.is_symlink() or path.is_symlink():
+        raise PermissionDeniedError(message="Workspace skill paths cannot be symbolic links.")
+    return path
+
+
+def save_workspace_skill(
+    workspace_dir: Path,
+    *,
+    slug: str | None = None,
+    name: str,
+    description: str = "",
+    prompt_guidance: str,
+) -> SkillTemplate:
+    name = name.strip()
+    if name.splitlines() != [name] or (description and description.splitlines() != [description]):
+        raise InvalidReferenceError("Use a name and optional description on separate single lines.")
+    if slug is None:
+        ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+        slug = re.sub(r"[^a-z0-9]+", "-", ascii_name.lower()).strip("-")[:64].rstrip("-")
+        if not slug:
+            slug = f"skill-{hashlib.sha256(name.encode()).hexdigest()[:12]}"
+    path = _workspace_skill_path(workspace_dir, slug)
+    if any(skill.id == slug for skill in _BUILTIN_SKILLS):
+        raise PermissionDeniedError(message="Built-in skills cannot be overwritten.")
+    if path.exists() and not path.is_file():
+        raise InvalidReferenceError("Workspace skill path must be a regular file.")
+    atomic_write_text(path, f"# {name}\n{description}\n\n{prompt_guidance}")
+    return _parse_workspace_skill_file(path)
+
+
+def delete_workspace_skill(workspace_dir: Path, skill_id: str) -> None:
+    if not skill_id.startswith("ws:"):
+        raise PermissionDeniedError(message="Only workspace skills can be deleted.")
+    path = _workspace_skill_path(workspace_dir, skill_id.removeprefix("ws:"))
+    if not path.is_file():
+        raise NotFoundError("Workspace skill not found.")
+    path.unlink()
+
+
 def list_skills(workspace_dir: str | Path | None = None) -> list[SkillTemplate]:
     """Return built-in playbooks plus any user-defined `skills/*.md` files in workspace_dir."""
     items = list(_BUILTIN_SKILLS)
     if workspace_dir is not None:
         skills_dir = Path(workspace_dir) / "skills"
-        if skills_dir.is_dir():
+        if skills_dir.is_dir() and not skills_dir.is_symlink():
             for md in sorted(skills_dir.glob("*.md")):
-                if md.is_file():
+                if md.is_file() and not md.is_symlink():
                     items.append(_parse_workspace_skill_file(md))
     return items
 

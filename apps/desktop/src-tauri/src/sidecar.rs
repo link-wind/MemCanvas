@@ -3,14 +3,14 @@
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
-const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(1500);
+const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ServerConnectionInfo {
@@ -56,11 +56,7 @@ impl SidecarState {
         // 2. Direct `.venv/bin/memcanvas-server` in local repo (Finder/Spotlight PATH-safe & instant)
         // 3. Fallback `uv run memcanvas-server` with explicit macOS Homebrew/user PATH candidates
         let mut cmd = if let Some(bin) = find_bundled_sidecar() {
-            let mut c = Command::new(bin);
-            if let Some(ref root) = workspace_root {
-                c.current_dir(root);
-            }
-            c
+            Command::new(bin)
         } else if let Some(venv_bin) = workspace_root.as_ref().and_then(find_venv_server) {
             let mut c = Command::new(venv_bin);
             if let Some(ref root) = workspace_root {
@@ -172,7 +168,7 @@ impl SidecarState {
     }
 
     pub fn shutdown(&self) {
-        // Closing stdin triggers the Python stdin-watchdog -> SIGTERM -> graceful WAL checkpoint.
+        // Closing stdin triggers the Python stdin watchdog and a graceful WAL checkpoint.
         if let Ok(mut guard) = self._stdin_guard.lock() {
             *guard = None;
         }
@@ -270,17 +266,28 @@ fn open_sidecar_log() -> Option<fs::File> {
 
 fn find_bundled_sidecar() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    let candidate = dir.join(if cfg!(windows) {
-        "memcanvas-sidecar.exe"
-    } else {
-        "memcanvas-sidecar"
-    });
-    if candidate.is_file() {
-        Some(candidate)
-    } else {
-        None
+    find_sidecar_in(exe.parent()?)
+}
+
+fn find_sidecar_in(dir: &Path) -> Option<PathBuf> {
+    let unsuffixed = "memcanvas-sidecar";
+    let targeted = concat!("memcanvas-sidecar-", env!("MEMCANVAS_TARGET_TRIPLE"));
+    let ext = std::env::consts::EXE_SUFFIX;
+    let mut locations = vec![dir.to_path_buf(), dir.join("Resources")];
+    if let Some(parent) = dir.parent() {
+        locations.push(parent.join("Resources"));
     }
+    locations
+        .into_iter()
+        .flat_map(|location| {
+            [
+                location.join(format!("{unsuffixed}{ext}")),
+                location.join(format!("{targeted}{ext}")),
+                location.join(unsuffixed).join(format!("{unsuffixed}{ext}")),
+                location.join(targeted).join(format!("{unsuffixed}{ext}")),
+            ]
+        })
+        .find(|candidate| candidate.is_file())
 }
 
 #[cfg(test)]
@@ -294,5 +301,27 @@ mod tests {
         assert_eq!(frame.event, "ready");
         assert_eq!(frame.host, "127.0.0.1");
         assert_eq!(frame.port, 48765);
+    }
+
+    #[test]
+    fn finds_targeted_sidecar_in_bundle_resources() {
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let dir = root.join("MacOS");
+        let resources = root.join("Resources");
+        fs::create_dir_all(&dir).expect("executable directory");
+        fs::create_dir_all(&resources).expect("resources directory");
+        let base = format!("memcanvas-sidecar{}", std::env::consts::EXE_SUFFIX);
+        let targeted = resources.join(format!(
+            "memcanvas-sidecar-{}{}",
+            env!("MEMCANVAS_TARGET_TRIPLE"),
+            std::env::consts::EXE_SUFFIX
+        ));
+        assert!(find_sidecar_in(&dir).is_none());
+        fs::write(&targeted, "").expect("targeted fixture");
+        assert_eq!(find_sidecar_in(&dir), Some(targeted));
+        let adjacent = dir.join(base);
+        fs::write(&adjacent, "").expect("adjacent fixture");
+        assert_eq!(find_sidecar_in(&dir), Some(adjacent));
+        fs::remove_dir_all(root).expect("remove test fixture");
     }
 }

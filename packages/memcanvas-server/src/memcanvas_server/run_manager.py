@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Any
 from memcanvas.backends import MemCanvasBackend
 from memcanvas.domain.errors import InvalidReferenceError, NotFoundError
 from memcanvas.engine.composition import estimate_tokens
-from memcanvas.engine.repo_sync import RepoBindingConfig, read_workspace_meta
 from memcanvas.runtime import (
     INTERACTIVE_SYSTEM_PROMPT,
     AgentEvent,
@@ -530,17 +529,19 @@ class RunManager:
                 ws, ws_dir, actor_id, canvas_id,
                 prompt=prompt, focused_node_id=focused_node_id, working_budget=working_budget,
             )
-            binding = RepoBindingConfig.model_validate(read_workspace_meta(ws_dir)["repo"])
-            adapter = get_coding_adapter(coding_agent or binding.preferred_coding_agent)
+            preferences = self._state.coding_preferences()
+            adapter = get_coding_adapter(
+                coding_agent or preferences.preferred_coding_agent, preferences.cli_overrides
+            )
             if not adapter.executable():
                 raise InvalidReferenceError(f"{adapter.name} CLI is unavailable.")
             if resume_session_id and (
                 not adapter.supports_resume or resume_session_id.startswith("-")
             ):
                 raise InvalidReferenceError(f"Invalid external session for {adapter.name}.")
-            mode = execution_mode or binding.default_execution_mode
+            mode = execution_mode or preferences.default_execution_mode
             sync_drift = (
-                binding.auto_sync_drift_after_code_run
+                preferences.auto_sync_drift_after_code_run
                 if auto_sync_drift is None else auto_sync_drift
             )
             session = None
@@ -721,6 +722,15 @@ class RunManager:
             if active.is_coding and not active.done and active.task is not None:
                 self.cancel_run(active.run_id)
                 tasks.append(active.task)
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def stop_workspace_runs(self) -> None:
+        await self.stop_coding_runs()
+        tasks = [
+            active.task for active in self._active.values()
+            if not active.done and active.task is not None
+        ]
+        self.cancel_all_runs()
         await asyncio.gather(*tasks, return_exceptions=True)
 
     def cancel_run(self, run_id: str) -> bool:

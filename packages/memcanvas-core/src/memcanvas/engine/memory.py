@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from memcanvas.atomic_files import atomic_write_text
+
 _DEFAULT_MAX_CHARS = 2600
 
 
@@ -11,12 +13,17 @@ def memory_file_path(workspace_dir: Path) -> Path:
     return workspace_dir / "MEMORY.md"
 
 
-def read_workspace_memory(workspace_dir: Path, *, max_chars: int = _DEFAULT_MAX_CHARS) -> str:
-    """Return bounded persistent workspace preferences/architecture rules if present."""
+def read_workspace_memory(
+    workspace_dir: Path, *, max_chars: int | None = _DEFAULT_MAX_CHARS
+) -> str:
+    """Read workspace memory, optionally bounding the text for agent context."""
     path = memory_file_path(workspace_dir)
     if not path.is_file():
         return ""
-    raw = path.read_text(encoding="utf-8", errors="replace").strip()
+    raw = path.read_bytes().decode("utf-8", errors="replace")
+    if max_chars is None:
+        return raw
+    raw = raw.strip()
     if not raw:
         return ""
     if len(raw) <= max_chars:
@@ -48,13 +55,12 @@ def append_workspace_memory(
         updated = f"{prefix}\n{bullet}\n" if prefix else f"# Workspace Memory\n\n{bullet}\n"
     else:
         updated = f"# Workspace Memory\n\n{bullet}\n"
-    path.write_text(updated, encoding="utf-8")
+    atomic_write_text(path, updated)
     return True, path
 
 
 def write_workspace_memory(workspace_dir: Path, content: str) -> Path:
     """Replace the workspace memory with the supplied Markdown."""
     path = memory_file_path(workspace_dir)
-    workspace_dir.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
+    atomic_write_text(path, content)
     return path

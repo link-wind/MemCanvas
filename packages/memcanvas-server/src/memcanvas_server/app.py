@@ -16,17 +16,22 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Annotated, Any, Literal
 
 from fastapi import (
     FastAPI,
     File,
+    Form,
     HTTPException,
     Request,
+    Response,
     UploadFile,
     WebSocket,
     WebSocketDisconnect,
 )
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -49,15 +54,22 @@ from memcanvas.engine.artifacts import (
 )
 from memcanvas.engine.compaction import compact_subcanvas
 from memcanvas.engine.composition import trace_canvas_node_impact
+from memcanvas.engine.export_backup import (
+    MAX_BACKUP_BYTES,
+    create_workspace_backup_zip,
+    export_canvas_markdown,
+    restore_workspace_backup_zip,
+    safe_download_stem,
+)
+from memcanvas.engine.memory import memory_file_path, read_workspace_memory, write_workspace_memory
 from memcanvas.engine.repo_sync import (
-    RepoBindingConfig,
     analyze_canvas_drift,
     get_repo_status,
     init_canvas_from_repo,
-    read_workspace_meta,
     refresh_canvas_code_refs,
 )
 from memcanvas.runtime import AgentRuntime, TaskState, list_skills, run_epistemic_lint
+from memcanvas.runtime.skills import SkillTemplate, delete_workspace_skill, save_workspace_skill
 from memcanvas.workspace import MemCanvasWorkspace
 
 from memcanvas_server.coding.adapters import list_coding_agents
@@ -72,9 +84,11 @@ from memcanvas_server.schemas import (
     BindRepoRequest,
     CleanupWorktreeRequest,
     CodePreviewRequest,
+    CodingPreferences,
     CodingRunRequest,
     CompactSubcanvasRequest,
     CompileContextRequest,
+    ConfigureProviderRequest,
     CreateCanvasRequest,
     ExpandCapsuleRequest,
     ImportCapsuleRequest,
@@ -83,11 +97,15 @@ from memcanvas_server.schemas import (
     LinkEdgesRequest,
     OpenWorkspaceRequest,
     PackCanvasRequest,
+    PingProviderRequest,
+    SaveSkillRequest,
     SaveViewStateRequest,
     SearchCorpusRequest,
     SyncDriftRequest,
     TraceImpactRequest,
+    UpdateCodingPreferencesRequest,
     UpdateEdgeRequest,
+    UpdateMemoryRequest,
     UpsertNodeRequest,
 )
 from memcanvas_server.state import ServerState
@@ -96,6 +114,7 @@ from memcanvas_server.toolsets import sanitize_artifact_filename
 _LOGGER = logging.getLogger(__name__)
 _HYBRID_EMBEDDER: Any | None = None
 _MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+_MAX_BACKUP_UPLOAD_BYTES = MAX_BACKUP_BYTES + 2 * 1024 * 1024
 _IMAGE_QUERY_TOKEN_SUFFIXES = frozenset(
     {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico", ".svg"}
 )
@@ -245,7 +264,7 @@ def create_app(
                 with suppress(asyncio.CancelledError):
                     await poll_task
             finally:
-                await state.run_manager.stop_coding_runs()
+                await state.run_manager.stop_workspace_runs()
                 state.close()
 
     app = FastAPI(title="MemCanvas Local Server", version="0.1.0", lifespan=lifespan)
@@ -280,12 +299,25 @@ def create_app(
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["Content-Disposition"],
     )
 
     @app.exception_handler(MemCanvasError)
     async def handle_domain_error(_request: Request, exc: MemCanvasError) -> JSONResponse:
         status = _ERROR_STATUS.get(type(exc), 400)
         return JSONResponse(status_code=status, content=exc.to_dict())
+
+    @app.exception_handler(RequestValidationError)
+    async def handle_request_validation(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        if request.url.path == "/api/providers/config":
+            errors = [
+                {key: error[key] for key in ("type", "loc", "msg")}
+                for error in exc.errors()
+            ]
+            return JSONResponse(status_code=422, content={"detail": errors})
+        return await request_validation_exception_handler(request, exc)
 
     # ------------------------------------------------------------------
     # Health & Workspace Management
@@ -356,8 +388,70 @@ def create_app(
     async def open_workspace(req: OpenWorkspaceRequest) -> dict[str, Any]:
         async with workspace_change_lock:
             target = await asyncio.to_thread(state.resolve_workspace_target, req.workspace_dir)
-            await state.run_manager.stop_coding_runs()
+            await state.run_manager.stop_workspace_runs()
             return await asyncio.to_thread(state.switch_workspace, target)
+
+    @app.get("/api/workspace/memory")
+    def get_workspace_memory() -> dict[str, Any]:
+        with state.repo_workspace() as (_, directory):
+            path = memory_file_path(directory)
+            return {
+                "content": read_workspace_memory(directory, max_chars=None),
+                "path": str(path),
+                "exists": path.is_file(),
+            }
+
+    @app.put("/api/workspace/memory")
+    def update_workspace_memory(req: UpdateMemoryRequest) -> dict[str, Any]:
+        with state.repo_workspace() as (_, directory):
+            path = write_workspace_memory(directory, req.content)
+            return {"content": req.content, "path": str(path), "bytes": path.stat().st_size}
+
+    @app.get("/api/workspace/coding-preferences")
+    def get_coding_preferences() -> CodingPreferences:
+        return state.coding_preferences()
+
+    @app.put("/api/workspace/coding-preferences")
+    def update_coding_preferences(req: UpdateCodingPreferencesRequest) -> CodingPreferences:
+        return state.update_coding_preferences(req)
+
+    @app.get("/api/workspace/backup")
+    def backup_workspace() -> Response:
+        with state.repo_workspace() as (ws, directory):
+            filename = f"{safe_download_stem(directory.name, 'memcanvas')}_backup.zip"
+            data = create_workspace_backup_zip(ws, directory)
+        return Response(
+            data, media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+    @app.post("/api/workspace/restore")
+    async def restore_workspace(
+        file: Annotated[UploadFile, File()],
+        target_name: Annotated[str | None, Form()] = None,
+        overwrite_current: Annotated[bool, Form()] = False,
+    ) -> dict[str, Any]:
+        data = await _read_upload_limited(file, _MAX_BACKUP_UPLOAD_BYTES)
+        async with workspace_change_lock:
+            try:
+                target = state.restore_target(target_name, overwrite_current)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with TemporaryDirectory(dir=target.parent, prefix=".memcanvas-upload-") as tmp:
+                    staged = Path(tmp) / "workspace"
+                    summary = await asyncio.to_thread(
+                        restore_workspace_backup_zip, data, staged
+                    )
+                    sanitized = await asyncio.to_thread(state.sanitize_restored_metadata, staged)
+                    await state.run_manager.stop_workspace_runs()
+                    info = await asyncio.to_thread(
+                        state.activate_restored_workspace, staged, target,
+                        overwrite_current=overwrite_current,
+                    )
+            except FileExistsError as exc:
+                raise HTTPException(
+                    status_code=409, detail="Restore target already exists."
+                ) from exc
+        return {**info, "file_count": summary["file_count"], **sanitized}
 
     @app.post("/api/workspace/bind-repo")
     def bind_repo(req: BindRepoRequest) -> dict[str, Any]:
@@ -399,6 +493,17 @@ def create_app(
         """List optional composable Agent workflow playbooks (built-in + workspace skills/*.md)."""
         return [s.model_dump(mode="json") for s in list_skills(state.workspace_dir)]
 
+    @app.post("/api/skills")
+    def save_skill(req: SaveSkillRequest) -> SkillTemplate:
+        with state.repo_workspace() as (_, directory):
+            return save_workspace_skill(directory, **req.model_dump())
+
+    @app.delete("/api/skills/{skill_id}")
+    def delete_skill(skill_id: str) -> dict[str, Any]:
+        with state.repo_workspace() as (_, directory):
+            delete_workspace_skill(directory, skill_id)
+        return {"id": skill_id, "deleted": True}
+
     # ------------------------------------------------------------------
     # Canvases, Nodes, Edges, Isolated UI View State
     # ------------------------------------------------------------------
@@ -406,6 +511,30 @@ def create_app(
     @app.get("/api/canvases")
     def list_canvases() -> list[dict[str, Any]]:
         return [c.model_dump(mode="json") for c in state.workspace.store.list_canvases()]
+
+    @app.get("/api/canvases/{canvas_id}/export", response_model=None)
+    def export_canvas(
+        canvas_id: str,
+        format: Literal["markdown", "json"] = "markdown",
+        download: bool = False,
+    ) -> Response | dict[str, Any]:
+        with state.repo_workspace() as (ws, _):
+            _ensure_canvas_role(ws, "human", canvas_id, "read")
+            exported = export_canvas_markdown(ws, "human", canvas_id)
+        if not download:
+            return exported
+        filename = exported["filename"]
+        if format == "json":
+            return JSONResponse(
+                exported,
+                headers={
+                    "Content-Disposition": f'attachment; filename="{Path(filename).stem}.json"'
+                },
+            )
+        return Response(
+            exported["markdown"], media_type="text/markdown",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
 
     @app.post("/api/canvases")
     def create_canvas(req: CreateCanvasRequest) -> dict[str, Any]:
@@ -1053,17 +1182,19 @@ def create_app(
     @app.get("/api/providers")
     def list_providers() -> dict[str, Any]:
         default_provider = _select_default_provider(state)
-        items = []
-        for name, cfg in state.gateway.providers.items():
-            resolved_key = cfg.resolve_api_key(state.gateway.secret_overrides)
-            items.append(
-                {
-                    "name": name,
-                    "base_url": cfg.base_url,
-                    "configured": bool(resolved_key),
-                }
-            )
+        items = [state.gateway.provider_summary(name) for name in list(state.gateway.providers)]
         return {"default_provider": default_provider, "providers": items}
+
+    @app.post("/api/providers/config")
+    def configure_provider(req: ConfigureProviderRequest) -> dict[str, Any]:
+        return state.configure_provider(req)
+
+    @app.post("/api/providers/ping")
+    async def ping_provider(req: PingProviderRequest) -> dict[str, Any]:
+        return await asyncio.to_thread(
+            state.gateway.probe_provider, req.provider,
+            model=req.model, test_tool_call=req.test_tool_call,
+        )
 
     @app.get("/api/models")
     def list_models(provider: str | None = None) -> dict[str, Any]:
@@ -1078,90 +1209,73 @@ def create_app(
 
     @app.post("/api/canvases/{canvas_id}/agent/run")
     async def run_agent_on_canvas(canvas_id: str, req: AgentRunRequest) -> dict[str, Any]:
-        ws = state.workspace
-        ws.store.get_canvas(canvas_id)
-        ws.scope.grant(req.actor_id, canvas_id, "admin")
-        for cvs in ws.store.list_canvases():
-            if not ws.scope.has_role(req.actor_id, cvs.id, "read"):
-                ws.scope.grant(req.actor_id, cvs.id, "read")
+        async with workspace_change_lock:
+            ws = state.workspace
+            ws.store.get_canvas(canvas_id)
+            ws.scope.grant(req.actor_id, canvas_id, "admin")
+            for cvs in ws.store.list_canvases():
+                if not ws.scope.has_role(req.actor_id, cvs.id, "read"):
+                    ws.scope.grant(req.actor_id, cvs.id, "read")
 
-        def _exec() -> dict[str, Any]:
-            client, profile = state.gateway.resolve(
-                req.model,
-                provider_name=req.provider,
-                reasoning_effort=req.reasoning_effort,
-            )
-            backend = MemCanvasBackend(ws)
-            runtime = AgentRuntime(
-                backend,
-                client,
-                input_cost_per_1m=profile.pricing.input_per_1m,
-                output_cost_per_1m=profile.pricing.output_per_1m,
-                cache_read_cost_per_1m=profile.pricing.cache_read_per_1m,
-            )
-            run_res = runtime.run_task(
-                agent_id=req.actor_id,
-                task_state=TaskState(
-                    task_id=f"ui_{canvas_id}",
-                    canvas_id=canvas_id,
-                    query=req.query or req.prompt,
-                ),
-                task_prompt=req.prompt,
-                working_budget=req.working_budget,
-                max_steps=req.max_steps,
-            )
-            return run_res.model_dump(mode="json")
+            def _exec() -> dict[str, Any]:
+                client, profile = state.gateway.resolve(
+                    req.model,
+                    provider_name=req.provider,
+                    reasoning_effort=req.reasoning_effort,
+                )
+                backend = MemCanvasBackend(ws)
+                runtime = AgentRuntime(
+                    backend,
+                    client,
+                    input_cost_per_1m=profile.pricing.input_per_1m,
+                    output_cost_per_1m=profile.pricing.output_per_1m,
+                    cache_read_cost_per_1m=profile.pricing.cache_read_per_1m,
+                )
+                run_res = runtime.run_task(
+                    agent_id=req.actor_id,
+                    task_state=TaskState(
+                        task_id=f"ui_{canvas_id}",
+                        canvas_id=canvas_id,
+                        query=req.query or req.prompt,
+                    ),
+                    task_prompt=req.prompt,
+                    working_budget=req.working_budget,
+                    max_steps=req.max_steps,
+                )
+                return run_res.model_dump(mode="json")
 
-        return await asyncio.to_thread(_exec)
+            return await asyncio.to_thread(_exec)
 
     @app.post("/api/canvases/{canvas_id}/agent/runs")
     async def start_async_agent_run(canvas_id: str, req: AgentRunRequest) -> dict[str, Any]:
         """Launch a non-blocking async agent run with HITL & cancellation support."""
-        run_id = state.run_manager.start_run(
-            canvas_id=canvas_id,
-            actor_id=req.actor_id,
-            prompt=req.prompt,
-            model=req.model,
-            provider_name=req.provider,
-            reasoning_effort=req.reasoning_effort,
-            working_budget=req.working_budget,
-            max_steps=req.max_steps,
-            query=req.query,
-            permission_mode=req.permission_mode,
-            require_approval_for=req.require_approval_for,
-            skill_id=req.skill_id,
-            json_mode=req.json_mode,
-            include_history=req.include_history,
-            history_since=req.history_since,
-            session_id=req.session_id,
-            focused_node_id=req.focused_node_id,
-        )
+        async with workspace_change_lock:
+            run_id = state.run_manager.start_run(
+                canvas_id=canvas_id,
+                actor_id=req.actor_id,
+                prompt=req.prompt,
+                model=req.model,
+                provider_name=req.provider,
+                reasoning_effort=req.reasoning_effort,
+                working_budget=req.working_budget,
+                max_steps=req.max_steps,
+                query=req.query,
+                permission_mode=req.permission_mode,
+                require_approval_for=req.require_approval_for,
+                skill_id=req.skill_id,
+                json_mode=req.json_mode,
+                include_history=req.include_history,
+                history_since=req.history_since,
+                session_id=req.session_id,
+                focused_node_id=req.focused_node_id,
+            )
         return {"run_id": run_id, "status": "running"}
 
     @app.post("/api/canvases/{canvas_id}/agent/stream")
     async def stream_agent_run(canvas_id: str, req: AgentRunRequest) -> StreamingResponse:
         """Start an async agent run and stream AgentEvents live over Server-Sent Events (SSE)."""
-        run_id = state.run_manager.start_run(
-            canvas_id=canvas_id,
-            actor_id=req.actor_id,
-            prompt=req.prompt,
-            model=req.model,
-            provider_name=req.provider,
-            reasoning_effort=req.reasoning_effort,
-            working_budget=req.working_budget,
-            max_steps=req.max_steps,
-            query=req.query,
-            permission_mode=req.permission_mode,
-            require_approval_for=req.require_approval_for,
-            skill_id=req.skill_id,
-            json_mode=req.json_mode,
-            include_history=req.include_history,
-            history_since=req.history_since,
-            session_id=req.session_id,
-            focused_node_id=req.focused_node_id,
-        )
-
-        return _sse_run(run_id)
+        run = await start_async_agent_run(canvas_id, req)
+        return _sse_run(run["run_id"])
 
     def _sse_run(run_id: str) -> StreamingResponse:
         async def _event_generator() -> AsyncIterator[str]:
@@ -1177,12 +1291,14 @@ def create_app(
 
     @app.get("/api/coding-agents")
     def get_coding_agents() -> dict[str, Any]:
-        meta = read_workspace_meta(state.workspace_dir)
-        binding = RepoBindingConfig.model_validate(meta.get("repo") or {"root": ""})
+        preferences = state.coding_preferences()
         return {
-            "agents": [agent.model_dump(mode="json") for agent in list_coding_agents()],
-            "preferred_coding_agent": binding.preferred_coding_agent,
-            "default_execution_mode": binding.default_execution_mode,
+            "agents": [
+                agent.model_dump(mode="json")
+                for agent in list_coding_agents(cli_overrides=preferences.cli_overrides)
+            ],
+            "preferred_coding_agent": preferences.preferred_coding_agent,
+            "default_execution_mode": preferences.default_execution_mode,
         }
 
     @app.post("/api/canvases/{canvas_id}/coding/runs")

@@ -7,7 +7,7 @@ import re
 import sqlite3
 import threading
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -220,6 +220,15 @@ class SQLiteStore:
             except sqlite3.Error:
                 pass
         self._conn.close()
+
+    def backup_to(self, db_path: Path) -> None:
+        """Write a consistent snapshot, including committed pages still in WAL."""
+        with self._lock, closing(sqlite3.connect(db_path)) as destination:
+            self._conn.backup(destination)
+
+    def check_integrity(self) -> bool:
+        result = self._conn.execute("PRAGMA integrity_check(1)").fetchone()
+        return result is not None and result[0] == "ok"
 
     def subscribe_events(self, callback: EventSubscriber) -> None:
         """Register an in-process listener for committed events."""

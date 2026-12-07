@@ -8,14 +8,21 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import threading
+import time
 import tomllib
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
+import tomli_w
 from pydantic import BaseModel, Field
 
+from memcanvas.atomic_files import atomic_write_text
+from memcanvas.domain.errors import InvalidReferenceError, NotFoundError
 from memcanvas.runtime.llm import ChatMessage, OpenAICompatibleProvider
 from memcanvas.runtime.protocol import ToolSpec
 
@@ -103,11 +110,13 @@ class ProviderGateway:
         secret_overrides: dict[str, str] | None = None,
     ) -> None:
         self.providers: dict[str, ProviderConfig] = default_providers()
+        self.builtin_names = frozenset(self.providers)
         if providers:
             self.providers.update(providers)
         self.models: dict[str, ModelProfile] = dict(models or {})
         self.secret_overrides = dict(secret_overrides or {})
         self._discovered_cache: dict[str, dict[str, DiscoveredModel]] = {}
+        self._lock = threading.RLock()
 
     @classmethod
     def from_toml(
@@ -117,9 +126,10 @@ class ProviderGateway:
         secret_overrides: dict[str, str] | None = None,
     ) -> ProviderGateway:
         raw = tomllib.loads(Path(path).read_text(encoding="utf-8"))
-        providers: dict[str, ProviderConfig] = {}
+        providers = default_providers()
         for pname, pcfg in (raw.get("providers") or {}).items():
-            providers[pname] = ProviderConfig(name=pname, **pcfg)
+            defaults = providers[pname].model_dump(exclude={"name"}) if pname in providers else {}
+            providers[pname] = ProviderConfig(name=pname, **(defaults | pcfg))
 
         models: dict[str, ModelProfile] = {}
         for alias, mcfg in (raw.get("models") or {}).items():
@@ -138,19 +148,82 @@ class ProviderGateway:
             )
         return cls(providers=providers, models=models, secret_overrides=secret_overrides)
 
+    def configure_provider(
+        self,
+        name: str,
+        *,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        api_key_env: str | None = None,
+        clear_api_key: bool = False,
+        persist_to: Path | None = None,
+    ) -> ProviderConfig:
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", name):
+            raise InvalidReferenceError("Invalid provider name.")
+        if base_url is not None:
+            try:
+                url = urlsplit(base_url)
+                valid_url = (
+                    url.scheme in {"http", "https"} and url.hostname and url.username is None
+                    and url.port != 0 and not re.search(r"[?#\s\\\x00-\x1f\x7f]", base_url)
+                )
+            except ValueError:
+                valid_url = False
+            if not valid_url:
+                raise InvalidReferenceError("Use an HTTP(S) provider base URL without credentials.")
+        if api_key_env and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", api_key_env):
+            raise InvalidReferenceError("Invalid API key environment variable name.")
+        with self._lock:
+            prior = self.providers.get(name)
+            if prior is None and base_url is None:
+                raise InvalidReferenceError("A new provider requires a base URL.")
+            values = prior.model_dump() if prior is not None else {"name": name}
+            if base_url is not None:
+                values["base_url"] = base_url.rstrip("/")
+            if api_key_env is not None:
+                values["api_key_env"] = api_key_env or None
+            cfg = ProviderConfig.model_validate(values)
+            if persist_to is not None:
+                persist_provider_config(persist_to, cfg)
+            self.providers[name] = cfg
+            if clear_api_key:
+                self.secret_overrides.pop(name, None)
+            elif api_key:
+                self.secret_overrides[name] = api_key
+            self._discovered_cache.pop(name, None)
+            return cfg
+
+    def provider_summary(self, name: str) -> dict[str, Any]:
+        with self._lock:
+            cfg = self.providers.get(name)
+            if cfg is None:
+                raise NotFoundError("Unknown provider.")
+            key = cfg.resolve_api_key(self.secret_overrides)
+            return {
+                "name": name,
+                "base_url": _redact_key(cfg.base_url, key),
+                "configured": bool(key),
+                "source": "builtin" if name in self.builtin_names else "custom",
+                "has_override_key": name in self.secret_overrides,
+            }
+
     def discover_models(
         self,
         provider_name: str,
         *,
         timeout_seconds: float = 5.0,
+        refresh: bool = False,
     ) -> dict[str, DiscoveredModel]:
-        """Query `{base_url}/models` to auto-discover model IDs, capabilities, and pricing."""
-        if provider_name in self._discovered_cache:
-            return self._discovered_cache[provider_name]
-        cfg = self.providers[provider_name]
+        """Query `{base_url}/models`, surfacing request failures when refreshing."""
+        with self._lock:
+            if refresh:
+                self._discovered_cache.pop(provider_name, None)
+            if provider_name in self._discovered_cache:
+                return self._discovered_cache[provider_name]
+            cfg = self.providers[provider_name]
+            key = cfg.resolve_api_key(self.secret_overrides)
         url = f"{cfg.base_url.rstrip('/')}/models"
         headers = dict(cfg.extra_headers)
-        key = cfg.resolve_api_key(self.secret_overrides)
         if key:
             headers["Authorization"] = f"Bearer {key}"
 
@@ -159,10 +232,16 @@ class ProviderGateway:
         try:
             with urllib.request.urlopen(req, timeout=timeout_seconds) as res:
                 raw = json.loads(res.read().decode("utf-8"))
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+            if not isinstance(raw, dict) or not isinstance(raw.get("data"), list):
+                raise ValueError("Invalid model discovery response.")
+        except (urllib.error.URLError, TimeoutError, ValueError):
+            if refresh:
+                raise InvalidReferenceError("Provider model discovery failed.") from None
             return discovered
 
-        for item in raw.get("data") or []:
+        for item in raw["data"]:
+            if not isinstance(item, dict):
+                continue
             mid = item.get("id")
             if not isinstance(mid, str):
                 continue
@@ -180,8 +259,65 @@ class ProviderGateway:
                 reasoning_levels=list(item.get("reasoning_levels") or []),
                 pricing=pricing,
             )
-        self._discovered_cache[provider_name] = discovered
+        with self._lock:
+            if (
+                self.providers[provider_name] is cfg
+                and cfg.resolve_api_key(self.secret_overrides) == key
+            ):
+                self._discovered_cache[provider_name] = discovered
         return discovered
+
+    def probe_provider(
+        self,
+        provider_name: str,
+        *,
+        model: str | None = None,
+        test_tool_call: bool = False,
+        timeout_seconds: float = 8.0,
+    ) -> dict[str, Any]:
+        start = time.monotonic()
+        with self._lock:
+            summary = self.provider_summary(provider_name)
+            key = self.providers[provider_name].resolve_api_key(self.secret_overrides)
+
+        result: dict[str, Any] = {
+            "ok": False,
+            "provider": provider_name,
+            "base_url": summary["base_url"],
+            "configured": summary["configured"],
+            "model_count": 0,
+            "sample_models": [],
+            "tool_call_ok": None,
+            "error": None,
+        }
+        try:
+            models = self.discover_models(
+                provider_name, timeout_seconds=timeout_seconds, refresh=True
+            )
+            result.update(
+                ok=True,
+                model_count=len(models),
+                sample_models=[_redact_key(mid, key) for mid in sorted(models)[:10]],
+            )
+        except Exception:
+            # HTTP response bodies and exception text can echo authorization credentials.
+            result["error"] = "Model discovery failed. Check the provider URL and credentials."
+
+        if test_tool_call and model:
+            remaining = timeout_seconds - (time.monotonic() - start)
+            try:
+                if remaining <= 0:
+                    raise TimeoutError
+                probe = self.ping(model, provider_name=provider_name, timeout_seconds=remaining)
+                result["tool_call_ok"] = bool(probe["tool_call_ok"])
+                result["resolved_model_id"] = _redact_key(probe["resolved_model_id"], key)
+            except Exception:
+                result["tool_call_ok"] = False
+            if not result["tool_call_ok"]:
+                result["ok"] = False
+                result["error"] = result["error"] or "Tool-call probe failed."
+        result["latency_ms"] = round((time.monotonic() - start) * 1000, 1)
+        return result
 
     def resolve(
         self,
@@ -208,11 +344,13 @@ class ProviderGateway:
         if reasoning_effort is not None:
             profile.reasoning_effort = reasoning_effort
 
-        if profile.provider not in self.providers:
-            raise KeyError(
-                f"Unknown provider '{profile.provider}'. Known: {sorted(self.providers)}"
-            )
-        cfg = self.providers[profile.provider]
+        with self._lock:
+            cfg = self.providers.get(profile.provider)
+            if cfg is None:
+                raise KeyError(
+                    f"Unknown provider '{profile.provider}'. Known: {sorted(self.providers)}"
+                )
+            api_key = cfg.resolve_api_key(self.secret_overrides)
 
         if auto_discover:
             discovered = self.discover_models(profile.provider)
@@ -225,7 +363,7 @@ class ProviderGateway:
 
         client = OpenAICompatibleProvider(
             model=profile.model_id,
-            api_key=cfg.resolve_api_key(self.secret_overrides),
+            api_key=api_key,
             base_url=cfg.base_url,
             reasoning_effort=profile.reasoning_effort,
             extra_headers=cfg.extra_headers,
@@ -241,14 +379,18 @@ class ProviderGateway:
         *,
         provider_name: str | None = None,
         reasoning_effort: str | None = None,
+        timeout_seconds: float | None = None,
     ) -> dict[str, Any]:
         """Verify live connectivity and native tool calling on the target provider/model."""
         client, profile = self.resolve(
             model_spec,
             provider_name=provider_name,
             reasoning_effort=reasoning_effort,
-            auto_discover=True,
+            auto_discover=timeout_seconds is None or provider_name in self._discovered_cache,
         )
+        if timeout_seconds is not None:
+            client.timeout_seconds = timeout_seconds
+            client.max_retries = 0
         probe_tool = ToolSpec(
             name="echo_status",
             description="Echo a status token to verify function calling.",
@@ -308,3 +450,23 @@ class ProviderGateway:
             if req_tokens == cand_tokens:
                 return meta
         return None
+
+
+def _redact_key(value: str, key: str) -> str:
+    return value.replace(key, "[redacted]") if key else value
+
+
+def persist_provider_config(toml_path: Path, provider: ProviderConfig) -> None:
+    """Merge public metadata into a provider file without serializing credentials."""
+    try:
+        data = tomllib.loads(toml_path.read_text(encoding="utf-8")) if toml_path.exists() else {}
+        providers = data.setdefault("providers", {})
+        saved = providers.setdefault(provider.name, {})
+        saved.update(base_url=provider.base_url, adapter=provider.adapter)
+        saved["api_key_env"] = provider.api_key_env or ""
+        for entry in providers.values():
+            entry.pop("api_key", None)
+            entry.pop("default_api_key", None)
+        atomic_write_text(toml_path, tomli_w.dumps(data))
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        raise InvalidReferenceError("Could not save provider metadata.") from exc

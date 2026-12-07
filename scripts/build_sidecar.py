@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""Build the standalone MemCanvas daemon with PyInstaller.
+
+Run from the checkout with `uv run --with pyinstaller python scripts/build_sidecar.py`.
+Use `--tauri-triple` with the native Rust target for a Tauri release bundle.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import queue
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_OUTPUT = ROOT / "apps" / "desktop" / "src-tauri" / "binaries"
+NAME = "memcanvas-sidecar"
+EXE_SUFFIX = ".exe" if os.name == "nt" else ""
+HIDDEN_IMPORTS = (
+    "uvicorn",
+    "fastapi",
+    "starlette",
+    "pydantic",
+    "httpx",
+    "pypdf",
+    "networkx",
+    "memcanvas",
+    "memcanvas_server",
+)
+
+
+def _ready_frame(stream, frames: queue.Queue[dict | None]) -> None:
+    for line in stream:
+        try:
+            frame = json.loads(line)
+        except ValueError:
+            continue
+        if (
+            isinstance(frame, dict)
+            and frame.get("event") == "ready"
+            and frame.get("host") == "127.0.0.1"
+            and type(frame.get("port")) is int
+            and 0 < frame["port"] < 65536
+        ):
+            frames.put(frame)
+            return
+    frames.put(None)
+
+
+def smoke_test(binary: Path) -> None:
+    with TemporaryDirectory(prefix="memcanvas-sidecar-smoke-") as temporary:
+        directory = Path(temporary)
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith(("MEMCANVAS_", "PYTHON", "PYINSTALLER_", "_PYI_"))
+            and key != "VIRTUAL_ENV"
+        }
+        env["PATH"] = os.defpath
+        env["MEMCANVAS_PROVIDERS_TOML"] = str(directory / "providers.toml")
+        log = directory / "stderr.log"
+        with (
+            log.open("wb") as stderr,
+            subprocess.Popen(
+                [
+                    str(binary),
+                    "--port",
+                    "0",
+                    "--sidecar",
+                    "--workspace",
+                    str(directory / "workspace"),
+                ],
+                cwd=directory,
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=stderr,
+                encoding="utf-8",
+                errors="replace",
+                start_new_session=os.name == "posix",
+            ) as proc,
+        ):
+            assert proc.stdin is not None and proc.stdout is not None
+            frames: queue.Queue[dict | None] = queue.Queue()
+            reader = threading.Thread(target=_ready_frame, args=(proc.stdout, frames), daemon=True)
+            reader.start()
+            try:
+                try:
+                    frame = frames.get(timeout=20)
+                except queue.Empty as exc:
+                    raise RuntimeError("No ready handshake within 20 seconds.") from exc
+                if frame is None:
+                    raise RuntimeError("Sidecar exited before sending a ready handshake.")
+                proc.stdin.close()
+                try:
+                    returncode = proc.wait(timeout=5)
+                except subprocess.TimeoutExpired as exc:
+                    raise RuntimeError(
+                        "Sidecar did not exit within 5 seconds of stdin EOF."
+                    ) from exc
+                if returncode != 0:
+                    raise RuntimeError(f"Sidecar exited with status {returncode} after stdin EOF.")
+            except RuntimeError as exc:
+                if proc.poll() is None:
+                    if os.name == "posix":
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    else:
+                        proc.kill()
+                proc.wait()
+                raise RuntimeError(f"{exc}\n{log.read_text(errors='replace')}".rstrip()) from exc
+            finally:
+                reader.join(timeout=1)
+    print("Smoke test passed: ready handshake and clean stdin EOF exit.")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dry-run", action="store_true", help="Print the PyInstaller command.")
+    parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--tauri-triple", help="Append the native Rust target triple to the name.")
+    layout = parser.add_mutually_exclusive_group()
+    layout.add_argument("--onefile", dest="layout", action="store_const", const="onefile")
+    layout.add_argument("--onedir", dest="layout", action="store_const", const="onedir")
+    parser.set_defaults(layout="onefile")
+    parser.add_argument("--smoke-test", action="store_true")
+    args = parser.parse_args()
+    if args.tauri_triple and not re.fullmatch(
+        r"[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+){2,4}", args.tauri_triple
+    ):
+        parser.error("--tauri-triple must be a Rust target triple.")
+
+    output_dir = args.output_dir.expanduser().resolve()
+    name = f"{NAME}-{args.tauri_triple}" if args.tauri_triple else NAME
+    with TemporaryDirectory(prefix="memcanvas-pyinstaller-") as temporary:
+        build_dir = Path(temporary)
+        wrapper = build_dir / "sidecar_entry.py"
+        dist = build_dir / "dist"
+        command = [
+            sys.executable,
+            "-m",
+            "PyInstaller",
+            "--noconfirm",
+            "--clean",
+            f"--{args.layout}",
+            "--name",
+            NAME,
+            "--distpath",
+            str(dist),
+            "--workpath",
+            str(build_dir / "work"),
+            "--specpath",
+            str(build_dir),
+            "--collect-submodules",
+            "uvicorn",
+        ]
+        for module in HIDDEN_IMPORTS:
+            command.extend(("--hidden-import", module))
+        command.append(str(wrapper))
+        destination = output_dir / (f"{name}{EXE_SUFFIX}" if args.layout == "onefile" else name)
+        print(shlex.join(command), flush=True)
+        print(f"Output: {destination}", flush=True)
+        if args.dry_run:
+            return
+        if destination.exists():
+            existing_binary = destination / f"{NAME}{EXE_SUFFIX}"
+            if args.layout == "onedir":
+                if not (existing_binary.is_file() and (destination / "_internal").is_dir()):
+                    parser.error("Output path already exists. Choose a separate --output-dir.")
+            elif not destination.is_file():
+                parser.error("Output path already exists. Choose a separate --output-dir.")
+        wrapper.write_text("from memcanvas_server.main import main\n\nmain()\n", encoding="utf-8")
+        subprocess.run(command, check=True, cwd=ROOT)
+        artifact = dist / (f"{NAME}{EXE_SUFFIX}" if args.layout == "onefile" else NAME)
+        if args.smoke_test:
+            smoke_test(artifact if args.layout == "onefile" else artifact / f"{NAME}{EXE_SUFFIX}")
+        output_dir.mkdir(parents=True, exist_ok=True)
+        if args.layout == "onedir" and destination.is_dir():
+            shutil.rmtree(destination)
+        shutil.move(artifact, destination)
+
+
+if __name__ == "__main__":
+    main()
