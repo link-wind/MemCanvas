@@ -5,12 +5,15 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from memcanvas.backends import MemCanvasBackend
+from memcanvas.domain.errors import InvalidReferenceError, NotFoundError
 from memcanvas.engine.composition import estimate_tokens
+from memcanvas.engine.repo_sync import RepoBindingConfig, read_workspace_meta
 from memcanvas.runtime import (
     INTERACTIVE_SYSTEM_PROMPT,
     AgentEvent,
@@ -27,6 +30,10 @@ from memcanvas.runtime import (
 )
 from memcanvas.storage.run_repo import AgentRunRecord, AgentSessionRecord, AgentSpanRecord
 
+from memcanvas_server.coding.adapters import CodingAgentId, PermissionMode, get_coding_adapter
+from memcanvas_server.coding.packet import build_coding_task_packet
+from memcanvas_server.coding.runner import stream_coding_run
+from memcanvas_server.coding.worktree import ExecutionMode, prepare_execution_env
 from memcanvas_server.memory import read_workspace_memory
 from memcanvas_server.toolsets import build_desktop_acquisition_tools
 
@@ -50,6 +57,7 @@ class ActiveRun:
     next_seq: int = 0
     auto_approve_rest: bool = False
     done: bool = False
+    is_coding: bool = False
     task: asyncio.Task[None] | None = None
 
 
@@ -489,17 +497,149 @@ class RunManager:
                 except Exception:
                     pass
             finally:
-                active.done = True
-                for q in list(active.subscribers):
-                    q.put_nowait(None)
-                # Drop raw streaming deltas after completion and cap retained completed runs.
-                active.event_log = [
-                    (seq, ev) for seq, ev in active.event_log if ev.event_type != "llm.delta"
-                ]
-                self._prune_completed_runs()
+                self._finish(active)
 
         active.task = asyncio.create_task(_runner(), name=f"memcanvas-agent-{run_id}")
         return run_id
+
+    def start_coding_run(
+        self,
+        *,
+        canvas_id: str,
+        actor_id: str,
+        prompt: str,
+        coding_agent: CodingAgentId | None = None,
+        execution_mode: ExecutionMode | None = None,
+        base_ref: str | None = None,
+        permission_mode: PermissionMode = "ask",
+        allow_dangerous_auto: bool = False,
+        model: str | None = None,
+        session_id: str | None = None,
+        resume_session_id: str | None = None,
+        focused_node_id: str | None = None,
+        working_budget: int = 1600,
+        auto_sync_drift: bool | None = None,
+    ) -> str:
+        with self._state.repo_workspace() as (ws, ws_dir):
+            ws.store.get_canvas(canvas_id)
+            role = "read" if permission_mode == "read-only" else "write"
+            if actor_id == "human" and not ws.scope.has_role(actor_id, canvas_id, role):
+                ws.scope.grant(actor_id, canvas_id, "admin")
+            ws.scope.require(actor_id, canvas_id, role)
+            packet = build_coding_task_packet(
+                ws, ws_dir, actor_id, canvas_id,
+                prompt=prompt, focused_node_id=focused_node_id, working_budget=working_budget,
+            )
+            binding = RepoBindingConfig.model_validate(read_workspace_meta(ws_dir)["repo"])
+            adapter = get_coding_adapter(coding_agent or binding.preferred_coding_agent)
+            if not adapter.executable():
+                raise InvalidReferenceError(f"{adapter.name} CLI is unavailable.")
+            if resume_session_id and (
+                not adapter.supports_resume or resume_session_id.startswith("-")
+            ):
+                raise InvalidReferenceError(f"Invalid external session for {adapter.name}.")
+            mode = execution_mode or binding.default_execution_mode
+            sync_drift = (
+                binding.auto_sync_drift_after_code_run
+                if auto_sync_drift is None else auto_sync_drift
+            )
+            session = None
+            if session_id:
+                try:
+                    session = ws.runs.get_session(session_id)
+                except NotFoundError:
+                    pass
+                if session is not None and session.canvas_id != canvas_id:
+                    raise InvalidReferenceError("The coding session belongs to another canvas.")
+            if session is None:
+                session = ws.runs.create_session(
+                    session_id or f"sess_{uuid.uuid4().hex[:10]}", canvas_id,
+                    title=prompt.strip()[:60],
+                )
+
+            run_id = f"run_{uuid.uuid4().hex[:12]}"
+            ws.runs.create_run(AgentRunRecord(
+                id=run_id,
+                canvas_id=canvas_id,
+                session_id=session.id,
+                actor_id=actor_id,
+                model=model or adapter.id,
+                prompt=prompt,
+                config={
+                    "mode": "code",
+                    "coding_agent": adapter.id,
+                    "execution_mode": mode,
+                    "base_ref": base_ref,
+                    "permission_mode": permission_mode,
+                    "allow_dangerous_auto": permission_mode == "auto" and allow_dangerous_auto,
+                    "session_id": session.id,
+                    "focused_node_id": focused_node_id,
+                    "working_budget": working_budget,
+                    "working_rev": packet.working_rev,
+                    "auto_sync_drift": sync_drift,
+                },
+                created_at=datetime.now(UTC).isoformat(),
+            ))
+            ws.runs.update_session(session.id, turn_count=session.turn_count + 1)
+
+            active = ActiveRun(run_id=run_id, canvas_id=canvas_id, is_coding=True)
+            self._active[run_id] = active
+
+        async def _runner() -> None:
+            try:
+                if active.cancel_event.is_set():
+                    raise asyncio.CancelledError
+                env = await asyncio.to_thread(
+                    prepare_execution_env, ws_dir, packet.repo_root, run_id,
+                    execution_mode=mode, base_ref=base_ref,
+                )
+                argv, stdin_payload = adapter.build_command(
+                    env.workdir, packet.rendered_prompt,
+                    permission_mode=permission_mode, allow_dangerous_auto=allow_dangerous_auto,
+                    model=model, resume_session_id=resume_session_id,
+                )
+                stream = stream_coding_run(
+                    workspace=ws, workspace_dir=ws_dir, actor_id=actor_id, packet=packet,
+                    env=env, adapter=adapter, argv=argv, stdin_payload=stdin_payload,
+                    auto_sync_drift=sync_drift, cancel_event=active.cancel_event,
+                    on_span=ws.runs.record_span, external_session_id=resume_session_id,
+                )
+                async with aclosing(stream):
+                    async for event in stream:
+                        if event.event_type in {"run.completed", "run.failed", "run.cancelled"}:
+                            result = event.payload["result"]
+                            ws.runs.update_run(
+                                run_id,
+                                status=event.event_type.removeprefix("run."),
+                                final_answer=result["final_answer"],
+                                steps_taken=result["steps_taken"],
+                                terminated_reason=result["terminated_reason"],
+                                cost={**result["cost"], "coding_summary": result["coding_summary"]},
+                                traces=result["traces"],
+                            )
+                        self._dispatch(active, event)
+            except asyncio.CancelledError:
+                ws.runs.update_run(run_id, status="cancelled", terminated_reason="cancelled")
+                self._dispatch(active, AgentEvent(run_id=run_id, event_type="run.cancelled"))
+            except Exception as exc:
+                ws.runs.update_run(run_id, status="failed", terminated_reason=str(exc))
+                self._dispatch(active, AgentEvent(
+                    run_id=run_id, event_type="run.failed", payload={"error": str(exc)}
+                ))
+            finally:
+                self._finish(active)
+
+        active.task = asyncio.create_task(_runner(), name=f"memcanvas-coding-{run_id}")
+        return run_id
+
+    def _finish(self, active: ActiveRun) -> None:
+        active.done = True
+        for queue in list(active.subscribers):
+            queue.put_nowait(None)
+        active.event_log = [
+            (seq, event) for seq, event in active.event_log if event.event_type != "llm.delta"
+        ]
+        self._prune_completed_runs()
 
     def _prune_completed_runs(self, max_retained: int = 32) -> None:
         completed = [
@@ -563,19 +703,34 @@ class RunManager:
             if not active.done:
                 if self.cancel_run(rid):
                     cancelled += 1
-                if active.task is not None and not active.task.done():
-                    active.task.cancel()
+                if not active.is_coding and active.task is not None and not active.task.done():
+                    active.task.get_loop().call_soon_threadsafe(active.task.cancel)
         if clear_finished:
             for rid, active in list(self._active.items()):
                 if active.done or active.cancel_event.is_set():
                     self._active.pop(rid, None)
         return cancelled
 
+    def is_coding_run_active(self, run_id: str) -> bool:
+        active = self._active.get(run_id)
+        return active is not None and active.is_coding and not active.done
+
+    async def stop_coding_runs(self) -> None:
+        tasks = []
+        for active in list(self._active.values()):
+            if active.is_coding and not active.done and active.task is not None:
+                self.cancel_run(active.run_id)
+                tasks.append(active.task)
+        await asyncio.gather(*tasks, return_exceptions=True)
+
     def cancel_run(self, run_id: str) -> bool:
         active = self._active.get(run_id)
         if active is None or active.done:
             return False
-        active.cancel_event.set()
+        if active.task is not None and active.is_coding:
+            active.task.get_loop().call_soon_threadsafe(active.cancel_event.set)
+        else:
+            active.cancel_event.set()
         for fut in list(active.pending_approvals.values()):
             if not fut.done():
                 fut.cancel()

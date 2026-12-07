@@ -50,14 +50,18 @@ from memcanvas.engine.artifacts import (
 from memcanvas.engine.compaction import compact_subcanvas
 from memcanvas.engine.composition import trace_canvas_node_impact
 from memcanvas.engine.repo_sync import (
+    RepoBindingConfig,
     analyze_canvas_drift,
     get_repo_status,
     init_canvas_from_repo,
+    read_workspace_meta,
     refresh_canvas_code_refs,
 )
 from memcanvas.runtime import AgentRuntime, TaskState, list_skills, run_epistemic_lint
 from memcanvas.workspace import MemCanvasWorkspace
 
+from memcanvas_server.coding.adapters import list_coding_agents
+from memcanvas_server.coding.worktree import cleanup_worktree, list_managed_worktrees
 from memcanvas_server.demo import seed_media_app_demo, seed_scientific_demo
 from memcanvas_server.ingestion import ingest_arxiv, ingest_markdown_text, ingest_pdf_bytes
 from memcanvas_server.schemas import (
@@ -66,7 +70,9 @@ from memcanvas_server.schemas import (
     AnswerQuestionRequest,
     ApproveToolRequest,
     BindRepoRequest,
+    CleanupWorktreeRequest,
     CodePreviewRequest,
+    CodingRunRequest,
     CompactSubcanvasRequest,
     CompileContextRequest,
     CreateCanvasRequest,
@@ -225,6 +231,8 @@ def create_app(
                 except sqlite3.Error:
                     _LOGGER.exception("Failed to poll workspace events")
 
+    workspace_change_lock = asyncio.Lock()
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         state.hub.bind_loop(asyncio.get_running_loop())
@@ -237,6 +245,7 @@ def create_app(
                 with suppress(asyncio.CancelledError):
                     await poll_task
             finally:
+                await state.run_manager.stop_coding_runs()
                 state.close()
 
     app = FastAPI(title="MemCanvas Local Server", version="0.1.0", lifespan=lifespan)
@@ -344,12 +353,30 @@ def create_app(
         return {"workspace": state.workspace_info(), "canvases": canvases_payload}
 
     @app.post("/api/workspace/open")
-    def open_workspace(req: OpenWorkspaceRequest) -> dict[str, Any]:
-        return state.switch_workspace(req.workspace_dir)
+    async def open_workspace(req: OpenWorkspaceRequest) -> dict[str, Any]:
+        async with workspace_change_lock:
+            target = await asyncio.to_thread(state.resolve_workspace_target, req.workspace_dir)
+            await state.run_manager.stop_coding_runs()
+            return await asyncio.to_thread(state.switch_workspace, target)
 
     @app.post("/api/workspace/bind-repo")
     def bind_repo(req: BindRepoRequest) -> dict[str, Any]:
         return state.bind_repo(**req.model_dump())
+
+    @app.get("/api/workspace/worktrees")
+    def get_worktrees() -> dict[str, Any]:
+        return {"worktrees": list_managed_worktrees(state.workspace_dir)}
+
+    @app.post("/api/workspace/worktrees/{run_id:path}/cleanup")
+    async def remove_worktree(
+        run_id: str, req: CleanupWorktreeRequest | None = None
+    ) -> dict[str, Any]:
+        if state.run_manager.is_coding_run_active(run_id):
+            raise HTTPException(status_code=409, detail="The coding run is still active.")
+        options = req or CleanupWorktreeRequest()
+        return await asyncio.to_thread(
+            cleanup_worktree, state.workspace_dir, run_id, **options.model_dump()
+        )
 
     @app.get("/api/workspace/repo-status")
     def repo_status(canvas_id: str | None = None) -> dict[str, Any]:
@@ -1134,6 +1161,9 @@ def create_app(
             focused_node_id=req.focused_node_id,
         )
 
+        return _sse_run(run_id)
+
+    def _sse_run(run_id: str) -> StreamingResponse:
         async def _event_generator() -> AsyncIterator[str]:
             async for event in state.run_manager.subscribe(run_id):
                 data = json.dumps(event.model_dump(mode="json"), ensure_ascii=False)
@@ -1144,6 +1174,28 @@ def create_app(
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
+
+    @app.get("/api/coding-agents")
+    def get_coding_agents() -> dict[str, Any]:
+        meta = read_workspace_meta(state.workspace_dir)
+        binding = RepoBindingConfig.model_validate(meta.get("repo") or {"root": ""})
+        return {
+            "agents": [agent.model_dump(mode="json") for agent in list_coding_agents()],
+            "preferred_coding_agent": binding.preferred_coding_agent,
+            "default_execution_mode": binding.default_execution_mode,
+        }
+
+    @app.post("/api/canvases/{canvas_id}/coding/runs")
+    async def launch_coding_run(canvas_id: str, req: CodingRunRequest) -> dict[str, str]:
+        async with workspace_change_lock:
+            run_id = state.run_manager.start_coding_run(canvas_id=canvas_id, **req.model_dump())
+        return {"run_id": run_id, "status": "running"}
+
+    @app.post("/api/canvases/{canvas_id}/coding/stream")
+    async def stream_coding_agent(canvas_id: str, req: CodingRunRequest) -> StreamingResponse:
+        async with workspace_change_lock:
+            run_id = state.run_manager.start_coding_run(canvas_id=canvas_id, **req.model_dump())
+        return _sse_run(run_id)
 
     @app.get("/api/canvases/{canvas_id}/agent/sessions")
     def list_canvas_sessions(canvas_id: str, limit: int = 20) -> list[dict[str, Any]]:

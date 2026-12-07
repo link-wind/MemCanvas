@@ -15,6 +15,9 @@ from memcanvas.domain.models import (
 )
 from pydantic import BaseModel, Field
 
+from memcanvas_server.coding.adapters import CodingAgentId, PermissionMode
+from memcanvas_server.coding.worktree import ExecutionMode
+
 
 class OpenWorkspaceRequest(BaseModel):
     workspace_dir: str
@@ -179,6 +182,27 @@ class AgentRunRequest(BaseModel):
     session_id: str | None = None
     focused_node_id: str | None = None
     actor_id: str = "human"
+
+
+class CodingRunRequest(BaseModel):
+    prompt: str = Field(min_length=1)
+    coding_agent: CodingAgentId | None = None
+    execution_mode: ExecutionMode | None = None
+    base_ref: str | None = Field(default=None, min_length=1)
+    permission_mode: PermissionMode = "ask"
+    allow_dangerous_auto: bool = False
+    model: str | None = None
+    session_id: str | None = Field(default=None, min_length=1)
+    resume_session_id: str | None = Field(default=None, min_length=1)
+    focused_node_id: str | None = None
+    working_budget: int = Field(default=1600, ge=0)
+    auto_sync_drift: bool | None = None
+    actor_id: str = "human"
+
+
+class CleanupWorktreeRequest(BaseModel):
+    force: bool = False
+    delete_branch: bool = False
 
 
 class ApproveToolRequest(BaseModel):

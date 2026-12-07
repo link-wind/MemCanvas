@@ -156,7 +156,7 @@ class ServerState:
                 self._last_synced_seq = events[-1].seq
             return events
 
-    def switch_workspace(self, new_dir: str | Path) -> dict[str, Any]:
+    def resolve_workspace_target(self, new_dir: str | Path) -> Path:
         target = Path(new_dir).expanduser().resolve()
         if target == target.parent:
             raise PermissionDeniedError(message="Cannot open the filesystem root as a workspace")
@@ -164,8 +164,12 @@ class ServerState:
             raise PermissionDeniedError(
                 message=f"Workspace must be inside workspaces_root: {self.workspaces_root}"
             )
+        self._require_repo_in_scope(target)
+        return target
+
+    def switch_workspace(self, new_dir: str | Path) -> dict[str, Any]:
         with self._switch_lock:
-            self._require_repo_in_scope(target)
+            target = self.resolve_workspace_target(new_dir)
             self.run_manager.cancel_all_runs(clear_finished=True)
             self._hybrid_embedder = None
             old = self.workspace
