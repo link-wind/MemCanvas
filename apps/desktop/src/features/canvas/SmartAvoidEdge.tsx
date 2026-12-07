@@ -50,14 +50,14 @@ function segmentOverlapLength(a: Point2D, b: Point2D, rect: NodeBox): number {
   const ry1 = rect.y;
   const ry2 = rect.y + rect.height;
 
-  if (Math.abs(a.y - b.y) < 0.5) {
+  if (a.y === b.y) {
     const y = a.y;
     if (y <= ry1 || y >= ry2) return 0;
     const minX = Math.min(a.x, b.x);
     const maxX = Math.max(a.x, b.x);
     return Math.max(0, Math.min(maxX, rx2) - Math.max(minX, rx1));
   }
-  if (Math.abs(a.x - b.x) < 0.5) {
+  if (a.x === b.x) {
     const x = a.x;
     if (x <= rx1 || x >= rx2) return 0;
     const minY = Math.min(a.y, b.y);
@@ -80,15 +80,16 @@ function simplifyPolyline(pts: Point2D[]): Point2D[] {
   const out: Point2D[] = [];
   for (const pt of pts) {
     const prev = out[out.length - 1];
-    if (prev && Math.hypot(pt.x - prev.x, pt.y - prev.y) < 0.5) continue;
+    if (prev && pt.x === prev.x && pt.y === prev.y) continue;
     out.push(pt);
     while (out.length >= 3) {
       const a = out[out.length - 3];
       const b = out[out.length - 2];
       const c = out[out.length - 1];
-      const sameX = Math.abs(a.x - b.x) < 0.5 && Math.abs(b.x - c.x) < 0.5;
-      const sameY = Math.abs(a.y - b.y) < 0.5 && Math.abs(b.y - c.y) < 0.5;
-      if (sameX || sameY) {
+      const sameX = a.x === b.x && b.x === c.x;
+      const sameY = a.y === b.y && b.y === c.y;
+      if ((sameX && (b.y - a.y) * (c.y - b.y) > 0) ||
+          (sameY && (b.x - a.x) * (c.x - b.x) > 0)) {
         out.splice(out.length - 2, 1);
       } else {
         break;
@@ -246,13 +247,8 @@ export function computeObstacleAvoidRoute(params: {
   } = params;
 
   const laneOffset = laneCount > 1 ? (laneIndex - (laneCount - 1) / 2) * 18 : 0;
-  const exitDir = sourcePosition === Position.Top ? -1 : 1;
-  const entryDir = targetPosition === Position.Bottom ? 1 : -1;
-
   const pStart: Point2D = { x: sourceX, y: sourceY };
   const pEnd: Point2D = { x: targetX, y: targetY };
-  const exitY = sourceY + exitDir * STUB_LEN + (exitDir > 0 ? Math.abs(laneOffset) * 0.25 : -Math.abs(laneOffset) * 0.25);
-  const entryY = targetY + entryDir * STUB_LEN + (entryDir < 0 ? -Math.abs(laneOffset) * 0.25 : Math.abs(laneOffset) * 0.25);
 
   const blockingRects = nodeBoxes
     .filter((b) => b.id !== sourceId && b.id !== targetId)
@@ -263,76 +259,183 @@ export function computeObstacleAvoidRoute(params: {
   const allPaddedRects = [...blockingRects, ...endpointRects];
 
   const candidates: Point2D[][] = [];
+  const isHorizontal =
+    (sourcePosition === Position.Left || sourcePosition === Position.Right) &&
+    (targetPosition === Position.Left || targetPosition === Position.Right);
 
-  // 1. Standard 3-segment smoothstep candidates at varying midY fractions
-  const minY = Math.min(exitY, entryY);
-  const maxY = Math.max(exitY, entryY);
-  if (Math.abs(sourceX - targetX) < 1) {
-    candidates.push([pStart, pEnd]);
-  }
-  for (const frac of [0.5, 0.35, 0.65, 0.24, 0.76]) {
-    const midY = exitY + (entryY - exitY) * frac + laneOffset * 0.6;
-    candidates.push([
-      pStart,
-      { x: sourceX, y: midY },
-      { x: targetX, y: midY },
-      pEnd,
-    ]);
-  }
+  if (isHorizontal) {
+    const exitDirX = sourcePosition === Position.Left ? -1 : 1;
+    const entryDirX = targetPosition === Position.Right ? 1 : -1;
+    const portGap = (targetX - sourceX) * exitDirX;
+    const facingEachOther = exitDirX !== entryDirX && portGap > 0;
+    const stubLength = STUB_LEN + Math.abs(laneOffset) * 0.25;
+    const maxStubLength = facingEachOther ? Math.min(stubLength, portGap / 2) : stubLength;
+    const stubX = (point: Point2D, direction: number) => {
+      let distance = maxStubLength;
+      for (const rect of blockingRects) {
+        if (point.y <= rect.y || point.y >= rect.y + rect.height) continue;
+        const nearSide = direction > 0 ? rect.x : rect.x + rect.width;
+        const gap = (nearSide - point.x) * direction;
+        if (gap > 0) distance = Math.min(distance, gap / 2);
+      }
+      return point.x + direction * distance;
+    };
+    const exitX = stubX(pStart, exitDirX);
+    const entryX = stubX(pEnd, entryDirX);
 
-  // 2. Corridor-avoiding 5-segment routes through clear horizontal gaps or outer margins
-  const spanMinY = Math.min(minY, sourceY, targetY) - 24;
-  const spanMaxY = Math.max(maxY, sourceY, targetY) + 24;
-  const relevantObstacles = nodeBoxes
-    .filter((b) => b.y + b.height >= spanMinY && b.y <= spanMaxY)
-    .map((b) => inflateBox(b, OBSTACLE_PAD));
-
-  const intervals = relevantObstacles
-    .map((b) => ({ left: b.x, right: b.x + b.width }))
-    .sort((a, b) => a.left - b.left);
-
-  const merged: Array<{ left: number; right: number }> = [];
-  for (const iv of intervals) {
-    const last = merged[merged.length - 1];
-    if (last && iv.left <= last.right) {
-      last.right = Math.max(last.right, iv.right);
-    } else {
-      merged.push({ ...iv });
+    // 1. Direct or 3-segment horizontal smoothstep routes through the inter-zone gutter
+    if (sourceY === targetY && facingEachOther) {
+      candidates.push([pStart, pEnd]);
     }
-  }
-
-  const corridorXs = new Set<number>();
-  if (merged.length > 0) {
-    corridorXs.add(merged[0].left - 26 - Math.abs(laneOffset));
-    corridorXs.add(merged[merged.length - 1].right + 26 + Math.abs(laneOffset));
-    for (let i = 0; i < merged.length - 1; i++) {
-      const gapStart = merged[i].right;
-      const gapEnd = merged[i + 1].left;
-      if (gapEnd - gapStart >= 14) {
-        const clamped = Math.max(
-          gapStart + 6,
-          Math.min(gapEnd - 6, (gapStart + gapEnd) / 2 + laneOffset * 0.45)
+    if (facingEachOther) {
+      for (const frac of [0.5, 0.36, 0.64, 0.24, 0.76]) {
+        const midX = Math.max(
+          Math.min(exitX, entryX),
+          Math.min(Math.max(exitX, entryX), exitX + (entryX - exitX) * frac + laneOffset * 0.65)
         );
-        corridorXs.add(clamped);
+        candidates.push([
+          pStart,
+          { x: midX, y: sourceY },
+          { x: midX, y: targetY },
+          pEnd,
+        ]);
       }
     }
-  }
 
-  // Also add side corridors outside source & target individually in case of vertical feedback edges
-  for (const r of relevantObstacles) {
-    corridorXs.add(r.x - 16 - Math.abs(laneOffset) * 0.4);
-    corridorXs.add(r.x + r.width + 16 + Math.abs(laneOffset) * 0.4);
-  }
+    // 2. Corridor-avoiding 5-segment horizontal routes through clear vertical gaps or outer margins
+    const spanMinX = Math.min(exitX, entryX, sourceX, targetX) - 24;
+    const spanMaxX = Math.max(exitX, entryX, sourceX, targetX) + 24;
+    const relevantObstacles = nodeBoxes
+      .filter((b) => b.x + b.width >= spanMinX && b.x <= spanMaxX)
+      .map((b) => inflateBox(b, OBSTACLE_PAD));
 
-  for (const cx of corridorXs) {
-    candidates.push([
-      pStart,
-      { x: sourceX, y: exitY },
-      { x: cx, y: exitY },
-      { x: cx, y: entryY },
-      { x: targetX, y: entryY },
-      pEnd,
-    ]);
+    const yIntervals = relevantObstacles
+      .map((b) => ({ top: b.y, bottom: b.y + b.height }))
+      .sort((a, b) => a.top - b.top);
+
+    const mergedY: Array<{ top: number; bottom: number }> = [];
+    for (const iv of yIntervals) {
+      const last = mergedY[mergedY.length - 1];
+      if (last && iv.top <= last.bottom) {
+        last.bottom = Math.max(last.bottom, iv.bottom);
+      } else {
+        mergedY.push({ ...iv });
+      }
+    }
+
+    const corridorYs = new Set<number>();
+    if (mergedY.length === 0) {
+      corridorYs.add((sourceY + targetY) / 2 + STUB_LEN);
+    }
+    if (mergedY.length > 0) {
+      corridorYs.add(mergedY[0].top - 26 - Math.abs(laneOffset));
+      corridorYs.add(mergedY[mergedY.length - 1].bottom + 26 + Math.abs(laneOffset));
+      for (let i = 0; i < mergedY.length - 1; i++) {
+        const gapStart = mergedY[i].bottom;
+        const gapEnd = mergedY[i + 1].top;
+        if (gapEnd - gapStart >= 14) {
+          const clamped = Math.max(
+            gapStart + 6,
+            Math.min(gapEnd - 6, (gapStart + gapEnd) / 2 + laneOffset * 0.45)
+          );
+          corridorYs.add(clamped);
+        }
+      }
+    }
+
+    for (const r of relevantObstacles) {
+      corridorYs.add(r.y - 16 - Math.abs(laneOffset) * 0.4);
+      corridorYs.add(r.y + r.height + 16 + Math.abs(laneOffset) * 0.4);
+    }
+
+    for (const cy of corridorYs) {
+      candidates.push([
+        pStart,
+        { x: exitX, y: sourceY },
+        { x: exitX, y: cy },
+        { x: entryX, y: cy },
+        { x: entryX, y: targetY },
+        pEnd,
+      ]);
+    }
+  } else {
+    const exitDir = sourcePosition === Position.Top ? -1 : 1;
+    const entryDir = targetPosition === Position.Bottom ? 1 : -1;
+    const exitY =
+      sourceY + exitDir * STUB_LEN + (exitDir > 0 ? Math.abs(laneOffset) * 0.25 : -Math.abs(laneOffset) * 0.25);
+    const entryY =
+      targetY + entryDir * STUB_LEN + (entryDir < 0 ? -Math.abs(laneOffset) * 0.25 : Math.abs(laneOffset) * 0.25);
+
+    // 1. Standard 3-segment smoothstep candidates at varying midY fractions
+    const minY = Math.min(exitY, entryY);
+    const maxY = Math.max(exitY, entryY);
+    if (sourceX === targetX) {
+      candidates.push([pStart, pEnd]);
+    }
+    for (const frac of [0.5, 0.35, 0.65, 0.24, 0.76]) {
+      const midY = exitY + (entryY - exitY) * frac + laneOffset * 0.6;
+      candidates.push([
+        pStart,
+        { x: sourceX, y: midY },
+        { x: targetX, y: midY },
+        pEnd,
+      ]);
+    }
+
+    // 2. Corridor-avoiding 5-segment routes through clear horizontal gaps or outer margins
+    const spanMinY = Math.min(minY, sourceY, targetY) - 24;
+    const spanMaxY = Math.max(maxY, sourceY, targetY) + 24;
+    const relevantObstacles = nodeBoxes
+      .filter((b) => b.y + b.height >= spanMinY && b.y <= spanMaxY)
+      .map((b) => inflateBox(b, OBSTACLE_PAD));
+
+    const intervals = relevantObstacles
+      .map((b) => ({ left: b.x, right: b.x + b.width }))
+      .sort((a, b) => a.left - b.left);
+
+    const merged: Array<{ left: number; right: number }> = [];
+    for (const iv of intervals) {
+      const last = merged[merged.length - 1];
+      if (last && iv.left <= last.right) {
+        last.right = Math.max(last.right, iv.right);
+      } else {
+        merged.push({ ...iv });
+      }
+    }
+
+    const corridorXs = new Set<number>();
+    if (merged.length > 0) {
+      corridorXs.add(merged[0].left - 26 - Math.abs(laneOffset));
+      corridorXs.add(merged[merged.length - 1].right + 26 + Math.abs(laneOffset));
+      for (let i = 0; i < merged.length - 1; i++) {
+        const gapStart = merged[i].right;
+        const gapEnd = merged[i + 1].left;
+        if (gapEnd - gapStart >= 14) {
+          const clamped = Math.max(
+            gapStart + 6,
+            Math.min(gapEnd - 6, (gapStart + gapEnd) / 2 + laneOffset * 0.45)
+          );
+          corridorXs.add(clamped);
+        }
+      }
+    }
+
+    // Also add side corridors outside source & target individually in case of vertical feedback edges
+    for (const r of relevantObstacles) {
+      corridorXs.add(r.x - 16 - Math.abs(laneOffset) * 0.4);
+      corridorXs.add(r.x + r.width + 16 + Math.abs(laneOffset) * 0.4);
+    }
+
+    for (const cx of corridorXs) {
+      candidates.push([
+        pStart,
+        { x: sourceX, y: exitY },
+        { x: cx, y: exitY },
+        { x: cx, y: entryY },
+        { x: targetX, y: entryY },
+        pEnd,
+      ]);
+    }
   }
 
   let bestWaypoints = candidates[0];

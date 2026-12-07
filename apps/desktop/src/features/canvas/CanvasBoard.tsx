@@ -6,6 +6,7 @@ import {
   MiniMap,
   ReactFlow,
   ReactFlowProvider,
+  ViewportPortal,
   useReactFlow,
   type Connection,
   type Edge,
@@ -33,7 +34,14 @@ import { EdgeRelationPopover } from "./EdgeRelationPopover";
 import { ExpandCapsuleDrawer } from "./ExpandCapsuleDrawer";
 import { ImpactRippleBanner } from "./ImpactRippleBanner";
 import { SmartAvoidEdge } from "./SmartAvoidEdge";
-import { computeAutoLayout, type NodeDimensions } from "./layout";
+import {
+  computeArchitecturalZones,
+  computeAutoLayout,
+  estimateNodeDimensions,
+  isOverviewRootNode,
+  isStructuralNode,
+  type NodeDimensions,
+} from "./layout";
 
 const EDGE_STYLE_MAP: Record<
   EdgeRelation,
@@ -197,13 +205,29 @@ function CanvasBoardInner() {
   const [compacting, setCompacting] = useState(false);
   const dragStartPositions = useRef(new Map<string, { x: number; y: number }>());
   const autoPosCacheRef = useRef<Map<string, { x: number; y: number }>>(new Map());
+  const lastAutoLaidOutSigRef = useRef<string | null>(null);
   const lastPaneClickRef = useRef<{ time: number; x: number; y: number }>({ time: 0, x: 0, y: 0 });
 
   useEffect(() => {
     setEditingEdgeId(null);
     autoPosCacheRef.current.clear();
     dragStartPositions.current.clear();
+    lastAutoLaidOutSigRef.current = null;
   }, [detail?.canvas.id]);
+
+  const topologySig = useMemo(() => {
+    if (!detail) return "";
+    const nodeSig = activeNodes
+      .map((n) => `${n.id}:${n.kind}:${isOverviewRootNode(n) ? 1 : 0}`)
+      .sort()
+      .join(",");
+    const edgeSig = detail.edges
+      .filter((e) => e.status !== "archived")
+      .map((e) => `${e.src_ref}->${e.dst_ref}:${e.relation}`)
+      .sort()
+      .join(",");
+    return `${detail.canvas.id}|${nodeSig}|${edgeSig}`;
+  }, [detail, activeNodes]);
 
   const handleDropFileOnNode = useCallback(
     async (nodeId: string, file: File) => {
@@ -235,6 +259,24 @@ function CanvasBoardInner() {
     const missingNodes = activeNodes.filter(
       (n) => !viewMap.has(n.id) && !autoPosCacheRef.current.has(n.id)
     );
+    const hasUnpinned = activeNodes.some((n) => !viewMap.get(n.id)?.pinned_by_user);
+    const prevSig = lastAutoLaidOutSigRef.current;
+    const isInitialLoad = prevSig === null || !prevSig.startsWith(`${detail.canvas.id}|`);
+    const topologyChanged = Boolean(topologySig) && prevSig !== topologySig;
+
+    if (applyingHistory) {
+      lastAutoLaidOutSigRef.current = topologySig;
+    }
+
+    const shouldAutoLayout =
+      !applyingHistory &&
+      activeNodes.length > 0 &&
+      (missingNodes.length > 0 || (topologyChanged && hasUnpinned));
+
+    if (!shouldAutoLayout && !applyingHistory) {
+      lastAutoLaidOutSigRef.current = topologySig;
+    }
+
     const impactHits = new Set(impactResult?.affected_node_ids ?? []);
     const impactSources = new Set(impactResult?.source_node_ids ??
       (impactResult?.source_node_id ? [impactResult.source_node_id] : []));
@@ -242,27 +284,50 @@ function CanvasBoardInner() {
 
     const buildNodes = async () => {
       let autoPos: Record<string, { x: number; y: number }> = {};
-      if (missingNodes.length > 0 && activeNodes.length > 0) {
-        autoPos = await computeAutoLayout(
-          detail.canvas.id,
-          activeNodes,
-          detail.edges,
-          detail.view_states,
-          false
-        );
+      let persistedAny = false;
+      if (shouldAutoLayout) {
+        try {
+          autoPos = await computeAutoLayout(
+            detail.canvas.id,
+            activeNodes,
+            detail.edges,
+            detail.view_states,
+            false
+          );
+        } catch (error) {
+          if (!cancelled) console.warn("Canvas auto-layout failed", error);
+        }
         if (cancelled) return;
+      }
+
+      const { detail: latestDetail, isApplyingHistory } = useCanvasStore.getState();
+      if (shouldAutoLayout && (
+        latestDetail?.canvas.id !== detail.canvas.id ||
+        latestDetail.canvas.working_rev !== detail.canvas.working_rev ||
+        isApplyingHistory
+      )) return;
+      const latestViewStates =
+        latestDetail?.canvas.id === detail.canvas.id ? latestDetail.view_states : detail.view_states;
+      const latestViewMap = new Map(latestViewStates.map((v) => [v.node_id, v]));
+
+      if (shouldAutoLayout && Object.keys(autoPos).length > 0) {
+        lastAutoLaidOutSigRef.current = topologySig;
         const toPersist: Array<{
           node_id: string;
           x: number;
           y: number;
           pinned_by_user: boolean;
         }> = [];
-        for (const mn of missingNodes) {
-          const pt = autoPos[mn.id];
-          if (pt) {
-            autoPosCacheRef.current.set(mn.id, pt);
+        for (const n of activeNodes) {
+          const vs = latestViewMap.get(n.id);
+          if (vs?.pinned_by_user) continue;
+          const pt = autoPos[n.id];
+          if (!pt) continue;
+          const shifted = !vs || pt.x !== vs.x || pt.y !== vs.y;
+          if (shifted) {
+            autoPosCacheRef.current.set(n.id, pt);
             toPersist.push({
-              node_id: mn.id,
+              node_id: n.id,
               x: pt.x,
               y: pt.y,
               pinned_by_user: false,
@@ -270,18 +335,21 @@ function CanvasBoardInner() {
           }
         }
         if (toPersist.length > 0) {
-          void saveViewStates(toPersist, { recordHistory: false, onlyMissing: true });
+          persistedAny = true;
+          void saveViewStates(toPersist, { recordHistory: false, onlyUnpinned: true });
         }
       }
       if (cancelled) return;
 
       const built: Node<CanvasFlowNodeData>[] = activeNodes.map((n, idx) => {
-        const vs = viewMap.get(n.id);
+        const vs = latestViewMap.get(n.id);
+        const autoPt = !vs?.pinned_by_user ? autoPos[n.id] : undefined;
         const cached = autoPosCacheRef.current.get(n.id);
-        const pos = vs
-          ? { x: vs.x, y: vs.y }
-          : cached ||
-            autoPos[n.id] || { x: 60 + (idx % 3) * 320, y: 60 + Math.floor(idx / 3) * 220 };
+        const pos = autoPt
+          ? autoPt
+          : vs
+            ? { x: vs.x, y: vs.y }
+            : cached || { x: 60 + (idx % 3) * 320, y: 60 + Math.floor(idx / 3) * 220 };
         const capId =
           typeof n.metadata.capsule_id === "string" ? n.metadata.capsule_id : undefined;
 
@@ -320,6 +388,16 @@ function CanvasBoardInner() {
         };
       });
       setFlowNodes(built);
+      if (persistedAny && isInitialLoad) {
+        window.requestAnimationFrame(() => {
+          if (useCanvasStore.getState().activeCanvasId !== detail.canvas.id) return;
+          void fitView({
+            padding: { top: "64px", right: "48px", bottom: "96px", left: "48px" },
+            maxZoom: 1,
+            duration: 180,
+          });
+        });
+      }
     };
     void buildNodes();
     return () => {
@@ -328,6 +406,8 @@ function CanvasBoardInner() {
   }, [
     detail,
     activeNodes,
+    topologySig,
+    applyingHistory,
     approvalTargetIds,
     lintResult,
     client,
@@ -343,14 +423,45 @@ function CanvasBoardInner() {
     setRightSidebarOpen,
     handleDropFileOnNode,
     saveViewStates,
+    fitView,
   ]);
+
+  const zoneGuide = useMemo(() => {
+    if (flowNodes.length < 2) return null;
+    const boxes = flowNodes.map((fn) => {
+      const node = fn.data.node;
+      const est = estimateNodeDimensions(node);
+      return {
+        id: fn.id,
+        kind: node.kind,
+        x: fn.position.x,
+        y: fn.position.y,
+        width: fn.measured?.width ?? est.width,
+        height: fn.measured?.height ?? est.height,
+      };
+    });
+    return computeArchitecturalZones(boxes);
+  }, [flowNodes]);
 
   const flowEdges: Edge[] = useMemo(() => {
     if (!detail) return [];
-    const validIds = new Set(activeNodes.map((n) => n.id));
-    const posById = new Map<string, { x: number; y: number }>();
+    const nodeById = new Map(activeNodes.map((n) => [n.id, n]));
+    const boxById = new Map<
+      string,
+      { x: number; y: number; width: number; height: number; cx: number; cy: number }
+    >();
     for (const fn of flowNodes) {
-      posById.set(fn.id, fn.position);
+      const est = estimateNodeDimensions(fn.data.node);
+      const width = fn.measured?.width ?? est.width;
+      const height = fn.measured?.height ?? est.height;
+      boxById.set(fn.id, {
+        x: fn.position.x,
+        y: fn.position.y,
+        width,
+        height,
+        cx: fn.position.x + width / 2,
+        cy: fn.position.y + height / 2,
+      });
     }
     const impactEdgeIds = new Set(impactResult?.affected_edge_ids ?? []);
     const hasImpact = Boolean(impactResult);
@@ -359,6 +470,9 @@ function CanvasBoardInner() {
       e: (typeof detail.edges)[number];
       srcId: string;
       dstId: string;
+      sourceHandle: string;
+      targetHandle: string;
+      isHorizontal: boolean;
     }> = [];
 
     for (const e of detail.edges) {
@@ -369,42 +483,83 @@ function CanvasBoardInner() {
       const dstCanvas = dstParts[0]?.split("@")[0];
       const srcId = srcParts[1];
       const dstId = dstParts[1];
+      const srcNode = nodeById.get(srcId);
+      const dstNode = nodeById.get(dstId);
       if (
         srcCanvas === detail.canvas.id &&
         dstCanvas === detail.canvas.id &&
         srcId !== dstId &&
-        validIds.has(srcId) &&
-        validIds.has(dstId)
+        srcNode &&
+        dstNode
       ) {
         const dedupeKey = `${srcId}->${dstId}:${e.relation}`;
         if (seenEdgeKeys.has(dedupeKey)) continue;
         seenEdgeKeys.add(dedupeKey);
-        validEdges.push({ e, srcId, dstId });
+
+        const srcBox = boxById.get(srcId);
+        const dstBox = boxById.get(dstId);
+        let sourceHandle = "bottom-src";
+        let targetHandle = "top-tgt";
+        let isHorizontal = false;
+
+        if (srcBox && dstBox) {
+          const crossZone = isStructuralNode(srcNode) !== isStructuralNode(dstNode);
+          const hGap = Math.max(
+            dstBox.x - (srcBox.x + srcBox.width),
+            srcBox.x - (dstBox.x + dstBox.width)
+          );
+          const sameRow =
+            hGap >= 56 &&
+            Math.abs(dstBox.cy - srcBox.cy) < Math.min(srcBox.height, dstBox.height) * 0.75;
+          isHorizontal = (crossZone && hGap >= 36) || sameRow;
+
+          if (isHorizontal) {
+            const goingRight = dstBox.cx >= srcBox.cx;
+            sourceHandle = goingRight ? "right-src" : "left-src";
+            targetHandle = goingRight ? "left-tgt" : "right-tgt";
+          } else {
+            const goingUp = srcBox.cy > dstBox.cy + 20;
+            sourceHandle = goingUp ? "top-src" : "bottom-src";
+            targetHandle = goingUp ? "bottom-tgt" : "top-tgt";
+          }
+        }
+
+        validEdges.push({ e, srcId, dstId, sourceHandle, targetHandle, isHorizontal });
       }
     }
 
-    // Group outgoing & incoming edges so both fan-out and fan-in lanes stagger cleanly.
-    const outgoingGroups = new Map<string, Array<{ eId: string; peerX: number }>>();
-    const incomingGroups = new Map<string, Array<{ eId: string; peerX: number }>>();
+    // Group outgoing & incoming edges per (node, handle) so vertical and horizontal lanes stagger cleanly.
+    const outgoingGroups = new Map<string, Array<{ eId: string; sortCoord: number }>>();
+    const incomingGroups = new Map<string, Array<{ eId: string; sortCoord: number }>>();
     for (const item of validEdges) {
-      const outList = outgoingGroups.get(item.srcId) ?? [];
-      outList.push({ eId: item.e.id, peerX: posById.get(item.dstId)?.x ?? 0 });
-      outgoingGroups.set(item.srcId, outList);
+      const srcBox = boxById.get(item.srcId);
+      const dstBox = boxById.get(item.dstId);
+      const outKey = `${item.srcId}:${item.sourceHandle}`;
+      const outList = outgoingGroups.get(outKey) ?? [];
+      outList.push({
+        eId: item.e.id,
+        sortCoord: item.isHorizontal ? (dstBox?.cy ?? 0) : (dstBox?.cx ?? 0),
+      });
+      outgoingGroups.set(outKey, outList);
 
-      const inList = incomingGroups.get(item.dstId) ?? [];
-      inList.push({ eId: item.e.id, peerX: posById.get(item.srcId)?.x ?? 0 });
-      incomingGroups.set(item.dstId, inList);
+      const inKey = `${item.dstId}:${item.targetHandle}`;
+      const inList = incomingGroups.get(inKey) ?? [];
+      inList.push({
+        eId: item.e.id,
+        sortCoord: item.isHorizontal ? (srcBox?.cy ?? 0) : (srcBox?.cx ?? 0),
+      });
+      incomingGroups.set(inKey, inList);
     }
     const laneMeta = new Map<string, { laneIndex: number; laneCount: number }>();
     for (const group of outgoingGroups.values()) {
-      group.sort((a, b) => a.peerX - b.peerX);
+      group.sort((a, b) => a.sortCoord - b.sortCoord);
       group.forEach((item, idx) => {
         laneMeta.set(item.eId, { laneIndex: idx, laneCount: group.length });
       });
     }
     for (const group of incomingGroups.values()) {
       if (group.length <= 1) continue;
-      group.sort((a, b) => a.peerX - b.peerX);
+      group.sort((a, b) => a.sortCoord - b.sortCoord);
       group.forEach((item, idx) => {
         const cur = laneMeta.get(item.eId);
         if (!cur || group.length > cur.laneCount) {
@@ -414,13 +569,10 @@ function CanvasBoardInner() {
     }
 
     const result: Edge[] = [];
-    for (const { e, srcId, dstId } of validEdges) {
+    for (const { e, srcId, dstId, sourceHandle, targetHandle } of validEdges) {
       const cfg = EDGE_STYLE_MAP[e.relation] || EDGE_STYLE_MAP.cites;
       const isImpactEdge = hasImpact && impactEdgeIds.has(e.id);
       const dimEdge = hasImpact && !isImpactEdge;
-      const srcPos = posById.get(srcId);
-      const dstPos = posById.get(dstId);
-      const goingUp = Boolean(srcPos && dstPos && srcPos.y > dstPos.y + 20);
       const lane = laneMeta.get(e.id) ?? { laneIndex: 0, laneCount: 1 };
 
       result.push({
@@ -428,8 +580,8 @@ function CanvasBoardInner() {
         type: "smartAvoid",
         source: srcId,
         target: dstId,
-        sourceHandle: goingUp ? "top-src" : "bottom-src",
-        targetHandle: goingUp ? "bottom-tgt" : "top-tgt",
+        sourceHandle,
+        targetHandle,
         animated: Boolean(cfg.animated) || isImpactEdge,
         markerEnd: { type: MarkerType.ArrowClosed, color: cfg.stroke },
         style: {
@@ -511,6 +663,9 @@ function CanvasBoardInner() {
     if (current.activeCanvasId !== detail.canvas.id || current.isApplyingHistory ||
       current.detail?.canvas.working_rev !== detail.canvas.working_rev ||
       useWorkspaceStore.getState().workspace?.workspace_dir !== workspaceDir) return;
+    for (const [nodeId, pt] of Object.entries(positions)) {
+      autoPosCacheRef.current.set(nodeId, pt);
+    }
     setFlowNodes((curr) =>
       curr.map((n) => (positions[n.id] ? { ...n, position: positions[n.id] } : n))
     );
@@ -527,7 +682,7 @@ function CanvasBoardInner() {
     );
     window.requestAnimationFrame(() => {
       void fitView({
-        padding: { top: "44px", right: "48px", bottom: "96px", left: "48px" },
+        padding: { top: "64px", right: "48px", bottom: "96px", left: "48px" },
         maxZoom: 1,
         duration: 220,
       });
@@ -796,7 +951,7 @@ function CanvasBoardInner() {
         }}
         fitView
         fitViewOptions={{
-          padding: { top: "44px", right: "48px", bottom: "96px", left: "48px" },
+          padding: { top: "64px", right: "48px", bottom: "96px", left: "48px" },
           maxZoom: 1,
         }}
         minZoom={0.25}
@@ -804,6 +959,43 @@ function CanvasBoardInner() {
         proOptions={{ hideAttribution: true }}
       >
         <Background variant={BackgroundVariant.Dots} gap={22} size={1} color="#dce1e8" />
+        {zoneGuide && (
+          <ViewportPortal>
+            <div className="pointer-events-none select-none">
+              <div
+                style={{
+                  position: "absolute",
+                  transform: `translate(${zoneGuide.backbone.minX}px, ${zoneGuide.backbone.minY - 34}px)`,
+                }}
+                className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-faint"
+              >
+                {locale === "zh" ? "架构层级 · 自顶向下" : "Architecture · Top Down"}
+              </div>
+              <div
+                style={{
+                  position: "absolute",
+                  transform: `translate(${zoneGuide.annotations.minX}px, ${zoneGuide.backbone.minY - 34}px)`,
+                }}
+                className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-faint"
+              >
+                {locale === "zh" ? "决策与依据" : "Decisions & Evidence"}
+              </div>
+              <div
+                style={{
+                  position: "absolute",
+                  transform: `translate(${zoneGuide.dividerX}px, ${zoneGuide.backbone.minY - 28}px)`,
+                  height: Math.max(
+                    160,
+                    Math.max(zoneGuide.backbone.maxY, zoneGuide.annotations.maxY) -
+                      zoneGuide.backbone.minY +
+                      44
+                  ),
+                }}
+                className="w-px border-l border-dashed border-border-default/80"
+              />
+            </div>
+          </ViewportPortal>
+        )}
         <Controls position="bottom-left" showInteractive={false} />
         {showMiniMap && (
           <MiniMap

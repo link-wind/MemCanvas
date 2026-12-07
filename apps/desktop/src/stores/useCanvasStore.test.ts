@@ -267,6 +267,53 @@ describe("canvas undo and redo", () => {
     expect(state()).toMatchObject({ canUndo: false, canRedo: false, detail: null });
   });
 
+  it("saves only unpinned and missing view states without creating an undo entry", async () => {
+    const pinned: ViewStateModel = {
+      canvas_id: "c_demo", node_id: "ev_1", x: 10, y: 20, pinned_by_user: true,
+      pinned_to_context: false, width: null, height: null, collapsed: false, color: null,
+    };
+    const unpinned: ViewStateModel = {
+      ...pinned, node_id: "cl_1", pinned_by_user: false, pinned_to_context: true,
+      width: 300, height: 210, collapsed: true, color: "#334155",
+    };
+    useCanvasStore.setState({ detail: { ...mockDetail, view_states: [pinned, unpinned] } });
+    api.saveViewStates.mockResolvedValue({ saved: 2 });
+    const skipped = { node_id: pinned.node_id, x: 100, y: 200, pinned_by_user: false };
+    const updated = { node_id: unpinned.node_id, x: 120, y: 220, pinned_by_user: false };
+    const inserted = { node_id: "dec_1", x: 140, y: 240, pinned_by_user: false };
+    const options = { onlyUnpinned: true, recordHistory: false };
+
+    await state().saveViewStates([skipped, updated, inserted], options);
+    expect(api.saveViewStates).toHaveBeenCalledExactlyOnceWith("c_demo", [
+      { ...updated, width: 300, height: 210, collapsed: true, color: "#334155" },
+      inserted,
+    ]);
+    expect(state().detail?.view_states).toEqual([
+      pinned,
+      { ...unpinned, ...updated },
+      { ...inserted, canvas_id: "c_demo", pinned_to_context: false, width: null, height: null,
+        collapsed: false, color: null },
+    ]);
+    expect(state().canUndo).toBe(false);
+
+    await state().saveViewStates([skipped], options);
+    expect(api.saveViewStates).toHaveBeenCalledTimes(1);
+  });
+
+  it("rechecks the pin after a queued manual move completes", async () => {
+    api.saveViewStates.mockResolvedValue({ saved: 1 });
+    const pinned = { node_id: "ev_1", x: 32, y: 48, pinned_by_user: true };
+    const manualSave = state().saveViewStates([pinned]);
+    const autoSave = state().saveViewStates(
+      [{ ...pinned, x: 200, y: 300, pinned_by_user: false }],
+      { onlyUnpinned: true, recordHistory: false },
+    );
+
+    await Promise.all([manualSave, autoSave]);
+    expect(api.saveViewStates).toHaveBeenCalledExactlyOnceWith("c_demo", [pinned]);
+    expect(state().detail?.view_states[0]).toMatchObject(pinned);
+  });
+
   it("bounds history to 30 entries and leaves a failed replay available to retry", async () => {
     api.saveViewStates.mockResolvedValue({ saved: 1 });
     const place = (x: number) => [{ node_id: nodeId, x, y: 50, pinned_by_user: true }];

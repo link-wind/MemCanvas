@@ -199,7 +199,7 @@ interface CanvasState {
   deleteEdge: (edgeId: string) => Promise<boolean>;
   saveViewStates: (
     items: LayoutItem[],
-    opts?: { recordHistory?: boolean; baseline?: LayoutItem[]; onlyMissing?: boolean }
+    opts?: { recordHistory?: boolean; baseline?: LayoutItem[]; onlyMissing?: boolean; onlyUnpinned?: boolean }
   ) => Promise<void>;
   toggleNodePinToContext: (nodeId: string) => Promise<void>;
   packActiveCanvas: (contract: CapsuleContract) => Promise<boolean>;
@@ -744,7 +744,12 @@ const createCanvasState = (
       if (!client || !detail || scope !== selectCanvasRequestSeq) return;
       const items = opts?.onlyMissing
         ? requested.filter((item) => !detail.view_states.some((view) => view.node_id === item.node_id))
-        : requested;
+        : opts?.onlyUnpinned
+          ? requested.filter((item) => {
+              const existing = detail.view_states.find((view) => view.node_id === item.node_id);
+              return !existing || !existing.pinned_by_user;
+            })
+          : requested;
       if (!items.length) return;
       const updated = applyLayout(detail, items);
       const before: LayoutItem[] = [];

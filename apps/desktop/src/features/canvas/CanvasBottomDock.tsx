@@ -59,7 +59,18 @@ export function CanvasBottomDock({
         <span>{t.linkMode}</span>
       </Button>
 
-      <Button variant="ghost" size="sm" disabled={!hasNodes} onClick={onAutoLayout} className="rounded-full">
+      <Button
+        variant="ghost"
+        size="sm"
+        disabled={!hasNodes}
+        onClick={onAutoLayout}
+        title={
+          locale === "zh"
+            ? "按架构层级自动整理（左侧自顶向下排列模块，右侧对齐决策与依据）"
+            : "Arrange by architecture layers (modules top-down on the left, decisions & evidence on the right)"
+        }
+        className="rounded-full"
+      >
         <LayoutGrid size={15} aria-hidden="true" />
         <span className="hidden sm:inline">{locale === "zh" ? "整理" : "Layout"}</span>
       </Button>

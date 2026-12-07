@@ -154,6 +154,34 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected }: N
         position={Position.Top}
         className="mc-flow-handle opacity-0"
       />
+      <Handle
+        id="left-tgt"
+        type="target"
+        position={Position.Left}
+        isConnectable={false}
+        className="mc-flow-handle opacity-0"
+      />
+      <Handle
+        id="left-src"
+        type="source"
+        position={Position.Left}
+        isConnectable={false}
+        className="mc-flow-handle opacity-0"
+      />
+      <Handle
+        id="right-src"
+        type="source"
+        position={Position.Right}
+        isConnectable={false}
+        className="mc-flow-handle opacity-0"
+      />
+      <Handle
+        id="right-tgt"
+        type="target"
+        position={Position.Right}
+        isConnectable={false}
+        className="mc-flow-handle opacity-0"
+      />
 
       {/* Minimal Header: quiet role pill + functional status dot only */}
       <div className="mb-2 flex items-center justify-between gap-2">
