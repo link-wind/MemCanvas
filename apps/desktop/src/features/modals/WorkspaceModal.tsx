@@ -388,7 +388,7 @@ function RepoWorkspaceSettings({
           close();
           void startProjectAiAnalysis(aiPrompt, {
             permissionMode: aiAutoApply ? "auto" : "ask",
-            maxSteps: 16,
+            maxSteps: 18,
           });
           return;
         }
@@ -594,7 +594,7 @@ function ImportRepoSettings({
           close();
           void startProjectAiAnalysis(aiPrompt, {
             permissionMode: aiAutoApply ? "auto" : "ask",
-            maxSteps: 16,
+            maxSteps: 18,
           });
           return;
         }

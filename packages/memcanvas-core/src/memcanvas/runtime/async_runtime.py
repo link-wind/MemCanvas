@@ -188,6 +188,24 @@ def _summarize_tool_output(tool_name: str, data: dict[str, Any]) -> dict[str, An
             "rate_limited": bool(data.get("rate_limited")),
             "top_repos": [str(r.get("full_name", "")) for r in repos[:3] if isinstance(r, dict)],
         }
+    if tool_name == "list_repo_files":
+        files = data.get("files") if isinstance(data.get("files"), list) else []
+        dirs = data.get("directories") if isinstance(data.get("directories"), list) else []
+        return {
+            "subpath": str(data.get("subpath") or "."),
+            "file_count": len(files),
+            "dir_count": len(dirs),
+        }
+    if tool_name == "read_repo_file":
+        return {
+            "path": str(data.get("path") or ""),
+            "line_start": data.get("line_start"),
+            "line_end": data.get("line_end"),
+            "total_lines": data.get("total_lines"),
+        }
+    if tool_name == "search_repo_code":
+        hits = data.get("hits") if isinstance(data.get("hits"), list) else []
+        return {"count": len(hits), "scanned_files": data.get("scanned_files", 0)}
     if tool_name in {"search_corpus", "search_memory", "search_arxiv"}:
         items = data.get("hits") or data.get("results") or data.get("papers") or []
         return {"count": len(items) if isinstance(items, list) else 0}
@@ -282,6 +300,21 @@ def _prune_tool_messages(
                 summary_line += (
                     f": deleted canvas {data.get('title', '')} ({data.get('canvas_id', '')})"
                 )
+            elif msg.name == "read_repo_file":
+                summary_line += (
+                    f": {data.get('path', '')} "
+                    f"(L{data.get('line_start', 1)}-L{data.get('line_end', '?')}"
+                    f"/{data.get('total_lines', '?')})"
+                )
+            elif msg.name == "list_repo_files":
+                files = data.get("files") or []
+                dirs = data.get("directories") or []
+                summary_line += (
+                    f": {data.get('subpath', '.')} ({len(dirs)} dirs, {len(files)} files)"
+                )
+            elif msg.name == "search_repo_code":
+                hits = data.get("hits") or []
+                summary_line += f": query={data.get('query', '')!r} ({len(hits)} hits)"
             elif msg.name == "inspect":
                 if data.get("expanded_capsule_id"):
                     exp_n = len(data.get("nodes") or [])
@@ -325,8 +358,8 @@ class AsyncAgentRuntime:
         task_prompt: str,
         initial_images: list[ImageAttachmentInput] | None = None,
         working_budget: int = 1600,
-        max_steps: int = 10,
-        max_total_tokens: int = 120000,
+        max_steps: int = 16,
+        max_total_tokens: int = 400000,
         conversation_history: list[ChatMessage] | None = None,
         workspace_memory_text: str | None = None,
         cancel_event: asyncio.Event | None = None,
@@ -357,6 +390,8 @@ class AsyncAgentRuntime:
         ]
         traces: list[StepTrace] = []
         final_answer = ""
+        last_tool_narration = ""
+        budget_nudge_sent = False
         terminated_reason = "max_steps"
 
         expanded_capsule_ids = set(task_state.expanded_capsule_ids)
@@ -880,10 +915,39 @@ class AsyncAgentRuntime:
                     )
 
                 traces.append(step_trace)
+                if response.content.strip():
+                    last_tool_narration = response.content.strip()
                 if tracker.summary.total_llm_tokens >= max_total_tokens:
                     terminated_reason = "token_budget_exceeded"
-                    final_answer = response.content.strip()
+                    # Leave final_answer empty so the synthesis turn summarizes gathered findings
+                    # instead of returning a mid-run pre-tool narration.
+                    final_answer = ""
                     break
+
+                # Soft wrap-up nudge before hard step/token cap so the model stops reading and
+                # persists architecture mutations (mutate_graph / remember_preference) in time.
+                if (
+                    not budget_nudge_sent
+                    and max_steps >= 4
+                    and step < max_steps
+                    and (
+                        step >= max_steps - 2
+                        or tracker.summary.total_llm_tokens >= int(max_total_tokens * 0.72)
+                    )
+                ):
+                    budget_nudge_sent = True
+                    live_history.append(
+                        ChatMessage(
+                            role="user",
+                            content=(
+                                "[System Budget Notice] You have used most of this run's "
+                                "step/token budget. Stop reading additional files and immediately "
+                                "persist your architecture updates to the canvas via "
+                                "`mutate_graph` / `compact_subcanvas` / `remember_preference`, "
+                                "then write your concise final summary."
+                            ),
+                        )
+                    )
 
             # If we hit max_steps or token_budget_exceeded right after a tool-calling step,
             # perform one tool-free synthesis turn so the user never receives an empty answer.
@@ -947,6 +1011,11 @@ class AsyncAgentRuntime:
                         latency_ms=synth_resp.latency_ms or 0.0,
                     )
                     final_answer = synth_resp.content.strip()
+                elif last_tool_narration:
+                    final_answer = (
+                        f"{last_tool_narration}\n\n"
+                        "(Reached this run's step/token budget; send 'continue' to resume.)"
+                    )
 
         except asyncio.CancelledError:
             terminated_reason = "cancelled"

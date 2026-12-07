@@ -248,7 +248,7 @@ describe("WorkspaceModal repository tab", () => {
         provider: "anthropic",
         model: "claude-sonnet-4-5",
         permission_mode: "auto",
-        max_steps: 16,
+        max_steps: 18,
       }),
       expect.any(Function),
       expect.any(AbortSignal),

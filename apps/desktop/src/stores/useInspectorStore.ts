@@ -249,7 +249,7 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
       agentPrompt,
     });
     useWorkspaceStore.getState().setRightSidebarOpen(true);
-    await get().runAgent({ maxSteps: opts?.maxSteps ?? 16 });
+    await get().runAgent({ maxSteps: opts?.maxSteps ?? 18 });
   },
 
   startNewAgentDraft: () => {
@@ -723,10 +723,22 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
         } else if (isCode) {
           pushToast(zh ? "编码运行已完成" : "Coding run finished", "success");
         } else if (result) {
-          pushToast(
-            `Agent finished (${result.steps_taken} steps · $${result.cost.estimated_cost_usd.toFixed(5)})`,
-            "success"
-          );
+          if (
+            result.terminated_reason === "token_budget_exceeded" ||
+            result.terminated_reason === "max_steps"
+          ) {
+            pushToast(
+              zh
+                ? `已达单次运行预算上限（${result.steps_taken} 步，已自动汇总；发送「继续」可接着完善）`
+                : `Run budget reached (${result.steps_taken} steps, synthesized; send "continue" to keep going)`,
+              "info"
+            );
+          } else {
+            pushToast(
+              `Agent finished (${result.steps_taken} steps · $${result.cost.estimated_cost_usd.toFixed(5)})`,
+              "success"
+            );
+          }
         }
       }
     };

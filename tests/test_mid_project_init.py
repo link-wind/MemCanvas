@@ -375,3 +375,127 @@ def test_ai_onboarding_agent_reads_repo_and_enriches_canvas(tmp_path: Path) -> N
         assert any(node.title == "Webhook Signature Verification" for node in nodes)
         memory_text = (repo / ".memcanvas" / "MEMORY.md").read_text(encoding="utf-8")
         assert "Billing checkout depends on auth token verification." in memory_text
+
+
+def test_token_budget_exceeded_still_synthesizes_over_tool_narration_and_nudges(
+    tmp_path: Path,
+) -> None:
+    from memcanvas.backends import MemCanvasBackend
+    from memcanvas.runtime import AsyncAgentRuntime, ComposableBackend, TaskState
+    from memcanvas.runtime.toolsets import build_epistemic_canvas_tools
+
+    ws = MemCanvasWorkspace(tmp_path / "budget_synth.db")
+    try:
+        cvs = ws.canvas.create_canvas("human", "Budget Test")
+        ws.scope.grant("human", cvs.id, "admin")
+        backend = ComposableBackend(
+            MemCanvasBackend(ws), extra_tools=build_epistemic_canvas_tools(ws)
+        )
+
+        # Case 1: Hitting token_budget_exceeded on a tool step WITH narration still runs synthesis.
+        calls = {"n": 0}
+
+        class _NarratingBudgetProvider:
+            model = "narrate-budget"
+
+            def generate(
+                self,
+                messages: list[ChatMessage],
+                tools: list[ToolSpec],
+                *,
+                temperature: float = 0.0,
+            ) -> LLMResponse:
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    return LLMResponse(
+                        content="Let me list the gateway directory and check more files.",
+                        tool_calls=[
+                            ToolCall(
+                                id="t1",
+                                name="get_canvas_overview",
+                                arguments={"canvas_id": cvs.id},
+                            )
+                        ],
+                        prompt_tokens=600,
+                        completion_tokens=40,
+                    )
+                assert tools == []
+                return LLMResponse(
+                    content="Synthesized architecture summary from gathered files.",
+                    tool_calls=[],
+                    prompt_tokens=200,
+                    completion_tokens=50,
+                )
+
+        async def _run_synth() -> dict:
+            rt = AsyncAgentRuntime(backend, _NarratingBudgetProvider())
+            final_res = {}
+            async for ev in rt.run_task_stream(
+                run_id="run_budget_narr",
+                agent_id="human",
+                task_state=TaskState(task_id="t1", canvas_id=cvs.id, query="analyze"),
+                task_prompt="Analyze repository",
+                max_steps=6,
+                max_total_tokens=500,
+            ):
+                if ev.event_type == "run.completed":
+                    final_res = ev.payload["result"]
+            return final_res
+
+        res = asyncio.run(_run_synth())
+        assert res["terminated_reason"] == "token_budget_exceeded"
+        assert res["final_answer"] == "Synthesized architecture summary from gathered files."
+        assert "Let me list" not in res["final_answer"]
+
+        # Case 2: Soft budget nudge arrives before hitting max_steps/token cap.
+        saw_nudge = {"flag": False}
+        nudge_calls = {"n": 0}
+
+        class _NudgeAwareProvider:
+            model = "nudge-test"
+
+            def generate(
+                self,
+                messages: list[ChatMessage],
+                tools: list[ToolSpec],
+                *,
+                temperature: float = 0.0,
+            ) -> LLMResponse:
+                nudge_calls["n"] += 1
+                if any("[System Budget Notice]" in m.content for m in messages):
+                    saw_nudge["flag"] = True
+                    return LLMResponse(content="Persisted and wrapped up cleanly.")
+                return LLMResponse(
+                    content="Reading more...",
+                    tool_calls=[
+                        ToolCall(
+                            id=f"c_{nudge_calls['n']}",
+                            name="get_canvas_overview",
+                            arguments={"canvas_id": cvs.id},
+                        )
+                    ],
+                    prompt_tokens=400,
+                    completion_tokens=20,
+                )
+
+        async def _run_nudge() -> dict:
+            rt = AsyncAgentRuntime(backend, _NudgeAwareProvider())
+            final_res = {}
+            async for ev in rt.run_task_stream(
+                run_id="run_budget_nudge",
+                agent_id="human",
+                task_state=TaskState(task_id="t2", canvas_id=cvs.id, query="analyze"),
+                task_prompt="Analyze repository",
+                max_steps=6,
+                max_total_tokens=1000,
+            ):
+                if ev.event_type == "run.completed":
+                    final_res = ev.payload["result"]
+            return final_res
+
+        nudge_res = asyncio.run(_run_nudge())
+        assert saw_nudge["flag"] is True
+        assert nudge_res["terminated_reason"] == "completed"
+        assert nudge_res["final_answer"] == "Persisted and wrapped up cleanly."
+    finally:
+        ws.close()

@@ -225,7 +225,7 @@ class AgentRunRequest(BaseModel):
     model: str = "deepseek-v3.2"
     reasoning_effort: str | None = "none"
     working_budget: int = 800
-    max_steps: int = 12
+    max_steps: int = 16
     permission_mode: Literal["read-only", "ask", "auto"] = "auto"
     require_approval_for: list[str] = Field(default_factory=list)
     skill_id: str | None = None
