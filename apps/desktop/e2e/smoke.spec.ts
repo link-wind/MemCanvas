@@ -164,7 +164,6 @@ printf '%s\\n' '${finalOutput}'
   const preferences = await request.put(`${baseURL}/api/workspace/coding-preferences`, {
     data: {
       preferred_coding_agent: "custom",
-      default_execution_mode: "direct",
       auto_sync_drift_after_code_run: true,
       cli_overrides: { custom: cli },
     },
@@ -337,13 +336,6 @@ test("repository canvas, workspace settings, drift and a live coding run", async
     await expect(selector).toContainText("Custom CLI");
     await selector.click();
     await page.getByRole("menuitemradio", { name: /Custom CLI/ }).click();
-    const direct = copilot.getByRole("tab", { name: "Direct" });
-    const worktree = copilot.getByRole("tab", { name: "Worktree" });
-    await worktree.click();
-    await expect(worktree).toHaveAttribute("aria-selected", "true");
-    await direct.click();
-    await expect(direct).toHaveAttribute("aria-selected", "true");
-
     await copilot.getByRole("textbox", { name: "Coding task" }).fill(codingPrompt);
     await copilot.getByRole("button", { name: "Run", exact: true }).click();
     await expect(copilot.getByText(liveOutput, { exact: true })).toBeVisible();

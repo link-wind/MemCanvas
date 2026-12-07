@@ -139,6 +139,7 @@ def test_extractive_linter_rescues_hidden_boundary_sources(task):
 
 
 def test_full_dryrun_uses_one_prompt_one_graph_input_and_resumes(tmp_path, monkeypatch):
+    pytest.importorskip("umap", reason="RAPTOR clustering requires the research group")
     prompts = []
     graph_inputs = {}
     base = hard.run_hard_arm

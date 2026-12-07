@@ -118,14 +118,12 @@ export interface RepoBindingConfig {
   root: string;
   default_branch: string;
   ignored_globs: string[];
-  default_execution_mode: "direct" | "worktree";
   preferred_coding_agent: string;
   auto_sync_drift_after_code_run: boolean;
 }
 
 export interface BindRepoRequest {
   repo_root: string | null;
-  default_execution_mode?: RepoBindingConfig["default_execution_mode"];
   preferred_coding_agent?: string;
   auto_sync_drift_after_code_run?: boolean;
   ignored_globs?: string[];
@@ -430,9 +428,8 @@ export interface AgentTraceToolCall {
 }
 
 export type CodingAgentId = "claude" | "codex" | "agy" | "dsh" | "custom";
-export type CodingExecutionMode = "direct" | "worktree";
+export type CodingPermissionMode = "read-only" | "ask" | "auto";
 export type CodingTransport = "auto" | "stream-json" | "acp";
-export type WorktreeMergeStrategy = "ff-only" | "merge" | "squash";
 
 export interface CodingAgentInfo {
   id: CodingAgentId;
@@ -444,21 +441,25 @@ export interface CodingAgentInfo {
   supports_resume: boolean;
   supports_acp: boolean;
   description: string;
+  supported_permissions: CodingPermissionMode[];
+  supports_read_only: boolean;
+  supports_model_override: boolean;
+  supports_dangerous_auto: boolean;
+  acp_supported_permissions: CodingPermissionMode[];
+  acp_supports_model_override: boolean;
+  permission_notes: string | null;
 }
 
 export interface CodingAgentsResponse {
   agents: CodingAgentInfo[];
   preferred_coding_agent: CodingAgentId;
-  default_execution_mode: CodingExecutionMode;
 }
 
 export interface CodingRunRequest {
   prompt: string;
   coding_agent?: CodingAgentId | null;
-  execution_mode?: CodingExecutionMode | null;
   transport?: CodingTransport;
-  base_ref?: string | null;
-  permission_mode?: "read-only" | "ask" | "auto";
+  permission_mode?: CodingPermissionMode;
   allow_dangerous_auto?: boolean;
   model?: string | null;
   session_id?: string | null;
@@ -476,82 +477,32 @@ export interface CodingCaveatItem {
   [key: string]: unknown;
 }
 
+export interface CodingPacketBudget {
+  context_budget: number;
+  rendered_tokens: number;
+  compiled_context_tokens: number;
+  caveat_tokens: number;
+  code_ref_tokens: number;
+  memory_tokens: number;
+  overhead_tokens: number;
+  context_omitted_refs: number;
+  memory_truncated: boolean;
+}
+
 export interface CodingSummary {
   coding_agent: CodingAgentId;
-  execution_mode: CodingExecutionMode;
   transport?: CodingTransport;
   workdir: string;
   branch: string | null;
-  base_ref: string | null;
   changed_files: string[];
   diff_stat: string;
+  diff_error?: string;
+  packet_budget?: CodingPacketBudget;
   external_session_id: string | null;
   exit_code: number | null;
   stderr_tail: string;
   injected_caveats: CodingCaveatItem[];
   drift_report: DriftReport | { error: string } | null;
-  worktree_run_id: string | null;
-}
-
-export interface ManagedWorktreeItem {
-  run_id: string;
-  execution_mode: CodingExecutionMode;
-  repo_root: string;
-  workdir: string;
-  branch: string | null;
-  base_ref: string | null;
-  base_head: string | null;
-  before_dirty_paths: string[];
-  worktree_path: string | null;
-  exists: boolean;
-  dirty_count: number;
-  ahead_count: number;
-}
-
-export interface CleanupWorktreeRequest {
-  force?: boolean;
-  delete_branch?: boolean;
-}
-
-export interface WorktreeMergePreview {
-  run_id: string;
-  source_branch: string | null;
-  target_branch: string | null;
-  can_merge: boolean;
-  can_fast_forward: boolean;
-  has_conflicts: boolean;
-  conflict_files: string[];
-  commits_ahead: number;
-  commit_subjects: string[];
-  changed_files: string[];
-  diff_stat: string;
-  uncommitted_in_worktree: boolean;
-  worktree_dirty_files: string[];
-  main_repo_dirty: boolean;
-  main_dirty_files: string[];
-  blocking_reasons: string[];
-}
-
-export interface WorktreeMergeRequest {
-  strategy?: WorktreeMergeStrategy;
-  commit_message?: string | null;
-  cleanup_after?: boolean;
-  delete_branch?: boolean;
-  canvas_id?: string | null;
-  auto_sync_drift?: boolean;
-}
-
-export interface WorktreeMergeResult {
-  run_id: string;
-  merged: boolean;
-  strategy: WorktreeMergeStrategy;
-  source_branch: string;
-  target_branch: string;
-  merge_commit: string | null;
-  changed_files: string[];
-  cleaned_up: boolean;
-  branch_deleted: boolean;
-  drift_report?: DriftReport | { error: string } | null;
 }
 
 export interface CodeSymbolDef {
@@ -776,7 +727,6 @@ export interface WorkspaceMemory {
 
 export interface CodingPreferences {
   preferred_coding_agent: CodingAgentId;
-  default_execution_mode: CodingExecutionMode;
   auto_sync_drift_after_code_run: boolean;
   cli_overrides: Partial<Record<CodingAgentId, string>>;
 }

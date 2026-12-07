@@ -1,4 +1,4 @@
-"""Phase 2 coding adapters, worktree management and subprocess integration."""
+"""Phase 2 coding adapters, direct execution and subprocess integration."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from memcanvas.domain.errors import InvalidReferenceError, PermissionDeniedError
+from memcanvas.domain.errors import InvalidReferenceError
 from memcanvas.domain.models import Attachment, CapsuleContract
 from memcanvas.engine.repo_sync import bind_workspace_repo
 from memcanvas.workspace import MemCanvasWorkspace
@@ -29,13 +29,8 @@ from memcanvas_server.coding.adapters import (
     NormalizedStreamEvent,
     get_coding_adapter,
 )
+from memcanvas_server.coding.checkout import collect_execution_diff, prepare_execution_env
 from memcanvas_server.coding.packet import CapsuleCaveat, EdgeCaveat, build_coding_task_packet
-from memcanvas_server.coding.worktree import (
-    cleanup_worktree,
-    collect_execution_diff,
-    list_managed_worktrees,
-    prepare_execution_env,
-)
 
 
 def _git(repo: Path, *args: str, input_text: str | None = None) -> str:
@@ -88,7 +83,9 @@ def _code_ref(path: str, start: int = 1, end: int = 1) -> Attachment:
 def test_task_packet_preserves_contracts_outside_working_budget(repo: Path) -> None:
     directory = repo.parent / "workspace"
     bind_workspace_repo(directory, repo)
-    (directory / "MEMORY.md").write_text("Use optimistic locking.\n", encoding="utf-8")
+    (directory / "MEMORY.md").write_text(
+        "Use optimistic locking.\n" + "Workspace rule.\n" * 250, encoding="utf-8"
+    )
     with MemCanvasWorkspace() as ws:
         target = ws.canvas.create_canvas("human", "Application", canvas_id="application")
         source = ws.canvas.create_canvas("human", "Storage", canvas_id="storage")
@@ -178,7 +175,7 @@ def test_task_packet_preserves_contracts_outside_working_budget(repo: Path) -> N
             focused_node_id="z-focus",
             working_budget=1,
         )
-        with pytest.raises(InvalidReferenceError, match="Bind a repository"):
+        with pytest.raises(InvalidReferenceError, match="bound Git repository"):
             build_coding_task_packet(ws, directory / "unbound", "human", target.id, prompt="Task")
 
     assert (packet.canvas_id, packet.canvas_title, packet.working_rev, packet.repo_root) == (
@@ -194,6 +191,11 @@ def test_task_packet_preserves_contracts_outside_working_budget(repo: Path) -> N
         "notes.txt:1-7",
         "elsewhere.py:1",
     ]
+    assert packet.budget.context_budget == 1
+    assert packet.budget.rendered_tokens > packet.budget.compiled_context_tokens
+    assert packet.budget.caveat_tokens > 0
+    assert packet.budget.code_ref_tokens > 0
+    assert packet.budget.memory_tokens > 0 and packet.budget.memory_truncated
     assert {c.relation for c in packet.caveats if isinstance(c, EdgeCaveat)} == {
         "contradicts",
         "qualifies",
@@ -244,6 +246,10 @@ def test_adapter_commands(
     adapter = get_coding_adapter(agent_id)
     prompt = "A long packet\n" * 15000 if agent_id == "agy" else "A task with spaces"
     for mode, expected in zip(("read-only", "ask", "auto"), values, strict=True):
+        if agent_id == "dsh" and mode == "ask":
+            with pytest.raises(InvalidReferenceError, match="does not support ask"):
+                adapter.build_command(tmp_path, prompt, permission_mode=mode)
+            continue
         for allow_dangerous in (True, False):
             command, payload = adapter.build_command(
                 tmp_path,
@@ -288,7 +294,9 @@ def test_dsh_defaults_and_explicit_npx(monkeypatch: pytest.MonkeyPatch, tmp_path
     with pytest.raises(InvalidReferenceError, match="unavailable"):
         DshAdapter().build_command(tmp_path, "text")
     monkeypatch.setenv("MEMCANVAS_DSH_USE_NPX", "1")
-    assert DshAdapter().build_command(tmp_path, "text", permission_mode="read-only") == (
+    with pytest.raises(InvalidReferenceError, match="does not support read-only"):
+        DshAdapter().build_command(tmp_path, "text", permission_mode="read-only")
+    assert DshAdapter().build_command(tmp_path, "text", permission_mode="auto") == (
         ["/fake/npx", "--yes", "@deepseek-ai/dsh", "--profile", "headless", "text"],
         None,
     )
@@ -606,69 +614,27 @@ def test_direct_sse_persists_diffs_drift_and_otlp(
         assert {span["span_type"] for span in detail["spans"]} == {"compile", "process", "tool"}
         listing = client.get(f"/api/canvases/{canvas_id}/agent/runs").json()
         assert listing[0]["cost"]["coding_summary"] == summary
-        sessions = client.get(f"/api/canvases/{canvas_id}/agent/sessions").json()
-        assert sessions[0]["id"] == detail["run"]["session_id"] and sessions[0]["turn_count"] == 1
+        session = ws.runs.get_session(detail["run"]["session_id"])
+        assert session.canvas_id == canvas_id and session.turn_count == 1
         otlp = client.get(f"/api/agent/runs/{run_id}/otlp").json()
         spans = otlp["resourceSpans"][0]["scopeSpans"][0]["spans"]
         assert len(spans) == 4 and any(span["name"] == "memcanvas.tool.write" for span in spans)
         assert all(span["traceId"] == spans[0]["traceId"] for span in spans)
 
 
-def test_worktree_sse_isolates_changes_and_cleanup(
-    repo: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    directory = repo.parent / "workspace"
-    _use_python(monkeypatch, repo.parent, _EDIT_SCRIPT)
-    with TestClient(create_app(directory)) as client:
-        canvas_id = _initialize(client, repo, default_execution_mode="worktree")
-        events = _stream(client, canvas_id, base_ref="main")
-        summary = events[-1]["payload"]["result"]["coding_summary"]
-        run_id = events[0]["run_id"]
-        path = directory / "worktrees" / run_id
-        assert summary["execution_mode"] == "worktree"
-        assert summary["base_ref"] == "main"
-        assert summary["worktree_run_id"] == run_id
-        assert summary["drift_report"] is None and summary["changed_files"] == [
-            "new file.txt",
-            "source.py",
-        ]
-        assert (path / "source.py").read_text(encoding="utf-8") == "value = 2\n"
-        assert (repo / "source.py").read_text(encoding="utf-8") == "value = 1\n"
-        assert not _git(repo, "status", "--porcelain")
-        assert _git(path, "branch", "--show-current") == f"memcanvas/{run_id}"
-        (entry,) = client.get("/api/workspace/worktrees").json()["worktrees"]
-        assert entry["run_id"] == run_id and entry["exists"]
-        assert (entry["dirty_count"], entry["ahead_count"]) == (2, 0)
-        url = f"/api/workspace/worktrees/{run_id}/cleanup"
-        assert not client.post(url, json={}).is_success
-        assert path.exists()
-        response = client.post(url, json={"force": True, "delete_branch": True})
-        assert response.json() == {"run_id": run_id, "removed": True, "branch_deleted": True}
-        assert not path.exists() and not _git(repo, "branch", "--list", f"memcanvas/{run_id}")
-        assert client.get("/api/workspace/worktrees").json()["worktrees"] == []
+def test_diff_detects_changed_preexisting_and_committed_files(repo: Path) -> None:
+    clean = prepare_execution_env(repo, "clean")
+    (repo / "source.py").write_text("value = 9\n", encoding="utf-8")
+    assert collect_execution_diff(clean)["changed_files"] == ["source.py"]
 
-        response = client.post("/api/workspace/worktrees/%2e%2e%2fescape/cleanup", json={})
-        assert response.status_code in {403, 422}
-        with pytest.raises(PermissionDeniedError):
-            cleanup_worktree(directory, "../escape", force=True)
+    dirty = prepare_execution_env(repo, "dirty")
+    (repo / "source.py").write_text("value = 99\n", encoding="utf-8")
+    assert collect_execution_diff(dirty)["changed_files"] == ["source.py"]
 
-
-def test_diff_detects_changed_preexisting_file_and_committed_worktree(repo: Path) -> None:
-    direct = prepare_execution_env(repo.parent, repo, "plain", execution_mode="direct")
-    assert direct.before_dirty_paths == []
-    (repo / "notes.txt").write_text("already dirty", encoding="utf-8")
-    direct = prepare_execution_env(repo.parent, repo, "dirty", execution_mode="direct")
-    assert direct.before_dirty_paths == ["notes.txt"]
-    (repo / "notes.txt").write_text("updated existing dirty file", encoding="utf-8")
-    assert collect_execution_diff(direct)["changed_files"] == ["notes.txt"]
-    env = prepare_execution_env(repo.parent, repo, "committed", execution_mode="worktree")
-    (env.workdir / "source.py").write_text("value = 99\n", encoding="utf-8")
-    _save_git_tree(env.workdir, env.base_head)
-    assert collect_execution_diff(env)["changed_files"] == ["source.py"]
-    (item,) = list_managed_worktrees(repo.parent)
-    assert (item["dirty_count"], item["ahead_count"]) == (0, 1)
-    cleanup_worktree(repo.parent, "committed", force=True, delete_branch=True)
+    committed = prepare_execution_env(repo, "committed")
+    (repo / "notes.txt").write_text("new note\n", encoding="utf-8")
+    _save_git_tree(repo, committed.base_head)
+    assert collect_execution_diff(committed)["changed_files"] == ["notes.txt", "source.py"]
 
 
 def _wait_for(predicate: Callable[[], Any], timeout: float = 8) -> Any:
@@ -761,15 +727,71 @@ def test_get_coding_agents(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     with TestClient(create_app(repo.parent / "workspace")) as client:
         defaults = client.get("/api/coding-agents").json()
         assert defaults["preferred_coding_agent"] == "claude"
-        assert defaults["default_execution_mode"] == "direct"
-        _initialize(client, repo, default_execution_mode="worktree")
+        monkeypatch.delenv("MEMCANVAS_DSH_READONLY_PROFILE", raising=False)
+        _initialize(client, repo)
         payload = client.get("/api/coding-agents").json()
-        assert (payload["preferred_coding_agent"], payload["default_execution_mode"]) == (
-            "custom",
-            "worktree",
-        )
+        assert payload["preferred_coding_agent"] == "custom"
         agents = {info["id"]: info for info in payload["agents"]}
         assert set(agents) == {"claude", "codex", "agy", "dsh", "custom"}
         assert all(info["available"] and info["executable"] for info in agents.values())
         assert agents["agy"]["supports_acp"] and agents["agy"]["supports_resume"]
         assert agents["codex"]["version"].startswith("Python ")
+        assert agents["codex"]["supports_read_only"] and agents["codex"]["supports_model_override"]
+        assert "read-only" not in agents["agy"]["acp_supported_permissions"]
+        assert not agents["agy"]["acp_supports_model_override"]
+        for agent_id in ("dsh", "custom"):
+            assert agents[agent_id]["supported_permissions"] == ["auto"]
+            assert not agents[agent_id]["supports_read_only"]
+            assert not agents[agent_id]["supports_model_override"]
+            assert agents[agent_id]["permission_notes"]
+        monkeypatch.setenv("MEMCANVAS_DSH_READONLY_PROFILE", "audit-only")
+        agents = {info["id"]: info for info in client.get("/api/coding-agents").json()["agents"]}
+        assert agents["dsh"]["supports_read_only"]
+        assert "read-only" in agents["dsh"]["supported_permissions"]
+
+
+def test_same_repo_rejects_overlapping_runs_and_releases_lock(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started, release = repo.parent / "started", repo.parent / "release"
+    _use_python(
+        monkeypatch,
+        repo.parent,
+        """
+import sys
+import time
+from pathlib import Path
+sys.stdin.read()
+started, release = map(Path, sys.argv[1:])
+if not started.exists():
+    Path("first.txt").write_text("first")
+    started.touch()
+    while not release.exists():
+        time.sleep(0.02)
+else:
+    Path("second.txt").write_text("second")
+""",
+        str(started),
+        str(release),
+    )
+    with TestClient(create_app(repo.parent / "workspace")) as client:
+        canvas_id = _initialize(client, repo)
+        base = f"/api/canvases/{canvas_id}/coding"
+        try:
+            first = client.post(f"{base}/runs", json={"prompt": "First"}).json()["run_id"]
+            _wait_for(started.exists)
+            blocked = _stream(client, canvas_id)
+            assert blocked[-1]["event_type"] == "run.failed"
+            assert "already active" in blocked[-1]["payload"]["error"]
+            assert not (repo / "second.txt").exists()
+        finally:
+            release.touch()
+        first_summary = _wait_for(
+            lambda: client.get(f"/api/agent/runs/{first}").json()["run"]["cost"].get(
+                "coding_summary"
+            )
+        )
+        assert first_summary["changed_files"] == ["first.txt"]
+        final = _stream(client, canvas_id)[-1]
+        assert final["event_type"] == "run.completed"
+        assert final["payload"]["result"]["coding_summary"]["changed_files"] == ["second.txt"]

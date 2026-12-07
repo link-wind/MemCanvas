@@ -13,7 +13,9 @@ from memcanvas.engine.artifacts import (
     load_workspace_repo_root,
     resolve_code_ref_path,
 )
-from memcanvas.engine.memory import read_workspace_memory
+from memcanvas.engine.composition import estimate_tokens
+from memcanvas.engine.memory import DEFAULT_MEMORY_MAX_CHARS, read_workspace_memory
+from memcanvas.engine.repo_sync import _is_git_repo
 from memcanvas.workspace import MemCanvasWorkspace
 from pydantic import BaseModel
 
@@ -55,6 +57,18 @@ class CodingReference(BaseModel):
         return f"{self.path}:{lines}"
 
 
+class PacketBudget(BaseModel):
+    context_budget: int
+    rendered_tokens: int
+    compiled_context_tokens: int
+    caveat_tokens: int
+    code_ref_tokens: int
+    memory_tokens: int
+    overhead_tokens: int
+    context_omitted_refs: int
+    memory_truncated: bool
+
+
 class CodingTaskPacket(BaseModel):
     canvas_id: str
     canvas_title: str
@@ -67,6 +81,7 @@ class CodingTaskPacket(BaseModel):
     caveats: list[EdgeCaveat | CapsuleCaveat]
     workspace_memory: str
     rendered_prompt: str
+    budget: PacketBudget
 
 
 def _concise(text: str, limit: int = 240) -> str:
@@ -90,8 +105,8 @@ def build_coding_task_packet(
     working_budget: int = 1600,
 ) -> CodingTaskPacket:
     repo_root = load_workspace_repo_root(workspace_dir)
-    if repo_root is None:
-        raise InvalidReferenceError("Bind a repository before starting a coding run.")
+    if repo_root is None or not _is_git_repo(repo_root):
+        raise InvalidReferenceError("Code Mode requires a bound Git repository.")
 
     canvas = workspace.canvas.get_canvas(actor_id, canvas_id)
     nodes = {node.id: node for node in workspace.canvas.list_working_nodes(actor_id, canvas_id)}
@@ -202,7 +217,10 @@ def build_coding_task_packet(
                 )
             )
 
-    memory = read_workspace_memory(workspace_dir)
+    memory = read_workspace_memory(workspace_dir, max_chars=None).strip()
+    memory_truncated = len(memory) > DEFAULT_MEMORY_MAX_CHARS
+    if memory_truncated:
+        memory = memory[:DEFAULT_MEMORY_MAX_CHARS].rstrip() + "\n… (truncated)"
     revision = workspace.canvas.get_canvas(actor_id, canvas_id).working_rev
     if revision != canvas.working_rev:
         raise RevisionConflictError(canvas_id, canvas.working_rev, revision)
@@ -227,6 +245,8 @@ def build_coding_task_packet(
         "or caveats."
     )
 
+    rendered_tokens = estimate_tokens(rendered)
+    compiled_tokens = estimate_tokens(context.text)
     return CodingTaskPacket(
         canvas_id=canvas.id,
         canvas_title=canvas.title,
@@ -239,4 +259,15 @@ def build_coding_task_packet(
         caveats=caveats,
         workspace_memory=memory,
         rendered_prompt=rendered,
+        budget=PacketBudget(
+            context_budget=context.token_budget,
+            rendered_tokens=rendered_tokens,
+            compiled_context_tokens=compiled_tokens,
+            caveat_tokens=estimate_tokens(redline_text),
+            code_ref_tokens=estimate_tokens(code_lines),
+            memory_tokens=estimate_tokens(memory),
+            overhead_tokens=rendered_tokens - compiled_tokens,
+            context_omitted_refs=len(context.omitted_refs),
+            memory_truncated=memory_truncated,
+        ),
     )

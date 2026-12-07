@@ -72,6 +72,7 @@ def test_dense_rag_ranks_chunks_by_cosine_and_supports_budgeted_queries():
 
 
 def test_raptor_real_clustering_builds_a_recursive_index_and_retrieves_mixed_levels():
+    pytest.importorskip("umap", reason="RAPTOR clustering requires the research group")
     class ClusterEmbeddings:
         def embed(self, texts, *, query=False):
             vectors = []

@@ -22,6 +22,7 @@ import { Button, cn, IconButton, SegmentedControl, SelectMenu } from "../../comp
 import { TRANSLATIONS } from "../../i18n/translations";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import {
+  codingRunOptions,
   type AgentPermissionMode,
   useInspectorStore,
 } from "../../stores/useInspectorStore";
@@ -34,7 +35,7 @@ import {
 } from "./AgentTraceList";
 import { ApprovalReviewCard } from "./ApprovalReviewCard";
 import { CodeModeControls } from "./CodeModeControls";
-import { CodingSummaryCard, ManagedWorktrees } from "./CodingSummaryCard";
+import { CodingSummaryCard } from "./CodingSummaryCard";
 import { MarkdownView } from "./MarkdownView";
 import { QuestionOptionCard } from "./QuestionOptionCard";
 
@@ -67,6 +68,14 @@ export function AgentRunTab() {
   const selectedCodingAgent = useInspectorStore((s) => s.selectedCodingAgent);
   const liveCodingSummary = useInspectorStore((s) => s.liveCodingSummary);
   const permissionMode = useInspectorStore((s) => s.permissionMode);
+  const codingPermissionMode = useInspectorStore((s) => s.codingPermissionMode);
+  const setCodingPermissionMode = useInspectorStore((s) => s.setCodingPermissionMode);
+  const codingTransport = useInspectorStore((s) => s.codingTransport);
+  const codingOptions = codingRunOptions(
+    codingAgents.find((agent) => agent.id === selectedCodingAgent),
+    codingTransport,
+    codingPermissionMode,
+  );
   const streamingText = useInspectorStore((s) => s.streamingText);
   const streamingReasoning = useInspectorStore((s) => s.streamingReasoning);
   const liveSteps = useInspectorStore((s) => s.liveSteps);
@@ -415,7 +424,6 @@ export function AgentRunTab() {
           </div>
         )}
         {isCode && !agentRunning && <CodeModeControls />}
-        {isCode && <ManagedWorktrees summaryRunId={codingSummary?.worktree_run_id} />}
         {hasSessionView ? (
           <div className="space-y-3">
             {/* Compact User Prompt */}
@@ -733,9 +741,12 @@ export function AgentRunTab() {
               )}
               <SelectMenu
                 ariaLabel={zh ? "权限模式" : "Safety mode"}
-                value={permissionMode}
-                options={permissionOptions}
-                onSelect={setPermissionMode}
+                value={isCode ? codingOptions.permission : permissionMode}
+                options={isCode ? permissionOptions.map((option) => ({
+                  ...option,
+                  disabled: !codingOptions.permissions.includes(option.value),
+                })) : permissionOptions}
+                onSelect={isCode ? setCodingPermissionMode : setPermissionMode}
                 placement="top"
                 align="end"
                 size="xs"

@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 import networkx as nx
 
-from memcanvas.domain.errors import MemCanvasError
+from memcanvas.domain.errors import InvalidReferenceError, MemCanvasError
 from memcanvas.domain.models import Attachment, CompiledContext, NodeRef
 from memcanvas.engine.artifacts import (
     check_code_ref_drift,
@@ -63,7 +63,7 @@ _ATTACHMENT_ITEM_SCHEMA: dict[str, Any] = {
     "required": ["type", "title", "uri"],
 }
 
-ToolCategory = Literal["memory", "epistemic", "acquisition"]
+ToolCategory = Literal["memory", "epistemic", "acquisition", "interaction"]
 ToolHandler = Callable[[str, dict[str, Any]], dict[str, Any]]
 
 
@@ -89,11 +89,13 @@ class ComposableBackend:
             {"upsert_node", "link_nodes", "pack_canvas", "import_capsule"}
         ),
         read_only: bool = False,
+        excluded_base_tools: frozenset[str] = frozenset(),
     ) -> None:
         self._base = base
         self.name = f"{base.name}+toolset"
         self._tools: dict[str, RegisteredTool] = {}
-        self._base_mutating = base_mutating
+        self._excluded_base_tools = excluded_base_tools
+        self._base_mutating = base_mutating - excluded_base_tools
         self._read_only = read_only
         for tool in extra_tools or []:
             self._tools[tool.spec.name] = tool
@@ -114,7 +116,10 @@ class ComposableBackend:
         return self._base.compile_working_context(agent_id, task_state, budget)
 
     def get_tool_specs(self, agent_id: str) -> list[ToolSpec]:
-        base_specs = self._base.get_tool_specs(agent_id)
+        base_specs = [
+            spec for spec in self._base.get_tool_specs(agent_id)
+            if spec.name not in self._excluded_base_tools
+        ]
         seen = {s.name for s in base_specs}
         merged = list(base_specs)
         for name, tool in self._tools.items():
@@ -140,11 +145,13 @@ class ComposableBackend:
             }
             return ToolResult(ok=False, error=err, token_cost=estimate_tokens(json.dumps(err)))
         registered = self._tools.get(tool_name)
-        if registered is None:
+        if registered is None and tool_name not in self._excluded_base_tools:
             return self._base.execute_tool(agent_id, tool_name, args)
 
         trace_id = f"tr_{uuid.uuid4().hex[:8]}"
         try:
+            if registered is None:
+                raise InvalidReferenceError(f"Tool {tool_name!r} is unavailable.")
             data = registered.handler(agent_id, args)
             cost = estimate_tokens(json.dumps(data, ensure_ascii=False))
             return ToolResult(ok=True, data=data, token_cost=cost, trace_id=trace_id)
@@ -597,17 +604,54 @@ def run_epistemic_lint(
     }
 
 
-def build_epistemic_canvas_tools(workspace: MemCanvasWorkspace) -> list[RegisteredTool]:
+def build_epistemic_canvas_tools(
+    workspace: MemCanvasWorkspace, *, interactive: bool = False
+) -> list[RegisteredTool]:
     """Build anti-RAG epistemic authoring, topology, linting, and DAG impact tools."""
 
     def _get_overview(agent_id: str, args: dict[str, Any]) -> dict[str, Any]:
+        accessible = set(workspace.scope.accessible_canvas_ids(agent_id))
+        canvas_fields = {"id", "title"}
+        if not interactive:
+            canvas_fields.update({"description", "working_rev", "latest_version"})
+        canvases = [
+            canvas.model_dump(include=canvas_fields)
+            for canvas in workspace.store.list_canvases()
+            if canvas.id in accessible
+        ]
+        capsules = [
+            {
+                "id": cap.id,
+                "source_canvas_id": cap.source_canvas_id,
+                "source_version": cap.source_version,
+                "purpose": cap.contract.purpose,
+                "caveat_count": len(cap.system_caveat_refs),
+            }
+            for cap in workspace.store.list_capsules()
+            if cap.source_canvas_id in accessible
+        ]
+        listing: dict[str, Any] = {"canvases": canvases, "available_capsules": capsules}
+        if query := str(args.get("query") or "").strip():
+            listing["search_hits"] = [
+                {
+                    "node_ref": NodeRef(canvas_id=node.canvas_id, node_id=node.id).to_uri(),
+                    "title": node.title,
+                    "excerpt": node.content[:240],
+                }
+                for node, _score in workspace.canvas.search(agent_id, query, limit=8)
+            ]
+        if not args.get("canvas_id"):
+            return listing
+
         canvas_id = str(args["canvas_id"])
         cvs = workspace.canvas.get_canvas(agent_id, canvas_id)
         nodes = workspace.canvas.list_working_nodes(agent_id, canvas_id)
         edges = workspace.canvas.list_working_edges(agent_id, canvas_id)
-        capsules = workspace.store.list_capsules()
         compaction = analyze_canvas_compaction(canvas_id, nodes, edges)
+        if args.get("include_lint"):
+            listing["lint"] = run_epistemic_lint(workspace, agent_id, canvas_id)
         return {
+            **listing,
             "canvas": {
                 "id": cvs.id,
                 "title": cvs.title,
@@ -652,40 +696,6 @@ def build_epistemic_canvas_tools(workspace: MemCanvasWorkspace) -> list[Register
                 for e in edges
                 if e.status == "active"
             ],
-            "available_capsules": [
-                {
-                    "id": cap.id,
-                    "source_canvas_id": cap.source_canvas_id,
-                    "source_version": cap.source_version,
-                    "purpose": cap.contract.purpose,
-                    "caveat_count": len(cap.system_caveat_refs),
-                }
-                for cap in capsules
-            ],
-        }
-
-    def _list_canvases(agent_id: str, _args: dict[str, Any]) -> dict[str, Any]:
-        _ = agent_id
-        return {
-            "canvases": [
-                {
-                    "id": c.id,
-                    "title": c.title,
-                    "description": c.description,
-                    "working_rev": c.working_rev,
-                    "latest_version": c.latest_version,
-                }
-                for c in workspace.store.list_canvases()
-            ],
-            "capsules": [
-                {
-                    "id": cap.id,
-                    "source_canvas_id": cap.source_canvas_id,
-                    "source_version": cap.source_version,
-                    "purpose": cap.contract.purpose,
-                }
-                for cap in workspace.store.list_capsules()
-            ],
         }
 
     def _create_canvas(agent_id: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -695,7 +705,6 @@ def build_epistemic_canvas_tools(workspace: MemCanvasWorkspace) -> list[Register
             canvas_id=args.get("canvas_id"),
             description=str(args.get("description", "")),
         )
-        workspace.scope.grant(agent_id, cvs.id, "admin")
         if agent_id != "human":
             workspace.scope.grant("human", cvs.id, "admin")
         return {
@@ -734,8 +743,12 @@ def build_epistemic_canvas_tools(workspace: MemCanvasWorkspace) -> list[Register
         for item in raw_nodes:
             temp_id = item.get("temp_id")
             explicit_id = item.get("node_id")
-            item_title = str(item["title"])
-            item_kind = item["kind"]
+            existing = current_nodes.get(str(explicit_id)) if explicit_id else None
+            title = item.get("title") or (existing.title if existing else None)
+            item_kind = item.get("kind") or (existing.kind if existing else None)
+            if not title or not item_kind:
+                raise InvalidReferenceError("New nodes require both kind and title.")
+            item_title = str(title)
             if explicit_id:
                 node_id = str(explicit_id)
             else:
@@ -787,7 +800,7 @@ def build_epistemic_canvas_tools(workspace: MemCanvasWorkspace) -> list[Register
                     "title": item_title,
                     "content": content,
                     "source_ref": source_ref,
-                    "status": item.get("status", "active"),
+                    "status": item.get("status", existing.status if existing else "active"),
                     "progress": progress,
                     "attachments": hydrated_atts,
                     "metadata": item.get("metadata")
@@ -892,34 +905,25 @@ def build_epistemic_canvas_tools(workspace: MemCanvasWorkspace) -> list[Register
             "dormant_ratio": dormant_ratio,
         }
 
-    return [
+    tools = [
         RegisteredTool(
             spec=ToolSpec(
                 name="get_canvas_overview",
                 description=(
-                    "Get a low-token topology overview of a canvas (current working_rev, "
-                    "active nodes, semantic edges, and importable capsules). Call this first "
-                    "before mutating an unfamiliar or empty canvas."
+                    "List workspace canvases and importable capsules. With canvas_id, inspect "
+                    "its working revision, active nodes and semantic edges. Set include_lint "
+                    "for the deterministic contract audit, or query for workspace node search."
                 ),
                 parameters_schema={
                     "type": "object",
-                    "properties": {"canvas_id": {"type": "string"}},
-                    "required": ["canvas_id"],
+                    "properties": {
+                        "canvas_id": {"type": "string"},
+                        "include_lint": {"type": "boolean"},
+                        "query": {"type": "string"},
+                    },
                 },
             ),
             handler=_get_overview,
-            mutating=False,
-            category="epistemic",
-        ),
-        RegisteredTool(
-            spec=ToolSpec(
-                name="list_canvases",
-                description=(
-                    "List all canvases and published capsules across the MemCanvas workspace."
-                ),
-                parameters_schema={"type": "object", "properties": {}},
-            ),
-            handler=_list_canvases,
             mutating=False,
             category="epistemic",
         ),
@@ -950,13 +954,11 @@ def build_epistemic_canvas_tools(workspace: MemCanvasWorkspace) -> list[Register
             spec=ToolSpec(
                 name="mutate_graph",
                 description=(
-                    "Atomically create/update universal nodes (module, artifact, reference, "
-                    "decision, evidence; plus legacy claim/question) with optional progress and "
-                    "multimodal attachments (image, html, code_ref, repo, url, doc), link typed "
-                    "edges (depends_on, implements, references, supports, qualifies, contradicts, "
-                    "supersedes, cites), and/or archive obsolete nodes in one transaction. Use "
-                    "temp_id (e.g. '$mod1', '$art1') inside upsert_nodes and reference them in "
-                    "link_edges."
+                    "Atomically upsert nodes, mount attachments, link semantic edges and archive "
+                    "obsolete nodes. For new nodes provide kind and title. For updates provide "
+                    "node_id and the fields to change. Attachments replace the node's list when "
+                    "provided; omit them to preserve the current list. Use temp_id to connect "
+                    "new nodes in the same batch. Use import_capsule to mount versioned capsules."
                 ),
                 parameters_schema={
                     "type": "object",
@@ -972,7 +974,10 @@ def build_epistemic_canvas_tools(workspace: MemCanvasWorkspace) -> list[Register
                                     "node_id": {"type": "string"},
                                     "kind": {
                                         "type": "string",
-                                        "enum": _ALL_WRITABLE_NODE_KINDS,
+                                        "enum": (
+                                            ["module", "decision", "evidence", "capsule"]
+                                            if interactive else _ALL_WRITABLE_NODE_KINDS
+                                        ),
                                     },
                                     "title": {"type": "string"},
                                     "content": {"type": "string"},
@@ -992,7 +997,10 @@ def build_epistemic_canvas_tools(workspace: MemCanvasWorkspace) -> list[Register
                                         "items": _ATTACHMENT_ITEM_SCHEMA,
                                     },
                                 },
-                                "required": ["kind", "title"],
+                                "anyOf": [
+                                    {"required": ["node_id"]},
+                                    {"required": ["kind", "title"]},
+                                ],
                             },
                         },
                         "link_edges": {
@@ -1004,7 +1012,10 @@ def build_epistemic_canvas_tools(workspace: MemCanvasWorkspace) -> list[Register
                                     "dst": {"type": "string"},
                                     "relation": {
                                         "type": "string",
-                                        "enum": _ALL_EDGE_RELATIONS,
+                                        "enum": (
+                                            ["depends_on", "supports", "qualifies", "contradicts"]
+                                            if interactive else _ALL_EDGE_RELATIONS
+                                        ),
                                     },
                                     "rationale": {"type": "string"},
                                 },
@@ -1110,3 +1121,9 @@ def build_epistemic_canvas_tools(workspace: MemCanvasWorkspace) -> list[Register
             category="epistemic",
         ),
     ]
+    if interactive:
+        return [
+            tool for tool in tools
+            if tool.spec.name not in {"compact_subcanvas", "delete_canvas", "lint_canvas"}
+        ]
+    return tools

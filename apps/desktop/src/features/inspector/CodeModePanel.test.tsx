@@ -11,7 +11,6 @@ import type {
   CodingSummary,
   DriftItem,
   DriftReport,
-  ManagedWorktreeItem,
   PersistedAgentRun,
 } from "../../api/types";
 import { useCanvasStore } from "../../stores/useCanvasStore";
@@ -48,6 +47,12 @@ const agents: CodingAgentInfo[] = ([
   id, name, available: id !== "custom", executable: id !== "custom" ? `/bin/${id}` : null,
   version: id !== "custom" ? "1.2.3" : null, supports_stream_json: true, supports_resume: false,
   supports_acp: id === "agy", description: "",
+  supported_permissions: id === "dsh" || id === "custom" ? ["auto"] : ["read-only", "ask", "auto"],
+  supports_read_only: id !== "dsh" && id !== "custom",
+  supports_model_override: id !== "dsh" && id !== "custom",
+  supports_dangerous_auto: id !== "dsh" && id !== "custom",
+  acp_supported_permissions: id === "agy" ? ["ask", "auto"] : [],
+  acp_supports_model_override: false, permission_notes: null,
 }));
 
 const stale: DriftItem = {
@@ -71,24 +76,14 @@ const report: DriftReport = {
   suggested_sync_prompt: "Propose canvas changes for the parser with human approval.",
 };
 
-const worktree: ManagedWorktreeItem = {
-  run_id: runId, execution_mode: "worktree", repo_root: repoRoot, workdir: "/work/worktrees/run_code",
-  branch: "memcanvas/run_code", base_ref: "HEAD", base_head: "abcdef",
-  before_dirty_paths: [], worktree_path: "/work/worktrees/run_code", exists: true, dirty_count: 0, ahead_count: 1,
-};
-
 const directSummary: CodingSummary = {
-  coding_agent: "codex", execution_mode: "direct", workdir: repoRoot, branch: "main", base_ref: null,
+  coding_agent: "codex", workdir: repoRoot, branch: "main",
   changed_files: [stale.uri], diff_stat: report.diff_stat, external_session_id: "session_1",
-  exit_code: 0, stderr_tail: "", worktree_run_id: null, drift_report: report,
+  exit_code: 0, stderr_tail: "", drift_report: report,
   injected_caveats: [
     { ref: "project:parser", summary: "Preserve input spans." },
     { relation: "qualifies", src_ref: "project:token", dst_ref: "project:parser", rationale: "Keep original source offsets." },
   ],
-};
-const worktreeSummary: CodingSummary = {
-  ...directSummary, workdir: worktree.workdir, branch: worktree.branch, base_ref: worktree.base_ref,
-  execution_mode: "worktree", worktree_run_id: runId, drift_report: null,
 };
 const cost: AgentRunResult["cost"] = {
   llm_calls: 0, prompt_tokens: 0, completion_tokens: 0, cache_hit_tokens: 0, tool_calls: 0, expand_calls: 0, estimated_cost_usd: 0,
@@ -121,10 +116,6 @@ describe("Code Mode Copilot", () => {
     cancelAgentRun: vi.fn<MemCanvasApiClient["cancelAgentRun"]>(),
     approveAgentTool: vi.fn<MemCanvasApiClient["approveAgentTool"]>(),
     answerAgentQuestion: vi.fn<MemCanvasApiClient["answerAgentQuestion"]>(),
-    listWorktrees: vi.fn<MemCanvasApiClient["listWorktrees"]>(),
-    cleanupWorktree: vi.fn<MemCanvasApiClient["cleanupWorktree"]>(),
-    previewWorktreeMerge: vi.fn<MemCanvasApiClient["previewWorktreeMerge"]>(),
-    mergeWorktree: vi.fn<MemCanvasApiClient["mergeWorktree"]>(),
     getCodeSymbols: vi.fn<MemCanvasApiClient["getCodeSymbols"]>(),
     artifactRawUrl: vi.fn((uri: string) => `/api/artifacts/raw/${uri}`),
     syncDrift: vi.fn(),
@@ -138,38 +129,6 @@ describe("Code Mode Copilot", () => {
     vi.resetAllMocks();
     client.listAgentRuns.mockResolvedValue([]);
     client.streamCodingAgent.mockResolvedValue(undefined);
-    client.listWorktrees.mockResolvedValue({ worktrees: [] });
-    client.cleanupWorktree.mockResolvedValue({ run_id: runId, removed: true, branch_deleted: false });
-    client.previewWorktreeMerge.mockResolvedValue({
-      run_id: runId,
-      source_branch: "memcanvas/run_code",
-      target_branch: "main",
-      can_merge: true,
-      can_fast_forward: true,
-      has_conflicts: false,
-      conflict_files: [],
-      commits_ahead: 1,
-      commit_subjects: ["Implement parser fix"],
-      changed_files: [stale.uri],
-      diff_stat: report.diff_stat,
-      uncommitted_in_worktree: false,
-      worktree_dirty_files: [],
-      main_repo_dirty: false,
-      main_dirty_files: [],
-      blocking_reasons: [],
-    });
-    client.mergeWorktree.mockResolvedValue({
-      run_id: runId,
-      merged: true,
-      strategy: "ff-only",
-      source_branch: "memcanvas/run_code",
-      target_branch: "main",
-      merge_commit: "1234567890abcdef",
-      changed_files: [stale.uri],
-      cleaned_up: true,
-      branch_deleted: true,
-      drift_report: null,
-    });
     client.getCodeSymbols.mockResolvedValue({
       repo_bound: true,
       repo_root: repoRoot,
@@ -266,12 +225,12 @@ describe("Code Mode Copilot", () => {
   });
 
   it.each([
-    { id: "agy", name: "Antigravity", execution: "Worktree", mode: "worktree", safety: "Auto", permission: "auto" },
-    { id: "codex", name: "Codex", execution: "Direct", mode: "direct", safety: "Read-only", permission: "read-only" },
-    { id: "claude", name: "Claude Code", execution: "Worktree", mode: "worktree", safety: "Ask", permission: "ask" },
-    { id: "dsh", name: "DeepSeek Harness", execution: "Direct", mode: "direct", safety: "Auto", permission: "auto" },
-  ])("submits the selected $id CLI and $mode settings to the coding stream", async ({
-    id, name, execution, mode, safety, permission,
+    { id: "agy", name: "Antigravity", safety: "Auto", permission: "auto" },
+    { id: "codex", name: "Codex", safety: "Read-only", permission: "read-only" },
+    { id: "claude", name: "Claude Code", safety: "Ask", permission: "ask" },
+    { id: "dsh", name: "DeepSeek Harness", safety: "Auto", permission: "auto" },
+  ])("submits the selected $id CLI with its supported options to the coding stream", async ({
+    id, name, safety, permission,
   }) => {
     useCanvasStore.setState({ selectedNodeId: nodeId });
     render(<AgentRunTab />);
@@ -281,55 +240,57 @@ describe("Code Mode Copilot", () => {
     fireEvent.click(screen.getByRole("menuitemradio", { name: new RegExp(name) }));
     expect(screen.getByTitle("1.2.3")).toBeVisible();
 
-    fireEvent.click(screen.getByRole("tab", { name: execution }));
     fireEvent.click(screen.getByRole("button", { name: "Safety mode" }));
+    if (id === "dsh") {
+      expect(screen.getByRole("menuitemradio", { name: "Read-only" })).toBeDisabled();
+    }
     fireEvent.click(screen.getByRole("menuitemradio", { name: safety }));
-    fireEvent.click(screen.getByText("Advanced options"));
+    if (id !== "dsh") {
+      fireEvent.click(screen.getByText("Advanced options"));
+      fireEvent.change(screen.getByLabelText("Model (optional)"), { target: { value: "cli-model" } });
+    } else {
+      expect(screen.queryByLabelText("Model (optional)")).not.toBeInTheDocument();
+    }
     const dangerous = screen.queryByRole("checkbox", { name: /bypass permission checks/ });
-    if (permission === "auto") expect(dangerous).not.toBeChecked();
-    else expect(dangerous).not.toBeInTheDocument();
-    if (id === "agy" && dangerous) fireEvent.click(dangerous);
-    if (mode === "worktree") fireEvent.change(screen.getByLabelText("Base ref (optional)"), { target: { value: "release" } });
-    fireEvent.change(screen.getByLabelText("Model (optional)"), { target: { value: "cli-model" } });
+    if (id === "agy" && dangerous) {
+      expect(dangerous).not.toBeChecked();
+      fireEvent.click(dangerous);
+    } else expect(dangerous).not.toBeInTheDocument();
     fireEvent.change(screen.getByRole("textbox", { name: "Coding task" }), { target: { value: "Fix parsing" } });
     fireEvent.click(screen.getByRole("button", { name: "Run" }));
 
     await waitFor(() => expect(useInspectorStore.getState().agentRunning).toBe(false));
     expect(client.streamCodingAgent).toHaveBeenCalledWith(canvasId, expect.objectContaining({
-      prompt: "Fix parsing", coding_agent: id, execution_mode: mode, focused_node_id: nodeId,
-      permission_mode: permission, allow_dangerous_auto: id === "agy", model: "cli-model",
-      base_ref: mode === "worktree" ? "release" : undefined,
+      prompt: "Fix parsing", coding_agent: id, focused_node_id: nodeId,
+      permission_mode: permission, allow_dangerous_auto: id === "agy", model: id === "dsh" ? undefined : "cli-model",
     }), expect.any(Function), expect.any(AbortSignal));
     expect(client.streamAgent).not.toHaveBeenCalled();
     expect(client.lintCanvas).toHaveBeenCalledWith(canvasId);
     expect(client.getRepoStatus).toHaveBeenCalledWith(canvasId);
-    expect(client.listWorktrees).toHaveBeenCalled();
     expect(useInspectorStore.getState().allowDangerousAuto).toBe(false);
   });
 
   it("honors discovery defaults and keeps valid local choices when refreshing", async () => {
     useWorkspaceStore.setState({ codingAgents: [] });
     client.listCodingAgents.mockResolvedValue({
-      agents, preferred_coding_agent: "agy", default_execution_mode: "worktree",
+      agents, preferred_coding_agent: "agy",
     });
     await useWorkspaceStore.getState().refreshCodingAgents();
-    expect(useInspectorStore.getState()).toMatchObject({ selectedCodingAgent: "agy", codingExecutionMode: "worktree" });
+    expect(useInspectorStore.getState()).toMatchObject({ selectedCodingAgent: "agy" });
     useInspectorStore.getState().setSelectedCodingAgent("codex");
-    useInspectorStore.getState().setCodingExecutionMode("direct");
     await useWorkspaceStore.getState().refreshCodingAgents();
-    expect(useInspectorStore.getState()).toMatchObject({ selectedCodingAgent: "codex", codingExecutionMode: "direct" });
+    expect(useInspectorStore.getState()).toMatchObject({ selectedCodingAgent: "codex" });
 
     client.listCodingAgents.mockResolvedValue({
       agents: agents.map((agent) => ({ ...agent, available: agent.id === "dsh" })),
-      preferred_coding_agent: "agy", default_execution_mode: "worktree",
+      preferred_coding_agent: "agy",
     });
     await useWorkspaceStore.getState().refreshCodingAgents();
     expect(useInspectorStore.getState().selectedCodingAgent).toBe("dsh");
   });
 
-  it("opens a code history record, exposes caveats and safely cleans its managed Worktree", async () => {
-    useWorkspaceStore.setState({ worktrees: [worktree] });
-    client.listAgentRuns.mockResolvedValue([historyRow(worktreeSummary)]);
+  it("opens a code history record, exposes caveats and changed files", async () => {
+    client.listAgentRuns.mockResolvedValue([historyRow(directSummary)]);
     render(<AgentRunTab />);
 
     fireEvent.click(await screen.findByRole("button", { name: "Run history" }));
@@ -338,8 +299,8 @@ describe("Code Mode Copilot", () => {
 
     const card = screen.getByRole("region", { name: "Coding result" });
     expect(within(card).getByText("src/parser.ts")).toBeVisible();
-    expect(within(card).getByText(worktree.branch!)).toBeVisible();
-    expect(within(card).getByText(worktree.workdir)).toBeVisible();
+    expect(within(card).getByText(directSummary.branch!)).toBeVisible();
+    expect(within(card).getByText(directSummary.workdir)).toBeVisible();
     expect(within(card).getByText("Exit 0")).toBeVisible();
     fireEvent.click(within(card).getByText("Mandatory caveats (2)"));
     expect(within(card).getByText("Preserve input spans.")).toBeVisible();
@@ -347,11 +308,6 @@ describe("Code Mode Copilot", () => {
     fireEvent.click(within(card).getByText("Diff stat"));
     expect(within(card).getByText(report.diff_stat)).toBeVisible();
 
-    expect(screen.getByText("Managed Worktrees (1)")).toBeVisible();
-    fireEvent.click(within(card).getByRole("button", { name: "Cleanup Worktree" }));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Cleanup Worktree" })).not.toBeInTheDocument());
-    expect(client.cleanupWorktree).toHaveBeenCalledWith(runId, undefined);
-    expect(screen.queryByText("Managed Worktrees (1)")).not.toBeInTheDocument();
   });
 
   it("refreshes SHA-256 at the report revision and drafts the new sync plan in Architect Ask mode", async () => {
@@ -402,7 +358,7 @@ describe("Code Mode Copilot", () => {
       expect(client.cancelAgentRun).toHaveBeenCalledWith(runId);
     }
 
-    const summary = { ...worktreeSummary, exit_code: status === "cancelled" ? null : 1, stderr_tail: "CLI error details." };
+    const summary = { ...directSummary, exit_code: status === "cancelled" ? null : 1, stderr_tail: "CLI error details." };
     await act(async () => {
       receive(event(`run.${status}`, {
         ...(status === "failed" ? { error: summary.stderr_tail } : {}),
@@ -457,35 +413,10 @@ describe("Code Mode Copilot", () => {
     await waitFor(() =>
       expect(client.streamCodingAgent).toHaveBeenCalledWith(
         canvasId,
-        expect.objectContaining({ coding_agent: "agy", transport: "acp" }),
+        expect.objectContaining({ coding_agent: "agy", transport: "acp", model: undefined }),
         expect.any(Function),
         expect.any(AbortSignal)
       )
-    );
-  });
-
-  it("previews and merges a managed worktree into main branch", async () => {
-    client.listAgentRuns.mockResolvedValue([historyRow(worktreeSummary)]);
-    client.listWorktrees.mockResolvedValue({ worktrees: [worktree] });
-    useWorkspaceStore.setState({ worktrees: [worktree] });
-    useInspectorStore.setState({ copilotMode: "code" });
-    render(<AgentRunTab />);
-
-    const card = await screen.findByRole("region", { name: "Coding result" });
-    const previewBtn = within(card).getByRole("button", { name: "Preview & Merge" });
-    fireEvent.click(previewBtn);
-
-    expect(await within(card).findByText(/Ready · 1 commits/)).toBeInTheDocument();
-    fireEvent.click(within(card).getByRole("button", { name: "Confirm Merge" }));
-
-    await waitFor(() =>
-      expect(client.mergeWorktree).toHaveBeenCalledWith(runId, {
-        canvas_id: canvasId,
-        auto_sync_drift: true,
-        strategy: "ff-only",
-        cleanup_after: true,
-        delete_branch: true,
-      })
     );
   });
 

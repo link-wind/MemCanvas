@@ -39,9 +39,9 @@ from memcanvas_server.coding.adapters import (
     get_coding_adapter,
     resolve_coding_transport,
 )
+from memcanvas_server.coding.checkout import lock_repository, prepare_execution_env
 from memcanvas_server.coding.packet import build_coding_task_packet
 from memcanvas_server.coding.runner import stream_coding_run
-from memcanvas_server.coding.worktree import ExecutionMode, prepare_execution_env
 from memcanvas_server.memory import read_workspace_memory
 from memcanvas_server.toolsets import build_desktop_acquisition_tools
 
@@ -381,10 +381,7 @@ class RunManager:
         ws = self._state.workspace
         ws_dir = self._state.workspace_dir
         ws.store.get_canvas(canvas_id)
-        ws.scope.grant(actor_id, canvas_id, "admin")
-        for cvs in ws.store.list_canvases():
-            if not ws.scope.has_role(actor_id, cvs.id, "read"):
-                ws.scope.grant(actor_id, cvs.id, "read")
+        ws.scope.require(actor_id, canvas_id, "read" if permission_mode == "read-only" else "write")
 
         active_session = _resolve_or_create_session(
             ws,
@@ -456,15 +453,15 @@ class RunManager:
                     output_cost = profile.pricing.output_per_1m
                     cache_cost = profile.pricing.cache_read_per_1m
 
-                base_backend = MemCanvasBackend(ws)
                 backend = ComposableBackend(
-                    base_backend,
+                    MemCanvasBackend(ws),
                     extra_tools=[
-                        *build_epistemic_canvas_tools(ws),
+                        *build_epistemic_canvas_tools(ws, interactive=True),
                         *build_desktop_acquisition_tools(
                             self._state, workspace=ws, workspace_dir=ws_dir
                         ),
                     ],
+                    excluded_base_tools=frozenset({"upsert_node", "link_nodes", "search_memory"}),
                     read_only=(permission_mode == "read-only"),
                 )
                 effective_approval_tools: set[str] = set(require_approval_for or [])
@@ -600,10 +597,8 @@ class RunManager:
         actor_id: str,
         prompt: str,
         coding_agent: CodingAgentId | None = None,
-        execution_mode: ExecutionMode | None = None,
         transport: CodingTransport = "auto",
-        base_ref: str | None = None,
-        permission_mode: PermissionMode = "ask",
+        permission_mode: PermissionMode | None = None,
         allow_dangerous_auto: bool = False,
         model: str | None = None,
         session_id: str | None = None,
@@ -614,26 +609,32 @@ class RunManager:
     ) -> str:
         with self._state.repo_workspace() as (ws, ws_dir):
             ws.store.get_canvas(canvas_id)
-            role = "read" if permission_mode == "read-only" else "write"
-            if actor_id == "human" and not ws.scope.has_role(actor_id, canvas_id, role):
-                ws.scope.grant(actor_id, canvas_id, "admin")
-            ws.scope.require(actor_id, canvas_id, role)
-            packet = build_coding_task_packet(
-                ws, ws_dir, actor_id, canvas_id,
-                prompt=prompt, focused_node_id=focused_node_id, working_budget=working_budget,
-            )
             preferences = self._state.coding_preferences()
             adapter = get_coding_adapter(
                 coding_agent or preferences.preferred_coding_agent, preferences.cli_overrides
             )
             effective_transport = resolve_coding_transport(adapter, transport)
+            permissions = adapter.supported_permissions(effective_transport)
+            permission_mode = permission_mode or ("ask" if "ask" in permissions else "auto")
+            adapter.validate_options(effective_transport, permission_mode, model)
+            allow_dangerous_auto = (
+                allow_dangerous_auto
+                and permission_mode == "auto"
+                and adapter.supports_dangerous_auto
+            )
+            ws.scope.require(
+                actor_id, canvas_id, "read" if permission_mode == "read-only" else "write"
+            )
+            packet = build_coding_task_packet(
+                ws, ws_dir, actor_id, canvas_id,
+                prompt=prompt, focused_node_id=focused_node_id, working_budget=working_budget,
+            )
             if not adapter.executable():
                 raise InvalidReferenceError(f"{adapter.name} CLI is unavailable.")
             if resume_session_id and (
                 not adapter.supports_resume or resume_session_id.startswith("-")
             ):
                 raise InvalidReferenceError(f"Invalid external session for {adapter.name}.")
-            mode = execution_mode or preferences.default_execution_mode
             sync_drift = (
                 preferences.auto_sync_drift_after_code_run
                 if auto_sync_drift is None else auto_sync_drift
@@ -663,15 +664,14 @@ class RunManager:
                 config={
                     "mode": "code",
                     "coding_agent": adapter.id,
-                    "execution_mode": mode,
                     "transport": effective_transport,
-                    "base_ref": base_ref,
                     "permission_mode": permission_mode,
-                    "allow_dangerous_auto": permission_mode == "auto" and allow_dangerous_auto,
+                    "allow_dangerous_auto": allow_dangerous_auto,
                     "session_id": session.id,
                     "focused_node_id": focused_node_id,
                     "working_budget": working_budget,
                     "working_rev": packet.working_rev,
+                    "packet_budget": packet.budget.model_dump(),
                     "auto_sync_drift": sync_drift,
                 },
                 created_at=datetime.now(UTC).isoformat(),
@@ -685,46 +685,47 @@ class RunManager:
             try:
                 if active.cancel_event.is_set():
                     raise asyncio.CancelledError
-                env = await asyncio.to_thread(
-                    prepare_execution_env, ws_dir, packet.repo_root, run_id,
-                    execution_mode=mode, base_ref=base_ref,
-                )
-                if effective_transport == "acp":
-                    argv = adapter.build_acp_command(
-                        env.workdir,
+                with lock_repository(packet.repo_root):
+                    env = await asyncio.to_thread(prepare_execution_env, packet.repo_root, run_id)
+                    if effective_transport == "acp":
+                        argv = adapter.build_acp_command(
+                            env.workdir,
+                            permission_mode=permission_mode,
+                            allow_dangerous_auto=allow_dangerous_auto,
+                        )
+                        stdin_payload = None
+                    else:
+                        argv, stdin_payload = adapter.build_command(
+                            env.workdir, packet.rendered_prompt,
+                            permission_mode=permission_mode,
+                            allow_dangerous_auto=allow_dangerous_auto,
+                            model=model, resume_session_id=resume_session_id,
+                        )
+                    stream = stream_coding_run(
+                        workspace=ws, workspace_dir=ws_dir, actor_id=actor_id, packet=packet,
+                        env=env, adapter=adapter, argv=argv, stdin_payload=stdin_payload,
+                        auto_sync_drift=sync_drift, cancel_event=active.cancel_event,
+                        on_span=ws.runs.record_span, external_session_id=resume_session_id,
+                        transport=effective_transport,
+                        acp_prompt=packet.rendered_prompt if effective_transport == "acp" else None,
                         permission_mode=permission_mode,
-                        allow_dangerous_auto=allow_dangerous_auto,
                     )
-                    stdin_payload = None
-                else:
-                    argv, stdin_payload = adapter.build_command(
-                        env.workdir, packet.rendered_prompt,
-                        permission_mode=permission_mode, allow_dangerous_auto=allow_dangerous_auto,
-                        model=model, resume_session_id=resume_session_id,
-                    )
-                stream = stream_coding_run(
-                    workspace=ws, workspace_dir=ws_dir, actor_id=actor_id, packet=packet,
-                    env=env, adapter=adapter, argv=argv, stdin_payload=stdin_payload,
-                    auto_sync_drift=sync_drift, cancel_event=active.cancel_event,
-                    on_span=ws.runs.record_span, external_session_id=resume_session_id,
-                    transport=effective_transport,
-                    acp_prompt=packet.rendered_prompt if effective_transport == "acp" else None,
-                    permission_mode=permission_mode,
-                )
-                async with aclosing(stream):
-                    async for event in stream:
-                        if event.event_type in {"run.completed", "run.failed", "run.cancelled"}:
-                            result = event.payload["result"]
-                            ws.runs.update_run(
-                                run_id,
-                                status=event.event_type.removeprefix("run."),
-                                final_answer=result["final_answer"],
-                                steps_taken=result["steps_taken"],
-                                terminated_reason=result["terminated_reason"],
-                                cost={**result["cost"], "coding_summary": result["coding_summary"]},
-                                traces=result["traces"],
-                            )
-                        self._dispatch(active, event)
+                    async with aclosing(stream):
+                        async for event in stream:
+                            if event.event_type in {"run.completed", "run.failed", "run.cancelled"}:
+                                result = event.payload["result"]
+                                ws.runs.update_run(
+                                    run_id,
+                                    status=event.event_type.removeprefix("run."),
+                                    final_answer=result["final_answer"],
+                                    steps_taken=result["steps_taken"],
+                                    terminated_reason=result["terminated_reason"],
+                                    cost={
+                                        **result["cost"], "coding_summary": result["coding_summary"]
+                                    },
+                                    traces=result["traces"],
+                                )
+                            self._dispatch(active, event)
             except asyncio.CancelledError:
                 ws.runs.update_run(run_id, status="cancelled", terminated_reason="cancelled")
                 self._dispatch(active, AgentEvent(run_id=run_id, event_type="run.cancelled"))
@@ -858,10 +859,6 @@ class RunManager:
     def is_run_active(self, run_id: str) -> bool:
         active = self._active.get(run_id)
         return active is not None and not active.done
-
-    def is_coding_run_active(self, run_id: str) -> bool:
-        active = self._active.get(run_id)
-        return active is not None and active.is_coding and not active.done
 
     async def stop_coding_runs(self) -> None:
         tasks = []

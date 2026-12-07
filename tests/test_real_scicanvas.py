@@ -203,6 +203,7 @@ def test_rubric_accepts_fenced_json_concise_values_and_pdf_line_hyphens(tmp_path
 
 
 def test_catalog_and_all_backends_share_a_task_blind_corpus(corpus_fixture, tmp_path):
+    pytest.importorskip("umap", reason="RAPTOR clustering requires the research group")
     manifest = load_manifest()
     assert 40 <= len(manifest) <= 50 and 15 <= len(TASKS) <= 20
     assert {c.arxiv_id for t in TASKS for c in t.criteria} <= {p.arxiv_id for p in manifest}

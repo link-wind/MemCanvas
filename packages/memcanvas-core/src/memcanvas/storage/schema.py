@@ -141,14 +141,6 @@ CREATE TABLE IF NOT EXISTS canvas_view_state (
     FOREIGN KEY (canvas_id) REFERENCES canvases(id) ON DELETE CASCADE
 );
 
-CREATE TABLE IF NOT EXISTS runs (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    backend_name TEXT NOT NULL,
-    config_json TEXT NOT NULL DEFAULT '{}',
-    created_at TEXT NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     run_id TEXT,

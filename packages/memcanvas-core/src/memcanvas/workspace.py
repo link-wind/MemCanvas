@@ -21,12 +21,14 @@ class MemCanvasWorkspace:
         *,
         compiler_config: CompilerConfig | None = None,
         allow_transitive_capsule_read: bool = True,
+        local_owner_id: str | None = None,
     ) -> None:
         self.store = SQLiteStore(db_path)
         self.runs = RunRepository(self.store)
         self.scope = ScopeManager(
             self.store,
             allow_transitive_capsule_read=allow_transitive_capsule_read,
+            local_owner_id=local_owner_id,
         )
         self.canvas = CanvasEngine(self.store, self.scope)
         self.composition = CompositionEngine(self.store, self.scope)

@@ -24,7 +24,7 @@ from memcanvas.engine.scope import ScopeManager
 from memcanvas.storage.sqlite_store import SQLiteStore
 
 if TYPE_CHECKING:
-    from memcanvas.backends.retrieval import TextEmbedder
+    from memcanvas.engine.embeddings import TextEmbedder
 
 _KIND_PRIORITY: dict[NodeKind, float] = {
     "question": 1.0,
@@ -57,7 +57,7 @@ def try_load_local_embedder(
 ) -> TextEmbedder | None:
     """Load the optional embedder on request, using cached model files by default."""
     try:
-        from memcanvas.backends.retrieval import FastEmbedder
+        from memcanvas.engine.embeddings import FastEmbedder
 
         return FastEmbedder(cache_dir=cache_dir, local_files_only=local_files_only)
     except Exception:

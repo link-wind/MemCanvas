@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from memcanvas.domain.errors import PermissionDeniedError
 from memcanvas.domain.models import ScopeGrant, ScopeRole
@@ -18,9 +21,29 @@ _ROLE_RANK: dict[ScopeRole, int] = {
 class ScopeManager:
     """Enforces read/write/admin access control strictly in the service layer."""
 
-    def __init__(self, store: SQLiteStore, *, allow_transitive_capsule_read: bool = True) -> None:
+    def __init__(
+        self,
+        store: SQLiteStore,
+        *,
+        allow_transitive_capsule_read: bool = True,
+        local_owner_id: str | None = None,
+    ) -> None:
         self._store = store
+        self._local_owner_id = local_owner_id
+        self._caller_owner: ContextVar[str | None] = ContextVar("scope_local_owner", default=None)
         self.allow_transitive_capsule_read = allow_transitive_capsule_read
+
+    @contextmanager
+    def as_local_owner(self, actor_id: str) -> Iterator[None]:
+        """Authorize a trusted local entry point for the lifetime of this call."""
+        token = self._caller_owner.set(actor_id)
+        try:
+            yield
+        finally:
+            self._caller_owner.reset(token)
+
+    def _is_local_owner(self, agent_id: str) -> bool:
+        return agent_id in (self._local_owner_id, self._caller_owner.get())
 
     def grant(self, agent_id: str, canvas_id: str, role: ScopeRole) -> ScopeGrant:
         return self._store.grant_scope(
@@ -28,6 +51,8 @@ class ScopeManager:
         )
 
     def has_role(self, agent_id: str, canvas_id: str, required_role: ScopeRole) -> bool:
+        if self._is_local_owner(agent_id):
+            return True
         actual = self._store.get_scope_role(agent_id, canvas_id)
         if actual is None:
             return False
@@ -38,7 +63,11 @@ class ScopeManager:
             raise PermissionDeniedError(agent_id, canvas_id, required_role)
 
     def accessible_canvas_ids(self, agent_id: str, requested: list[str] | None = None) -> list[str]:
-        granted = set(self._store.list_accessible_canvas_ids(agent_id))
+        granted = (
+            {canvas.id for canvas in self._store.list_canvases()}
+            if self._is_local_owner(agent_id)
+            else set(self._store.list_accessible_canvas_ids(agent_id))
+        )
         if requested is None:
             return sorted(granted)
         return [cid for cid in requested if cid in granted]

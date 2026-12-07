@@ -220,32 +220,6 @@ def test_workspace_memory_and_custom_skills(tmp_path: Path) -> None:
         }
         assert client.get(memory).json()["content"] == content
 
-        skill = {"name": "My Playbook", "description": "", "prompt_guidance": "# Step 1\nRun it.\n"}
-        saved = client.post("/api/skills", json=skill)
-        assert saved.status_code == 200, saved.text
-        assert saved.json() == {**skill, "id": "ws:my-playbook", "source": "workspace"}
-        path = ws / "skills" / "my-playbook.md"
-        assert path.read_text() == "# My Playbook\n\n\n# Step 1\nRun it.\n"
-        assert saved.json() in client.get("/api/skills").json()
-        edited = client.post("/api/skills", json={**skill, "description": "New description"})
-        assert edited.json()["description"] == "New description"
-        assert client.delete("/api/skills/ws:my-playbook").json()["deleted"]
-        assert not path.exists()
-        assert client.delete("/api/skills/ws:my-playbook").status_code == 404
-        assert client.delete("/api/skills/progressive-engineering").status_code == 403
-        assert (
-            client.post(
-                "/api/skills",
-                json={**skill, "slug": "progressive-engineering"},
-            ).status_code
-            == 403
-        )
-        assert client.post("/api/skills", json={**skill, "slug": "../escape"}).status_code == 422
-        assert client.post("/api/skills", json={**skill, "slug": "x\\escape"}).status_code == 422
-        assert client.delete("/api/skills/ws:..").status_code == 422
-        assert not (ws / "escape.md").exists()
-        other_skill = client.post("/api/skills", json={**skill, "name": "研究流程"})
-        assert other_skill.json()["id"].startswith("ws:skill-")
 
 
 def test_coding_preferences_honor_executable_and_mirror_repo(tmp_path: Path) -> None:
@@ -255,7 +229,6 @@ def test_coding_preferences_honor_executable_and_mirror_repo(tmp_path: Path) -> 
     bin_path = Path(sys.executable).absolute()
     preferences = {
         "preferred_coding_agent": "codex",
-        "default_execution_mode": "worktree",
         "auto_sync_drift_after_code_run": False,
         "cli_overrides": {"codex": str(bin_path)},
     }
@@ -266,11 +239,8 @@ def test_coding_preferences_honor_executable_and_mirror_repo(tmp_path: Path) -> 
         assert stored.json() == preferences
         response = client.post("/api/workspace/bind-repo", json={"repo_root": str(repo)})
         assert response.status_code == 200, response.text
-        assert response.json()["repo"]["default_execution_mode"] == "worktree"
-        assert client.put(endpoint, json={"default_execution_mode": "direct"}).is_success
         status = client.get("/api/coding-agents").json()
         assert status["preferred_coding_agent"] == "codex"
-        assert status["default_execution_mode"] == "direct"
         agent = next(agent for agent in status["agents"] if agent["id"] == "codex")
         assert agent["executable"] == str(bin_path) and agent["available"]
         adapter = get_coding_adapter("codex", preferences["cli_overrides"])
@@ -289,14 +259,12 @@ def test_coding_preferences_honor_executable_and_mirror_repo(tmp_path: Path) -> 
         meta = read_workspace_meta(ws)
         assert meta["coding_preferences"]["preferred_coding_agent"] == "codex"
         assert meta["repo"]["preferred_coding_agent"] == "codex"
-        assert meta["repo"]["default_execution_mode"] == "direct"
         assert meta["repo"]["auto_sync_drift_after_code_run"] is False
         assert client.put(endpoint, json={"cli_overrides": {}}).json()["cli_overrides"] == {}
 
     with TestClient(create_app(ws)) as client:
         assert client.get(endpoint).json() == {
             **preferences,
-            "default_execution_mode": "direct",
             "cli_overrides": {},
         }
 
@@ -371,15 +339,8 @@ def test_wal_backup_and_restore_roundtrip(tmp_path: Path) -> None:
     app = create_app(ws, auto_seed_demo=True)
     with TestClient(app) as client:
         assert client.put("/api/workspace/memory", json={"content": "# Memory\n"}).is_success
-        assert client.post(
-            "/api/skills",
-            json={
-                "slug": "local",
-                "name": "Local",
-                "description": "Desc",
-                "prompt_guidance": "Guide",
-            },
-        ).is_success
+        (ws / "skills").mkdir()
+        (ws / "skills" / "local.md").write_text("# Local\n\nDesc\n\nGuide\n")
         (ws / "artifacts" / "story.html").write_bytes(b"<h1>Local artifact</h1>")
         (ws / "corpus" / "source.md").write_bytes(b"# Source\n")
         (ws / "worktrees").mkdir()

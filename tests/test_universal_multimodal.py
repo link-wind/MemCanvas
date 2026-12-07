@@ -232,16 +232,12 @@ def test_composable_skills_builtin_and_workspace_custom(tmp_path: Path) -> None:
     assert custom.source == "workspace"
 
 
-def test_server_artifacts_upload_preview_code_lint_skills_and_media_demo(tmp_path: Path) -> None:
+def test_server_artifacts_upload_preview_code_lint_and_media_demo(tmp_path: Path) -> None:
     app = create_app(tmp_path)
     with TestClient(app) as client:
         # 1. Seed multimodal media app demo
         seeded = client.post("/api/demo/seed?template=media_app").json()
         assert seeded["default_canvas_id"] == "media_app_arch"
-
-        # 2. List skills
-        skills = client.get("/api/skills").json()
-        assert len(skills) >= 3
 
         # 3. List and serve seeded hosted artifacts (SVG + HTML + TS)
         artifacts = client.get("/api/artifacts").json()
@@ -323,28 +319,35 @@ def test_server_artifacts_upload_preview_code_lint_skills_and_media_demo(tmp_pat
         assert "n_code_controller" in lint["stale_artifact_node_ids"]
         assert any(f["code"] == "STALE_CODE_REF" for f in lint["findings"])
 
-        # 8. Agent desktop attach_artifact tool writes HTML mockup directly onto node
         state = app.state.memcanvas
         tools = {t.spec.name: t for t in build_desktop_acquisition_tools(state)}
         assert "search_github" in tools
-        assert "attach_artifact" in tools
+        assert "attach_artifact" not in tools
         epistemic_tools = {t.spec.name: t for t in build_epistemic_canvas_tools(state.workspace)}
-        assert "mutate_graph" in epistemic_tools
-
-        res = tools["attach_artifact"].handler(
+        canvas_id, node_id = "media_app_arch", "m_cache_sync"
+        uri = "artifacts/cache_monitor.html"
+        (tmp_path / uri).write_text("<html><h1>Cache Monitor</h1></html>")
+        original = next(
+            n for n in state.workspace.store.list_working_nodes(canvas_id) if n.id == node_id
+        )
+        res = epistemic_tools["mutate_graph"].handler(
             "human",
             {
-                "canvas_id": "media_app_arch",
-                "node_id": "m_cache_sync",
-                "type": "html",
-                "title": "缓存状态监控原型",
-                "filename": "cache_monitor.html",
-                "content_text": "<html><body><h1>Cache Monitor</h1></body></html>",
+                "canvas_id": canvas_id,
+                "upsert_nodes": [{
+                    "node_id": node_id,
+                    "attachments": [{"type": "html", "title": "缓存状态监控原型", "uri": uri}],
+                }],
             },
         )
-        assert res["attachment"]["uri"].startswith("artifacts/cache_monitor")
-        assert (tmp_path / res["attachment"]["uri"]).exists()
-        assert json.loads(json.dumps(res))["node_id"] == "m_cache_sync"
+        assert res["updated_node_ids"] == [node_id]
+        updated = next(
+            n for n in state.workspace.store.list_working_nodes(canvas_id) if n.id == node_id
+        )
+        assert updated.attachments[0].uri == uri
+        assert (updated.kind, updated.title, updated.content) == (
+            original.kind, original.title, original.content
+        )
 
 
 def test_search_github_auth_cache_relaxation_and_rate_limit(

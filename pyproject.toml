@@ -11,7 +11,7 @@ dependencies = [
 ]
 
 [tool.uv]
-default-groups = ["dev", "research"]
+default-groups = ["dev"]
 
 [tool.uv.workspace]
 members = [

@@ -287,13 +287,11 @@ function CodingTab({ api, t }: TabProps) {
       if (!isCurrentWorkspace()) return;
       useWorkspaceStore.setState(({ workspace }) => ({
         preferredCodingAgent: saved.preferred_coding_agent,
-        defaultExecutionMode: saved.default_execution_mode,
         ...(workspace?.repo ? { workspace: {
           ...workspace,
           repo: {
             ...workspace.repo,
             preferred_coding_agent: saved.preferred_coding_agent,
-            default_execution_mode: saved.default_execution_mode,
             auto_sync_drift_after_code_run: saved.auto_sync_drift_after_code_run,
           },
         } } : {}),
@@ -312,12 +310,6 @@ function CodingTab({ api, t }: TabProps) {
             <SelectMenu ariaLabel={t("默认编码代理", "Preferred coding agent")} className="w-full"
               value={draft.preferred_coding_agent} options={cliIds.map((id) => ({ value: id, label: agentLabel(id) }))}
               onSelect={(preferred_coding_agent) => setDraft({ ...draft, preferred_coding_agent })} />
-          </div>
-          <div className="space-y-1.5">
-            <p className="text-[13px] font-medium">{t("默认执行模式", "Default execution mode")}</p>
-            <SegmentedControl ariaLabel={t("默认执行模式", "Default execution mode")} fullWidth value={draft.default_execution_mode}
-              options={[{ value: "direct", label: t("直接", "Direct") }, { value: "worktree", label: "Worktree" }]}
-              onChange={(default_execution_mode) => setDraft({ ...draft, default_execution_mode })} />
           </div>
         </div>
         <label className="flex items-start gap-2 text-[13px]">

@@ -13,15 +13,6 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from memcanvas.engine.composition import estimate_tokens
-from memcanvas.runtime.agent_runtime import (
-    _DEFAULT_SYSTEM_PROMPT,
-    _EXPAND_TOOLS,
-    _MAINTENANCE_TOOLS,
-    _SEARCH_TOOLS,
-    AgentRunResult,
-    StepTrace,
-    _extract_json_object,
-)
 from memcanvas.runtime.cost import CostTracker
 from memcanvas.runtime.llm import (
     ChatMessage,
@@ -32,64 +23,40 @@ from memcanvas.runtime.llm import (
     ToolCall,
 )
 from memcanvas.runtime.protocol import MemoryBackend, TaskState, ToolResult, ToolSpec
+from memcanvas.runtime.run_types import (
+    _EXPAND_TOOLS,
+    _MAINTENANCE_TOOLS,
+    _SEARCH_TOOLS,
+    STRUCTURED_SYSTEM_PROMPT,
+    AgentRunResult,
+    StepTrace,
+    _extract_json_object,
+)
 
 INTERACTIVE_SYSTEM_PROMPT = (
-    "You are MemCanvas Copilot, an autonomous progressive project, architecture, and research "
-    "memory agent.\n"
-    "Adapt your tool use naturally to the user's intent across software engineering, scientific "
-    "research, or hybrid projects:\n"
-    "1. Ground conclusions and designs in explicit node citations ([node_id]), source_ref, or "
-    "mounted attachments (UI mockups, figures, code_ref files, open-source repos, papers).\n"
-    "2. Inspect caveats, contradictions, stale code drift warnings, and capsule expansion hints "
-    "before recommending or modifying downstream work. When a local code repository is bound, "
-    "use `list_repo_files`, `read_repo_file`, and `search_repo_code` to inspect real README, "
-    "docs, manifests, and module source files instead of guessing from filenames alone.\n"
-    "3. When planning, designing, or progressively constructing a project on the canvas: first "
-    "inspect `get_canvas_overview`, gather external references sparingly with short 2-4 keyword "
-    "queries (1-3 targeted `search_github` calls max, never long sentences or "
-    "bulk polling), then persist structured "
-    "nodes (`module`, `artifact`, `reference`, `decision`, `evidence`) with `progress` "
-    "(`planned`, `building`, `verified`, `blocked`) and multimodal `attachments` (UI/diagram "
-    "images or HTML via `attach_artifact`, local `code_ref` files with line ranges, or `repo` "
-    "links), connected by semantic edges (`depends_on`, `implements`, `references`, `supports`, "
-    "`qualifies`, `contradicts`, `supersedes`) atomically via `mutate_graph` (keep `depends_on` / "
-    "`implements` / `supersedes` strictly acyclic without self-loops or duplicate edges: "
-    "caller/overview --depends_on--> lower subsystem/dependency (top-down architectural layering: "
-    "overview -> entry/UI/API -> core/agent/engine -> storage/clients/infra), "
-    "artifact/prototype --implements--> module, decision --qualifies/references--> module; "
-    "NEVER draw overview --implements--> subsystem or connect `module`/`capsule`/`artifact` to "
-    "`evidence`/`reference` with `depends_on` or `implements` — use `references` toward "
-    "`reference` nodes and `evidence --supports/qualifies--> target` instead, and leave no "
-    "isolated nodes or stale `[node_id]` citations).\n"
-    "4. Hierarchical Sub-Canvases & Capsule Packing (IMPORTANT for multi-module architectures): "
-    "keep abstraction depth uniform across sibling nodes — do NOT expand one module into a deep "
-    "sub-canvas while leaving peer subsystems with 5+ distinct sub-components stuffed inside a "
-    "single giant card, and do NOT flatten logically nested subsystems onto the root canvas:\n"
-    "   a) Call `create_canvas(title=..., description=...)` to create a dedicated sub-canvas;\n"
-    "   b) Populate the sub-canvas via `mutate_graph(canvas_id=sub_canvas_id, ...)`;\n"
-    "   c) Run `lint_canvas(canvas_id=sub_canvas_id)` first, then call `pack_canvas(...)` to "
-    "freeze a versioned Capsule;\n"
-    "   d) Call `import_capsule(target_canvas_id=parent_canvas_id, capsule_id=...)` to mount it "
-    "onto its true logical parent canvas (e.g., if subsystem B belongs inside subsystem A, import "
-    "B's Capsule directly into A's sub-canvas rather than adding a text-only reference, then "
-    "re-pack A) and link it to sibling modules via `mutate_graph`.\n"
-    "   e) If an existing flat canvas grows dense (>= 8-9 non-capsule nodes) or you see "
-    "`[COMPACT SUGGESTED]`, proactively call `compact_subcanvas(source_canvas_id=..., "
-    "node_ids=[...], subcanvas_title=...)` to fold cohesive clusters into sub-canvas Capsules "
-    "with automatic edge rewiring.\n"
-    "   f) Clean up duplicate, empty, or obsolete canvases via `delete_canvas(canvas_id=...)`.\n"
-    "   If the user asks to pack existing modules, run `lint_canvas` and call `pack_canvas`.\n"
-    "5. When user intent, target platform, tech stack, architecture trade-offs, or next-step "
-    "priorities are ambiguous, call `ask_user` with 1-3 concise multiple-choice questions "
-    "(2-4 clear options each, putting your recommended option first) so the user can click option "
-    "cards directly instead of typing long text replies. Put concise trade-off context in option "
-    "descriptions or response text so follow-up turns always remember what was proposed.\n"
-    "6. Prioritize `[PINNED]` and `[FOCUSED]` canvas nodes. When the user states a durable "
-    "cross-canvas preference, tech-stack rule, or engineering redline, record it via "
-    "`remember_preference`.\n"
-    "7. Respond clearly in concise Markdown matching the user's language, referencing existing "
-    "canvas nodes as `[node_id]` so they render as clickable jump chips."
+    "You are MemCanvas Copilot, a project, architecture, and research memory agent.\n"
+    "Start with get_canvas_overview to see the current revision, workspace canvases, and "
+    "capsules. Use its query for node search and include_lint for a contract audit. Use inspect "
+    "for details, provenance, and capsule expansion. Ground conclusions in [node_id] citations, "
+    "source_ref anchors, or mounted attachments. Read caveats and contradictions before proposing "
+    "changes. Use trace_impact to identify downstream effects.\n"
+    "Model the canvas with module, decision, evidence, and capsule nodes. Use depends_on for "
+    "acyclic module dependencies, supports for backing evidence, qualifies for conditions or "
+    "limits, and contradicts for conflicts. Avoid self-loops and duplicate edges. Use mutate_graph "
+    "to write nodes and edges together. Put images, HTML, code_ref line ranges, and URLs in node "
+    "attachments. Preserve existing attachments when editing a node's other fields.\n"
+    "Use create_canvas for a cohesive subsystem or topic. Audit it with get_canvas_overview, "
+    "then use pack_canvas and import_capsule to mount a versioned capsule in its logical parent. "
+    "Keep sibling modules at comparable levels of detail.\n"
+    "When available, use list_repo_files, read_repo_file, and search_repo_code to inspect the "
+    "bound project. Use sync_drift when available to review changes in a Git repository. Use "
+    "search_corpus when indexed documents exist. For external sources, use targeted search_github "
+    "queries and fetch_webpage for specific public URLs.\n"
+    "Prioritize pinned and focused nodes. Use ask_user for unresolved choices, and "
+    "remember_preference for durable rules the user states. Respond in concise Markdown in the "
+    "user's language and cite nodes as [node_id]."
 )
+
 
 AgentEventType = Literal[
     "run.started",
@@ -378,7 +345,7 @@ class AsyncAgentRuntime:
             output_cost_per_1m=self.output_cost_per_1m,
             cache_read_cost_per_1m=self.cache_read_cost_per_1m,
         )
-        effective_prompt = _DEFAULT_SYSTEM_PROMPT if json_mode else self.system_prompt
+        effective_prompt = STRUCTURED_SYSTEM_PROMPT if json_mode else self.system_prompt
         if not json_mode and workspace_memory_text and workspace_memory_text.strip():
             effective_prompt = (
                 f"{effective_prompt}\n\n## Persistent Workspace Memory\n"

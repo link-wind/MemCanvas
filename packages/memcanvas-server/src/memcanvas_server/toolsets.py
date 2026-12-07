@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import mimetypes
 import os
 import re
 import shutil
@@ -16,18 +14,15 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import httpx
-from memcanvas.domain.models import Attachment
 from memcanvas.engine.artifacts import (
-    default_allowed_code_roots,
-    hydrate_code_ref_attachment,
     load_workspace_repo_root,
 )
 from memcanvas.engine.project_files import root_gitignore
-from memcanvas.engine.repo_sync import analyze_canvas_drift, read_workspace_meta
+from memcanvas.engine.repo_sync import _is_git_repo, analyze_canvas_drift, read_workspace_meta
 from memcanvas.runtime.protocol import ToolSpec
 from memcanvas.runtime.toolsets import RegisteredTool
 
-from memcanvas_server.ingestion import ingest_arxiv, ingest_webpage, search_arxiv_papers
+from memcanvas_server.ingestion import ingest_webpage
 from memcanvas_server.memory import append_workspace_memory
 
 if TYPE_CHECKING:
@@ -424,24 +419,6 @@ def build_desktop_acquisition_tools(
             }
         return {"repositories": repos}
 
-    def _search_arxiv(_agent_id: str, args: dict[str, Any]) -> dict[str, Any]:
-        papers = search_arxiv_papers(
-            str(args["query"]),
-            max_results=int(args.get("max_results", 5)),
-        )
-        return {"papers": papers}
-
-    def _ingest_arxiv(_agent_id: str, args: dict[str, Any]) -> dict[str, Any]:
-        corpus_dir = bound_dir / "corpus"
-        doc, chunks = ingest_arxiv(bound_ws.store, corpus_dir, str(args["arxiv_id"]))
-        return {
-            "doc_id": doc.id,
-            "title": doc.title,
-            "authors": doc.authors[:5],
-            "chunk_count": len(chunks),
-            "sample_source_refs": [c.source_ref for c in chunks[:5]],
-        }
-
     def _fetch_webpage(_agent_id: str, args: dict[str, Any]) -> dict[str, Any]:
         corpus_dir = bound_dir / "corpus"
         doc, chunks = ingest_webpage(
@@ -457,82 +434,6 @@ def build_desktop_acquisition_tools(
             "chunk_count": len(chunks),
             "sample_source_refs": [c.source_ref for c in chunks[:5]],
             "preview": chunks[0].text[:420] if chunks else "",
-        }
-
-    def _attach_artifact(agent_id: str, args: dict[str, Any]) -> dict[str, Any]:
-        canvas_id = str(args["canvas_id"])
-        node_id = str(args["node_id"])
-        att_type = str(args["type"])
-        title = str(args["title"])
-        uri = str(args.get("uri") or "").strip()
-        mime_type = args.get("mime_type")
-        sha256: str | None = args.get("sha256")
-        excerpt = str(args.get("excerpt") or "")
-
-        content_text = args.get("content_text")
-        if content_text is not None:
-            artifacts_dir = bound_dir / "artifacts"
-            artifacts_dir.mkdir(parents=True, exist_ok=True)
-            default_ext = (
-                ".html"
-                if att_type == "html"
-                else ".svg"
-                if att_type == "image"
-                else ".md"
-                if att_type == "doc"
-                else ".txt"
-            )
-            filename = sanitize_artifact_filename(
-                str(args.get("filename") or f"{title}{default_ext}"),
-                default_ext=default_ext,
-            )
-            target = artifacts_dir / filename
-            if target.exists():
-                stem = target.stem
-                suffix = target.suffix
-                filename = f"{stem}_{uuid.uuid4().hex[:6]}{suffix}"
-                target = artifacts_dir / filename
-            raw_bytes = str(content_text).encode("utf-8")
-            target.write_bytes(raw_bytes)
-            uri = f"artifacts/{filename}"
-            sha256 = hashlib.sha256(raw_bytes).hexdigest()
-            guessed_mime, _ = mimetypes.guess_type(filename)
-            mime_type = mime_type or guessed_mime or "text/plain"
-            if not excerpt and att_type != "image":
-                excerpt = str(content_text)[:320]
-
-        if not uri:
-            raise ValueError("Provide either 'uri' or 'content_text' to attach_artifact")
-
-        att = Attachment(
-            type=att_type,  # type: ignore[arg-type]
-            title=title,
-            uri=uri,
-            mime_type=mime_type,
-            line_start=args.get("line_start"),
-            line_end=args.get("line_end"),
-            sha256=sha256,
-            excerpt=excerpt,
-        )
-        att = hydrate_code_ref_attachment(
-            att,
-            base_dir=bound_dir,
-            allowed_roots=default_allowed_code_roots(bound_dir),
-        )
-
-        cvs = bound_ws.canvas.get_canvas(agent_id, canvas_id)
-        node, new_rev = bound_ws.canvas.add_node_attachment(
-            agent_id,
-            canvas_id,
-            node_id,
-            att,
-            expected_rev=cvs.working_rev,
-        )
-        return {
-            "canvas_id": canvas_id,
-            "node_id": node.id,
-            "working_rev": new_rev,
-            "attachment": att.model_dump(mode="json"),
         }
 
     def _remember_preference(_agent_id: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -747,7 +648,7 @@ def build_desktop_acquisition_tools(
             "hint": "Interactive UI unavailable; proceed with your recommended option.",
         }
 
-    return [
+    tools = [
         RegisteredTool(
             spec=ToolSpec(
                 name="list_repo_files",
@@ -832,7 +733,7 @@ def build_desktop_acquisition_tools(
             ),
             handler=_sync_drift,
             mutating=False,
-            category="canvas",
+            category="epistemic",
         ),
         RegisteredTool(
             spec=ToolSpec(
@@ -873,77 +774,6 @@ def build_desktop_acquisition_tools(
             ),
             handler=_search_github,
             mutating=False,
-            category="acquisition",
-        ),
-        RegisteredTool(
-            spec=ToolSpec(
-                name="attach_artifact",
-                description=(
-                    "Mount a multimodal artifact onto an existing canvas node: write generated "
-                    "SVG/HTML UI mockups, diagrams, or specs into workspace/artifacts/ "
-                    "(via content_text + filename), bind a local code_ref file (uri + optional "
-                    "line_start/line_end for SHA-256 drift detection), or attach a repo/URL."
-                ),
-                parameters_schema={
-                    "type": "object",
-                    "properties": {
-                        "canvas_id": {"type": "string"},
-                        "node_id": {"type": "string"},
-                        "type": {
-                            "type": "string",
-                            "enum": ["image", "html", "code_ref", "repo", "url", "doc"],
-                        },
-                        "title": {"type": "string"},
-                        "uri": {"type": "string"},
-                        "filename": {"type": "string"},
-                        "content_text": {"type": "string"},
-                        "mime_type": {"type": "string"},
-                        "line_start": {"type": "integer"},
-                        "line_end": {"type": "integer"},
-                        "excerpt": {"type": "string"},
-                    },
-                    "required": ["canvas_id", "node_id", "type", "title"],
-                },
-            ),
-            handler=_attach_artifact,
-            mutating=True,
-            category="acquisition",
-        ),
-        RegisteredTool(
-            spec=ToolSpec(
-                name="search_arxiv",
-                description=(
-                    "Search arXiv for primary research papers by topic or keywords. "
-                    "Use ingest_arxiv next to index relevant papers with provenance anchors."
-                ),
-                parameters_schema={
-                    "type": "object",
-                    "properties": {
-                        "query": {"type": "string"},
-                        "max_results": {"type": "integer", "default": 5},
-                    },
-                    "required": ["query"],
-                },
-            ),
-            handler=_search_arxiv,
-            mutating=False,
-            category="acquisition",
-        ),
-        RegisteredTool(
-            spec=ToolSpec(
-                name="ingest_arxiv",
-                description=(
-                    "Download and index an arXiv paper into the local corpus so its sections "
-                    "can be searched and cited via verifiable source_ref pointers."
-                ),
-                parameters_schema={
-                    "type": "object",
-                    "properties": {"arxiv_id": {"type": "string"}},
-                    "required": ["arxiv_id"],
-                },
-            ),
-            handler=_ingest_arxiv,
-            mutating=True,
             category="acquisition",
         ),
         RegisteredTool(
@@ -1038,3 +868,14 @@ def build_desktop_acquisition_tools(
             category="interaction",
         ),
     ]
+
+
+    hidden: set[str] = set()
+    repo_root = load_workspace_repo_root(bound_dir)
+    if repo_root is None:
+        hidden.update({"list_repo_files", "read_repo_file", "search_repo_code", "sync_drift"})
+    elif not _is_git_repo(repo_root):
+        hidden.add("sync_drift")
+    if not bound_ws.store.has_indexed_documents():
+        hidden.add("search_corpus")
+    return [tool for tool in tools if tool.spec.name not in hidden]

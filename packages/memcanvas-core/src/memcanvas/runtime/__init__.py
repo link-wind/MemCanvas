@@ -1,4 +1,3 @@
-from memcanvas.runtime.agent_runtime import AgentRunResult, AgentRuntime, StepTrace
 from memcanvas.runtime.async_runtime import (
     INTERACTIVE_SYSTEM_PROMPT,
     AgentEvent,
@@ -29,6 +28,7 @@ from memcanvas.runtime.llm import (
     ToolCall,
 )
 from memcanvas.runtime.protocol import MemoryBackend, TaskState, ToolResult, ToolSpec
+from memcanvas.runtime.run_types import AgentRunResult, StepTrace
 from memcanvas.runtime.skills import SkillTemplate, get_skill, list_skills
 from memcanvas.runtime.toolsets import (
     ComposableBackend,
@@ -77,3 +77,12 @@ __all__ = [
     "list_skills",
     "run_epistemic_lint",
 ]
+
+
+def __getattr__(name: str) -> type:
+    if name == "AgentRuntime":
+        from memcanvas.runtime.agent_runtime import AgentRuntime
+
+        globals()[name] = AgentRuntime
+        return AgentRuntime
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

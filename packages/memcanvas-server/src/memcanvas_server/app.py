@@ -35,7 +35,6 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from memcanvas.backends import MemCanvasBackend
 from memcanvas.compiler import CompilerConfig
 from memcanvas.domain.errors import (
     ContainmentCycleError,
@@ -71,26 +70,18 @@ from memcanvas.engine.repo_sync import (
     read_workspace_meta,
     refresh_canvas_code_refs,
 )
-from memcanvas.runtime import AgentRuntime, TaskState, list_skills, run_epistemic_lint
-from memcanvas.runtime.skills import SkillTemplate, delete_workspace_skill, save_workspace_skill
+from memcanvas.runtime import run_epistemic_lint
 from memcanvas.workspace import MemCanvasWorkspace
 
 from memcanvas_server.coding.adapters import list_coding_agents
-from memcanvas_server.coding.worktree import (
-    cleanup_worktree,
-    list_managed_worktrees,
-    merge_worktree,
-    preview_worktree_merge,
-)
 from memcanvas_server.demo import seed_media_app_demo, seed_scientific_demo
-from memcanvas_server.ingestion import ingest_arxiv, ingest_markdown_text, ingest_pdf_bytes
+from memcanvas_server.ingestion import ingest_markdown_text, ingest_pdf_bytes
 from memcanvas_server.schemas import (
     AddAttachmentRequest,
     AgentRunRequest,
     AnswerQuestionRequest,
     ApproveToolRequest,
     BindRepoRequest,
-    CleanupWorktreeRequest,
     CodePreviewRequest,
     CodingPreferences,
     CodingRunRequest,
@@ -101,14 +92,11 @@ from memcanvas_server.schemas import (
     ExpandCapsuleRequest,
     ImportCapsuleRequest,
     ImportRepoRequest,
-    IngestArxivRequest,
     InitFromRepoRequest,
     LinkEdgesRequest,
-    MergeWorktreeRequest,
     OpenWorkspaceRequest,
     PackCanvasRequest,
     PingProviderRequest,
-    SaveSkillRequest,
     SaveViewStateRequest,
     SearchCorpusRequest,
     SyncDriftRequest,
@@ -199,10 +187,8 @@ def _ensure_canvas_role(
     canvas_id: str,
     role: ScopeRole,
 ) -> None:
-    """Centralized local-owner RBAC helper (validates canvas exists before granting)."""
     ws.store.get_canvas(canvas_id)
-    if actor_id == "human" and not ws.scope.has_role("human", canvas_id, role):
-        ws.scope.grant("human", canvas_id, "admin")
+    ws.scope.require(actor_id, canvas_id, role)
 
 
 def _try_get_hybrid_embedder(state: ServerState) -> Any | None:
@@ -210,7 +196,7 @@ def _try_get_hybrid_embedder(state: ServerState) -> Any | None:
     if state._hybrid_embedder is not None:
         return state._hybrid_embedder
     try:
-        from memcanvas.backends.retrieval import FastEmbedder
+        from memcanvas.engine.embeddings import FastEmbedder
 
         cache_db = state.workspace_dir / "embedding_cache.sqlite3"
         state._hybrid_embedder = FastEmbedder(
@@ -488,56 +474,6 @@ def create_app(
             await state.run_manager.stop_workspace_runs()
             return await asyncio.to_thread(state.import_repo_workspace, **req.model_dump())
 
-    @app.get("/api/workspace/worktrees")
-    def get_worktrees() -> dict[str, Any]:
-        return {"worktrees": list_managed_worktrees(state.workspace_dir)}
-
-    @app.post("/api/workspace/worktrees/{run_id:path}/cleanup")
-    async def remove_worktree(
-        run_id: str, req: CleanupWorktreeRequest | None = None
-    ) -> dict[str, Any]:
-        if state.run_manager.is_coding_run_active(run_id):
-            raise HTTPException(status_code=409, detail="The coding run is still active.")
-        options = req or CleanupWorktreeRequest()
-        return await asyncio.to_thread(
-            cleanup_worktree, state.workspace_dir, run_id, **options.model_dump()
-        )
-
-    @app.get("/api/workspace/worktrees/{run_id:path}/merge-preview")
-    async def get_worktree_merge_preview(run_id: str) -> dict[str, Any]:
-        if state.run_manager.is_coding_run_active(run_id):
-            raise HTTPException(status_code=409, detail="The coding run is still active.")
-        return await asyncio.to_thread(preview_worktree_merge, state.workspace_dir, run_id)
-
-    @app.post("/api/workspace/worktrees/{run_id:path}/merge")
-    async def merge_managed_worktree(
-        run_id: str, req: MergeWorktreeRequest | None = None
-    ) -> dict[str, Any]:
-        if state.run_manager.is_coding_run_active(run_id):
-            raise HTTPException(status_code=409, detail="The coding run is still active.")
-        options = req or MergeWorktreeRequest()
-        result = await asyncio.to_thread(
-            merge_worktree,
-            state.workspace_dir,
-            run_id,
-            strategy=options.strategy,
-            commit_message=options.commit_message,
-            cleanup_after=options.cleanup_after,
-            delete_branch=options.delete_branch,
-        )
-        drift_report: dict[str, Any] | None = None
-        if options.auto_sync_drift and options.canvas_id:
-            try:
-                with state.repo_workspace() as (ws, directory):
-                    _ensure_canvas_role(ws, options.actor_id, options.canvas_id, "read")
-                    drift_report = await asyncio.to_thread(
-                        analyze_canvas_drift, ws, directory, options.actor_id, options.canvas_id
-                    )
-            except Exception as exc:
-                drift_report = {"error": str(exc)}
-        state.hub.publish_raw({"event_type": "worktree.merged", "payload": result})
-        return {**result, "drift_report": drift_report}
-
     @app.get("/api/workspace/code-symbols")
     async def get_code_symbols(
         file_path: str | None = None,
@@ -594,22 +530,6 @@ def create_app(
         if template == "media_app":
             return seed_media_app_demo(state.workspace, state.workspace_dir)
         return seed_scientific_demo(state.workspace)
-
-    @app.get("/api/skills")
-    def get_skills() -> list[dict[str, Any]]:
-        """List optional composable Agent workflow playbooks (built-in + workspace skills/*.md)."""
-        return [s.model_dump(mode="json") for s in list_skills(state.workspace_dir)]
-
-    @app.post("/api/skills")
-    def save_skill(req: SaveSkillRequest) -> SkillTemplate:
-        with state.repo_workspace() as (_, directory):
-            return save_workspace_skill(directory, **req.model_dump())
-
-    @app.delete("/api/skills/{skill_id}")
-    def delete_skill(skill_id: str) -> dict[str, Any]:
-        with state.repo_workspace() as (_, directory):
-            delete_workspace_skill(directory, skill_id)
-        return {"id": skill_id, "deleted": True}
 
     # ------------------------------------------------------------------
     # Canvases, Nodes, Edges, Isolated UI View State
@@ -920,10 +840,6 @@ def create_app(
     def import_capsule(canvas_id: str, req: ImportCapsuleRequest) -> dict[str, Any]:
         ws = state.workspace
         _ensure_canvas_role(ws, req.actor_id, canvas_id, "write")
-        if req.actor_id == "human":
-            cap = ws.store.get_capsule(req.capsule_id)
-            if not ws.scope.has_role("human", cap.source_canvas_id, "read"):
-                ws.scope.grant("human", cap.source_canvas_id, "read")
         node, new_rev = ws.composition.import_capsule(
             req.actor_id,
             canvas_id,
@@ -936,9 +852,7 @@ def create_app(
     @app.post("/api/canvases/{canvas_id}/compile")
     def compile_context(canvas_id: str, req: CompileContextRequest) -> dict[str, Any]:
         ws = state.workspace
-        ws.store.get_canvas(canvas_id)
-        if req.actor_id == "human" and not ws.scope.has_role("human", canvas_id, "read"):
-            ws.scope.grant("human", canvas_id, "admin")
+        _ensure_canvas_role(ws, req.actor_id, canvas_id, "read")
         cfg = CompilerConfig(
             enable_edges=req.enable_edges,
             enable_expansion_hints=req.enable_expansion_hints,
@@ -988,30 +902,9 @@ def create_app(
     def list_capsules() -> list[dict[str, Any]]:
         return [c.model_dump(mode="json") for c in state.workspace.store.list_capsules()]
 
-    @app.get("/api/capsules/{capsule_id}")
-    def get_capsule(capsule_id: str) -> dict[str, Any]:
-        store = state.workspace.store
-        cap = store.get_capsule(capsule_id)
-        snap = store.get_snapshot(cap.source_canvas_id, cap.source_version)
-        caveat_titles = {}
-        for ref in cap.system_caveat_refs:
-            try:
-                caveat_titles[ref] = store.resolve_node_ref(ref).title
-            except (NotFoundError, InvalidReferenceError):
-                continue
-        return {
-            "capsule": cap.model_dump(mode="json"),
-            "snapshot": snap.model_dump(mode="json"),
-            "caveat_titles": caveat_titles,
-        }
-
     @app.post("/api/capsules/{capsule_id}/expand")
     def expand_capsule(capsule_id: str, req: ExpandCapsuleRequest) -> dict[str, Any]:
         ws = state.workspace
-        if req.actor_id == "human":
-            cap = ws.store.get_capsule(capsule_id)
-            if not ws.scope.has_role("human", cap.source_canvas_id, "read"):
-                ws.scope.grant("human", cap.source_canvas_id, "read")
         res = ws.composition.expand_capsule(
             req.actor_id,
             capsule_id,
@@ -1176,15 +1069,6 @@ def create_app(
     def list_documents() -> list[dict[str, Any]]:
         return [d.model_dump(mode="json") for d in state.workspace.store.list_documents()]
 
-    @app.get("/api/corpus/documents/{doc_id}")
-    def get_document_detail(doc_id: str) -> dict[str, Any]:
-        doc = state.workspace.store.get_document(doc_id)
-        chunks = state.workspace.store.list_doc_chunks(doc_id)
-        return {
-            "document": doc.model_dump(mode="json"),
-            "chunks": [c.model_dump(mode="json") for c in chunks],
-        }
-
     @app.get("/api/corpus/documents/{doc_id}/file")
     def serve_document_file(doc_id: str) -> FileResponse:
         doc = state.workspace.store.get_document(doc_id)
@@ -1238,23 +1122,6 @@ def create_app(
                 source_type="markdown" if lower.endswith(".md") else "text",
                 filename=filename,
             )
-        return {
-            "document": doc.model_dump(mode="json"),
-            "chunk_count": len(chunks),
-        }
-
-    @app.post("/api/corpus/arxiv")
-    async def fetch_arxiv_document(req: IngestArxivRequest) -> dict[str, Any]:
-        corpus_dir = state.workspace_dir / "corpus"
-        try:
-            doc, chunks = await asyncio.to_thread(
-                ingest_arxiv,
-                state.workspace.store,
-                corpus_dir,
-                req.arxiv_id,
-            )
-        except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {
             "document": doc.model_dump(mode="json"),
             "chunk_count": len(chunks),
@@ -1353,45 +1220,6 @@ def create_app(
             "models": [m.model_dump(mode="json") for m in discovered.values()],
         }
 
-    @app.post("/api/canvases/{canvas_id}/agent/run")
-    async def run_agent_on_canvas(canvas_id: str, req: AgentRunRequest) -> dict[str, Any]:
-        async with workspace_change_lock:
-            ws = state.workspace
-            ws.store.get_canvas(canvas_id)
-            ws.scope.grant(req.actor_id, canvas_id, "admin")
-            for cvs in ws.store.list_canvases():
-                if not ws.scope.has_role(req.actor_id, cvs.id, "read"):
-                    ws.scope.grant(req.actor_id, cvs.id, "read")
-
-            def _exec() -> dict[str, Any]:
-                client, profile = state.gateway.resolve(
-                    req.model,
-                    provider_name=req.provider,
-                    reasoning_effort=req.reasoning_effort,
-                )
-                backend = MemCanvasBackend(ws)
-                runtime = AgentRuntime(
-                    backend,
-                    client,
-                    input_cost_per_1m=profile.pricing.input_per_1m,
-                    output_cost_per_1m=profile.pricing.output_per_1m,
-                    cache_read_cost_per_1m=profile.pricing.cache_read_per_1m,
-                )
-                run_res = runtime.run_task(
-                    agent_id=req.actor_id,
-                    task_state=TaskState(
-                        task_id=f"ui_{canvas_id}",
-                        canvas_id=canvas_id,
-                        query=req.query or req.prompt,
-                    ),
-                    task_prompt=req.prompt,
-                    working_budget=req.working_budget,
-                    max_steps=req.max_steps,
-                )
-                return run_res.model_dump(mode="json")
-
-            return await asyncio.to_thread(_exec)
-
     @app.post("/api/canvases/{canvas_id}/agent/runs")
     async def start_async_agent_run(canvas_id: str, req: AgentRunRequest) -> dict[str, Any]:
         """Launch a non-blocking async agent run with HITL & cancellation support."""
@@ -1448,7 +1276,6 @@ def create_app(
                 for agent in list_coding_agents(cli_overrides=preferences.cli_overrides)
             ],
             "preferred_coding_agent": preferences.preferred_coding_agent,
-            "default_execution_mode": preferences.default_execution_mode,
         }
 
     @app.post("/api/canvases/{canvas_id}/coding/runs")
@@ -1462,14 +1289,6 @@ def create_app(
         async with workspace_change_lock:
             run_id = state.run_manager.start_coding_run(canvas_id=canvas_id, **req.model_dump())
         return _sse_run(run_id)
-
-    @app.get("/api/canvases/{canvas_id}/agent/sessions")
-    def list_canvas_sessions(canvas_id: str, limit: int = 20) -> list[dict[str, Any]]:
-        """List conversation sessions (with compaction state) for a canvas."""
-        return [
-            s.model_dump(mode="json")
-            for s in state.workspace.runs.list_sessions(canvas_id, limit=limit)
-        ]
 
     @app.get("/api/canvases/{canvas_id}/agent/runs")
     def list_canvas_agent_runs(canvas_id: str, limit: int = 20) -> list[dict[str, Any]]:

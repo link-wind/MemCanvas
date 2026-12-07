@@ -6,7 +6,7 @@ from pathlib import Path
 
 from memcanvas.atomic_files import atomic_write_text
 
-_DEFAULT_MAX_CHARS = 2600
+DEFAULT_MEMORY_MAX_CHARS = 2600
 
 
 def memory_file_path(workspace_dir: Path) -> Path:
@@ -14,7 +14,7 @@ def memory_file_path(workspace_dir: Path) -> Path:
 
 
 def read_workspace_memory(
-    workspace_dir: Path, *, max_chars: int | None = _DEFAULT_MAX_CHARS
+    workspace_dir: Path, *, max_chars: int | None = DEFAULT_MEMORY_MAX_CHARS
 ) -> str:
     """Read workspace memory, optionally bounding the text for agent context."""
     path = memory_file_path(workspace_dir)

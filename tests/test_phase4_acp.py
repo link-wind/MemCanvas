@@ -1,4 +1,4 @@
-"""Validate managed merges with Git and ACP against an executable stdio server."""
+"""Validate ACP against an executable stdio server."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from contextlib import aclosing
 from pathlib import Path
 
 import pytest
-from memcanvas.domain.errors import InvalidReferenceError, NotFoundError, PermissionDeniedError
+from memcanvas.domain.errors import InvalidReferenceError
 from memcanvas.engine.repo_sync import bind_workspace_repo, init_canvas_from_repo
 from memcanvas.runtime import AgentEvent
 from memcanvas.workspace import MemCanvasWorkspace
@@ -20,19 +20,11 @@ from memcanvas_server.coding.adapters import (
     PermissionMode,
     resolve_coding_transport,
 )
+from memcanvas_server.coding.checkout import prepare_execution_env
 from memcanvas_server.coding.packet import build_coding_task_packet
 from memcanvas_server.coding.runner import _PROCESS_GROUPS, stream_coding_run
-from memcanvas_server.coding.worktree import (
-    ExecutionEnv,
-    MergeStrategy,
-    list_managed_worktrees,
-    merge_worktree,
-    prepare_execution_env,
-    preview_worktree_merge,
-)
 
 _RUN_ID = "run-phase4"
-_BRANCH = f"memcanvas/{_RUN_ID}"
 _SOURCE = "source.py"
 _UPDATE = "value = 2\n"
 
@@ -79,204 +71,6 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (repo / _SOURCE).write_text("value = 1\n", encoding="utf-8")
     _commit(repo, "Initial commit")
     return repo
-
-
-@pytest.fixture
-def managed(repo: Path) -> tuple[Path, ExecutionEnv]:
-    workspace_dir = repo.parent / "workspace"
-    return workspace_dir, prepare_execution_env(
-        workspace_dir, repo, _RUN_ID, execution_mode="worktree"
-    )
-
-
-def _commit_worktree(env: ExecutionEnv) -> str:
-    (env.workdir / _SOURCE).write_text(_UPDATE, encoding="utf-8")
-    return _commit(env.workdir, "Implement worktree change", env.base_head)
-
-
-def test_clean_worktree_merge_preview(managed: tuple[Path, ExecutionEnv]) -> None:
-    workspace_dir, env = managed
-    _commit_worktree(env)
-    preview = preview_worktree_merge(workspace_dir, _RUN_ID)
-    assert preview == {
-        "run_id": _RUN_ID,
-        "source_branch": _BRANCH,
-        "target_branch": "main",
-        "can_merge": True,
-        "can_fast_forward": True,
-        "has_conflicts": False,
-        "conflict_files": [],
-        "commits_ahead": 1,
-        "commit_subjects": ["Implement worktree change"],
-        "changed_files": [_SOURCE],
-        "diff_stat": preview["diff_stat"],
-        "uncommitted_in_worktree": False,
-        "worktree_dirty_files": [],
-        "main_repo_dirty": False,
-        "main_dirty_files": [],
-        "blocking_reasons": [],
-    }
-    assert _SOURCE in preview["diff_stat"] and "1 insertion" in preview["diff_stat"]
-    assert _git(env.repo_root, "rev-parse", "HEAD") == env.base_head
-    assert _git(env.repo_root, "status", "--porcelain") == ""
-
-
-@pytest.mark.parametrize("strategy", ["ff-only", "merge", "squash"])
-def test_merge_strategies_and_cleanup(
-    managed: tuple[Path, ExecutionEnv], strategy: MergeStrategy
-) -> None:
-    workspace_dir, env = managed
-    source_head = _commit_worktree(env)
-    if strategy == "merge":
-        _git(env.repo_root, "config", "user.name", "Repository User")
-    message = "Squashed change" if strategy == "squash" else None
-    result = merge_worktree(
-        workspace_dir,
-        _RUN_ID,
-        strategy=strategy,
-        commit_message=message,
-        cleanup_after=True,
-        delete_branch=True,
-    )
-    head = _git(env.repo_root, "rev-parse", "HEAD")
-    assert result == {
-        "run_id": _RUN_ID,
-        "merged": True,
-        "strategy": strategy,
-        "source_branch": _BRANCH,
-        "target_branch": "main",
-        "merge_commit": head,
-        "changed_files": [_SOURCE],
-        "cleaned_up": True,
-        "branch_deleted": True,
-    }
-    assert (env.repo_root / _SOURCE).read_text(encoding="utf-8") == _UPDATE
-    assert _git(env.repo_root, "status", "--porcelain") == ""
-    assert not env.workdir.exists()
-    assert not _git(env.repo_root, "branch", "--list", _BRANCH)
-    assert list_managed_worktrees(workspace_dir) == []
-    if strategy == "ff-only":
-        assert head == source_head
-    else:
-        parents = _git(env.repo_root, "show", "-s", "--format=%P").split()
-        assert parents == ([env.base_head, source_head] if strategy == "merge" else [env.base_head])
-        assert _git(env.repo_root, "show", "-s", "--format=%s") == (
-            f"Merge {_BRANCH} into main" if strategy == "merge" else message
-        )
-        expected_name = "Repository User" if strategy == "merge" else "MemCanvas"
-        assert _git(env.repo_root, "show", "-s", "--format=%an <%ae>") == (
-            f"{expected_name} <memcanvas@local>"
-        )
-
-
-def test_conflict_preview_does_not_change_main_repo(managed: tuple[Path, ExecutionEnv]) -> None:
-    workspace_dir, env = managed
-    # NUL-delimited Git output must preserve tabs, newlines and Unicode in paths.
-    name = "conflict\tfile\n冲突.txt"
-    (env.repo_root / name).write_text("base\n", encoding="utf-8")
-    base = _commit(env.repo_root, "Add conflict fixture", env.base_head)
-    _git(env.workdir, "reset", "--hard", base)
-    (env.workdir / name).write_text("ours in worktree\n", encoding="utf-8")
-    _commit(env.workdir, "Edit in worktree", base)
-    (env.repo_root / name).write_text("ours in main\n", encoding="utf-8")
-    main = _commit(env.repo_root, "Edit in main", base)
-
-    preview = preview_worktree_merge(workspace_dir, _RUN_ID)
-    assert preview["has_conflicts"] and not preview["can_merge"]
-    assert not preview["can_fast_forward"]
-    assert preview["conflict_files"] == [name]
-    with pytest.raises(InvalidReferenceError, match="merge has conflicts") as caught:
-        merge_worktree(workspace_dir, _RUN_ID)
-    assert name in str(caught.value)
-    assert _git(env.repo_root, "rev-parse", "HEAD") == main
-    assert _git(env.repo_root, "status", "--porcelain") == ""
-    assert not (env.repo_root / ".git" / "MERGE_HEAD").exists()
-
-
-def test_delete_branch_can_keep_the_managed_worktree(
-    managed: tuple[Path, ExecutionEnv],
-) -> None:
-    workspace_dir, env = managed
-    source_head = _commit_worktree(env)
-    result = merge_worktree(workspace_dir, _RUN_ID, strategy="ff-only", delete_branch=True)
-    assert result["branch_deleted"] and not result["cleaned_up"]
-    assert not _git(env.repo_root, "branch", "--list", _BRANCH)
-    assert not _git(env.workdir, "branch", "--show-current")
-    assert _git(env.workdir, "rev-parse", "HEAD") == source_head
-    assert (env.workdir / _SOURCE).read_text(encoding="utf-8") == _UPDATE
-    (entry,) = list_managed_worktrees(workspace_dir)
-    assert entry["exists"]
-
-
-@pytest.mark.parametrize("guard", ["main", "worktree", "no-commits", "detached", "no-ff"])
-def test_merge_guards(managed: tuple[Path, ExecutionEnv], guard: str) -> None:
-    workspace_dir, env = managed
-    if guard != "no-commits":
-        _commit_worktree(env)
-    if guard == "main":
-        (env.repo_root / "main.txt").write_text("dirty", encoding="utf-8")
-    elif guard == "worktree":
-        (env.workdir / "dirty.txt").write_text("dirty", encoding="utf-8")
-    elif guard == "detached":
-        _git(env.repo_root, "switch", "--detach")
-    elif guard == "no-ff":
-        (env.repo_root / "main.txt").write_text("diverged", encoding="utf-8")
-        _commit(env.repo_root, "Diverge from source", env.base_head)
-    preview = preview_worktree_merge(workspace_dir, _RUN_ID)
-    assert preview["can_merge"] == (guard == "no-ff")
-    if guard == "main":
-        assert preview["main_repo_dirty"] and preview["main_dirty_files"] == ["main.txt"]
-    elif guard == "worktree":
-        assert preview["uncommitted_in_worktree"] and preview["worktree_dirty_files"] == [
-            "dirty.txt"
-        ]
-    elif guard == "no-commits":
-        assert preview["commits_ahead"] == 0 and not preview["can_fast_forward"]
-    elif guard == "detached":
-        assert preview["target_branch"] is None
-    else:
-        assert not preview["can_fast_forward"] and not preview["has_conflicts"]
-    error = {
-        "main": "main repository has uncommitted changes",
-        "worktree": "worktree has uncommitted changes",
-        "no-commits": "no commits ahead",
-        "detached": "detached HEAD",
-        "no-ff": "cannot be fast-forwarded",
-    }[guard]
-    with pytest.raises(InvalidReferenceError, match=error):
-        merge_worktree(workspace_dir, _RUN_ID, strategy="ff-only")
-
-
-def test_merge_requires_a_registered_worktree(managed: tuple[Path, ExecutionEnv]) -> None:
-    workspace_dir, env = managed
-    with pytest.raises(NotFoundError):
-        preview_worktree_merge(workspace_dir, "other-run")
-    with pytest.raises(PermissionDeniedError):
-        preview_worktree_merge(workspace_dir, "../escape")
-    registry = env.workdir.parent / "registry.json"
-    entries = json.loads(registry.read_text(encoding="utf-8"))
-    entries[_RUN_ID]["branch"] = "main"
-    registry.write_text(json.dumps(entries), encoding="utf-8")
-    with pytest.raises(PermissionDeniedError):
-        merge_worktree(workspace_dir, _RUN_ID)
-
-
-@pytest.mark.parametrize("strategy", ["merge", "squash"])
-def test_failed_merge_restores_main_repo(
-    managed: tuple[Path, ExecutionEnv], strategy: MergeStrategy
-) -> None:
-    workspace_dir, env = managed
-    _commit_worktree(env)
-    _git(env.repo_root, "config", "commit.gpgSign", "true")
-    _git(env.repo_root, "config", "gpg.program", str(workspace_dir / "nonexistent-gpg"))
-    with pytest.raises(InvalidReferenceError, match="sign"):
-        merge_worktree(workspace_dir, _RUN_ID, strategy=strategy, cleanup_after=True)
-    assert _git(env.repo_root, "rev-parse", "HEAD") == env.base_head
-    assert _git(env.repo_root, "status", "--porcelain") == ""
-    assert not (env.repo_root / ".git" / "MERGE_HEAD").exists()
-    assert not (env.repo_root / ".git" / "SQUASH_MSG").exists()
-    assert env.workdir.is_dir()
-    assert len(list_managed_worktrees(workspace_dir)) == 1
 
 
 _ACP_SERVER = """
@@ -400,7 +194,7 @@ def _run_acp(
         with MemCanvasWorkspace() as ws:
             canvas_id = init_canvas_from_repo(ws, directory, "human")["canvas_id"]
             packet = build_coding_task_packet(ws, directory, "human", canvas_id, prompt="Update")
-            env = prepare_execution_env(directory, repo, _RUN_ID, execution_mode="direct")
+            env = prepare_execution_env(repo, _RUN_ID)
             cancel_event = asyncio.Event()
             stream = stream_coding_run(
                 workspace=ws,
@@ -483,7 +277,7 @@ def test_acp_resume_and_fallback(
 
 @pytest.mark.parametrize(
     ("mode", "with_reject", "option_id"),
-    [("auto", True, "approve"), ("read-only", True, "deny"), ("ask", False, None)],
+    [("auto", True, "approve"), ("ask", True, "deny"), ("ask", False, None)],
 )
 def test_acp_permission_requests(
     repo: Path,

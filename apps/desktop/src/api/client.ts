@@ -9,7 +9,6 @@ import type {
   CanvasMarkdownExport,
   CapsuleContract,
   CapsuleModel,
-  CleanupWorktreeRequest,
   CodePreviewResponse,
   CodeSymbolsImpactResponse,
   CodingAgentsResponse,
@@ -26,7 +25,6 @@ import type {
   ImportRepoResponse,
   InitFromRepoRequest,
   InitFromRepoResponse,
-  ManagedWorktreeItem,
   NodeKind,
   NodeModel,
   NodeProgress,
@@ -48,9 +46,6 @@ import type {
   WorkspaceInfo,
   WorkspaceMemory,
   WorkspaceTreeResponse,
-  WorktreeMergePreview,
-  WorktreeMergeRequest,
-  WorktreeMergeResult,
 } from "./types";
 
 export class ApiError extends Error {
@@ -140,31 +135,6 @@ export class MemCanvasApiClient {
 
   listCodingAgents(): Promise<CodingAgentsResponse> {
     return this.request("/api/coding-agents");
-  }
-
-  listWorktrees(): Promise<{ worktrees: ManagedWorktreeItem[] }> {
-    return this.request("/api/workspace/worktrees");
-  }
-
-  cleanupWorktree(
-    runId: string,
-    body: CleanupWorktreeRequest = {}
-  ): Promise<{ run_id: string; removed: boolean; branch_deleted: boolean }> {
-    return this.request(`/api/workspace/worktrees/${encodeURIComponent(runId)}/cleanup`, {
-      method: "POST",
-      body: JSON.stringify(body),
-    });
-  }
-
-  previewWorktreeMerge(runId: string): Promise<WorktreeMergePreview> {
-    return this.request(`/api/workspace/worktrees/${encodeURIComponent(runId)}/merge-preview`);
-  }
-
-  mergeWorktree(runId: string, body: WorktreeMergeRequest = {}): Promise<WorktreeMergeResult> {
-    return this.request(`/api/workspace/worktrees/${encodeURIComponent(runId)}/merge`, {
-      method: "POST",
-      body: JSON.stringify(body),
-    });
   }
 
   getCodeSymbols(params?: {

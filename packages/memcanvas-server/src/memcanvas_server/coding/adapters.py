@@ -29,6 +29,13 @@ class CodingAgentInfo(BaseModel):
     supports_resume: bool = False
     supports_acp: bool = False
     description: str
+    supported_permissions: list[PermissionMode]
+    supports_read_only: bool
+    supports_model_override: bool
+    supports_dangerous_auto: bool
+    acp_supported_permissions: list[PermissionMode] = Field(default_factory=list)
+    acp_supports_model_override: bool = False
+    permission_notes: str | None = None
 
 
 class NormalizedStreamEvent(BaseModel):
@@ -209,6 +216,26 @@ class CodingAgentAdapter:
     supports_stream_json = True
     supports_resume = False
     supports_acp = False
+    supports_model_override = False
+    supports_dangerous_auto = False
+    permission_notes: str | None = None
+    permissions: tuple[PermissionMode, ...] = ("auto",)
+    acp_permissions: tuple[PermissionMode, ...] = ()
+
+    def supported_permissions(self, transport: CodingTransport) -> tuple[PermissionMode, ...]:
+        return self.acp_permissions if transport == "acp" else self.permissions
+
+    def validate_options(
+        self, transport: CodingTransport, permission_mode: PermissionMode, model: str | None
+    ) -> None:
+        if permission_mode not in self.supported_permissions(transport):
+            raise InvalidReferenceError(
+                f"{self.name} does not support {permission_mode} with {transport}."
+            )
+        if model and (transport == "acp" or not self.supports_model_override):
+            raise InvalidReferenceError(
+                f"{self.name} does not support a model override with {transport}."
+            )
 
     def __init__(self, cli_override: str | None = None) -> None:
         self.cli_override = cli_override
@@ -253,6 +280,12 @@ class CodingAgentAdapter:
             supports_resume=self.supports_resume,
             supports_acp=self.supports_acp,
             description=self.description,
+            supported_permissions=list(self.supported_permissions("stream-json")),
+            supports_read_only="read-only" in self.supported_permissions("stream-json"),
+            supports_model_override=self.supports_model_override,
+            supports_dangerous_auto=self.supports_dangerous_auto,
+            acp_supported_permissions=list(self.acp_permissions),
+            permission_notes=self.permission_notes,
         )
 
     def build_command(
@@ -260,11 +293,14 @@ class CodingAgentAdapter:
         workdir: Path,
         prompt: str,
         *,
-        permission_mode: PermissionMode = "ask",
+        permission_mode: PermissionMode | None = None,
         allow_dangerous_auto: bool = False,
         model: str | None = None,
         resume_session_id: str | None = None,
     ) -> tuple[list[str], str | None]:
+        permissions = self.supported_permissions("stream-json")
+        permission_mode = permission_mode or ("ask" if "ask" in permissions else "auto")
+        self.validate_options("stream-json", permission_mode, model)
         executable = self.executable()
         if not executable:
             raise InvalidReferenceError(f"{self.name} CLI is unavailable.")
@@ -324,6 +360,9 @@ class ClaudeCodeAdapter(CodingAgentAdapter):
     name = "Claude Code"
     description = "Claude Code in headless mode."
     supports_resume = True
+    supports_model_override = True
+    supports_dangerous_auto = True
+    permissions = ("read-only", "ask", "auto")
 
     def _command(self, base, workdir, prompt, mode, dangerous, model, resume):
         permission = {"read-only": "plan", "ask": "default", "auto": "acceptEdits"}[mode]
@@ -350,6 +389,9 @@ class CodexAdapter(CodingAgentAdapter):
     name = "Codex CLI"
     description = "Codex exec with JSONL events and workspace sandboxing."
     supports_resume = True
+    supports_model_override = True
+    supports_dangerous_auto = True
+    permissions = ("read-only", "ask", "auto")
 
     def _command(self, base, workdir, prompt, mode, dangerous, model, resume):
         # Sandbox options belong to 'exec', including when 'resume' is its subcommand.
@@ -376,7 +418,13 @@ class AntigravityAdapter(CodingAgentAdapter):
     name = "Antigravity CLI"
     description = "Antigravity headless mode with streaming JSON input and output."
     supports_resume = True
+    supports_model_override = True
+    supports_dangerous_auto = True
+    permissions = ("read-only", "ask", "auto")
     supports_acp = True
+    acp_permissions = ("ask", "auto")
+    permission_notes = "ACP uses the CLI's configured model and sandbox."
+
 
     def build_acp_command(
         self,
@@ -385,6 +433,7 @@ class AntigravityAdapter(CodingAgentAdapter):
         permission_mode: PermissionMode = "ask",
         allow_dangerous_auto: bool = False,
     ) -> list[str]:
+        self.validate_options("acp", permission_mode, None)
         executable = self.executable()
         if not executable:
             raise InvalidReferenceError(f"{self.name} CLI is unavailable.")
@@ -446,6 +495,12 @@ class DshAdapter(CodingAgentAdapter):
     id = "dsh"
     name = "DeepSeek Harness"
     description = "Dsh headless profile with JSON or plain-text output."
+    permission_notes = "Permissions are set by the Dsh profile."
+
+    def supported_permissions(self, transport: CodingTransport) -> tuple[PermissionMode, ...]:
+        if transport != "acp" and os.environ.get("MEMCANVAS_DSH_READONLY_PROFILE", "").strip():
+            return ("read-only", "auto")
+        return super().supported_permissions(transport)
 
     def executable(self) -> list[str]:
         command = super().executable()
@@ -458,13 +513,15 @@ class DshAdapter(CodingAgentAdapter):
         profile_key = (
             "MEMCANVAS_DSH_READONLY_PROFILE" if mode == "read-only" else ("MEMCANVAS_DSH_PROFILE")
         )
-        return [*base, "--profile", os.environ.get(profile_key) or "headless", prompt], None
+        profile = (os.environ.get(profile_key) or "").strip() or "headless"
+        return [*base, "--profile", profile, prompt], None
 
 
 class CustomAdapter(CodingAgentAdapter):
     id = "custom"
     name = "Custom CLI"
     description = "Locally configured command receiving the task packet on stdin."
+    permission_notes = "The configured command controls its own permissions."
 
     def executable(self) -> list[str]:
         if self.cli_override is not None:

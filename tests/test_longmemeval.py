@@ -1,5 +1,7 @@
 """Offline tests for the official LongMemEval adapter."""
 
+# ruff: noqa: E402
+
 from __future__ import annotations
 
 import io
@@ -19,6 +21,8 @@ from memcanvas.runtime import (
     ToolSpec,
 )
 from memcanvas.runtime.gateway import ModelProfile
+
+pytest.importorskip("sklearn", reason="LongMemEval requires the research group")
 
 from benchmarks.longmemeval import loader
 from benchmarks.longmemeval.evaluator import (

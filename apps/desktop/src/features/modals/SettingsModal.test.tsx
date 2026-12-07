@@ -22,7 +22,7 @@ const provider: ProviderInfo = {
   name: "openai", base_url: "https://example.com/v1", configured: false, source: "builtin", has_override_key: false,
 };
 const preferences: CodingPreferences = {
-  preferred_coding_agent: "claude", default_execution_mode: "direct",
+  preferred_coding_agent: "claude",
   auto_sync_drift_after_code_run: true, cli_overrides: {},
 };
 const root: CanvasModel = {
@@ -53,7 +53,6 @@ describe("Phase 3 SettingsModal", () => {
     listCanvases: vi.fn(),
     listCapsules: vi.fn(),
     listArtifacts: vi.fn(),
-    listWorktrees: vi.fn(),
     getRepoStatus: vi.fn(),
     getCanvasDetail: vi.fn(),
     listCanvasEvents: vi.fn(),
@@ -66,7 +65,6 @@ describe("Phase 3 SettingsModal", () => {
     for (const list of [api.listCapsules, api.listArtifacts, api.listCanvasEvents]) {
       list.mockResolvedValue([]);
     }
-    api.listWorktrees.mockResolvedValue({ worktrees: [] });
     api.listProviders.mockResolvedValue({ default_provider: "openai", providers: [provider] });
     api.listModels.mockResolvedValue({ models: [] });
     api.listCodingAgents.mockResolvedValue({ agents: [], ...preferences });
@@ -187,7 +185,6 @@ describe("Phase 3 SettingsModal", () => {
         case "/api/models":
           expect(configured).toBe(true);
           return Response.json({ models: [{ id: "private-model" }] });
-        case "/api/workspace/worktrees": return Response.json({ worktrees: [] });
         case "/api/coding-agents": return Response.json({ agents: [], ...preferences });
         default: return Response.json([]);
       }
@@ -223,6 +220,9 @@ describe("Phase 3 SettingsModal", () => {
       codingAgents: [{
         id: "claude", name: "Claude Code", available: true, executable: "claude", version: null,
         supports_stream_json: true, supports_resume: true, supports_acp: false, description: "",
+        supported_permissions: ["read-only", "ask", "auto"], supports_read_only: true,
+        supports_model_override: true, supports_dangerous_auto: true, acp_supported_permissions: [],
+        acp_supports_model_override: false, permission_notes: null,
       }],
       preferredCodingAgent: "claude",
     });
@@ -230,27 +230,25 @@ describe("Phase 3 SettingsModal", () => {
     api.updateCodingPreferences.mockImplementation(async (draft: CodingPreferences) => draft);
     api.listCodingAgents.mockResolvedValue({
       agents: [{ id: "codex", available: true, version: "codex 1.0" }],
-      preferred_coding_agent: "codex", default_execution_mode: "worktree",
+      preferred_coding_agent: "codex",
     });
     useModalStore.getState().openSettingsModal("advanced");
     render(<SettingsModal />);
     fireEvent.click(screen.getByText("Coding CLI defaults"));
     fireEvent.click(await screen.findByRole("button", { name: "Preferred coding agent" }));
     fireEvent.click(screen.getByRole("menuitemradio", { name: "Codex" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Worktree" }));
     fireEvent.click(screen.getByRole("checkbox", { name: /Detect drift automatically/ }));
     change("Codex", " /opt/bin/codex ");
     fireEvent.click(screen.getByRole("button", { name: "Save coding preferences" }));
 
     expect(await screen.findByText("codex 1.0")).toBeInTheDocument();
     expect(api.updateCodingPreferences).toHaveBeenCalledWith({
-      preferred_coding_agent: "codex", default_execution_mode: "worktree",
+      preferred_coding_agent: "codex",
       auto_sync_drift_after_code_run: false, cli_overrides: { codex: "/opt/bin/codex" },
     });
     expect(api.listCodingAgents).toHaveBeenCalledTimes(1);
-    expect(useWorkspaceStore.getState().defaultExecutionMode).toBe("worktree");
     expect(useInspectorStore.getState()).toMatchObject({
-      selectedCodingAgent: "codex", codingExecutionMode: "worktree",
+      selectedCodingAgent: "codex",
     });
   });
 

@@ -17,8 +17,8 @@ from typing import Any, Literal
 from memcanvas.engine.artifacts import load_workspace_repo_root
 from memcanvas.engine.repo_sync import analyze_canvas_drift
 from memcanvas.runtime import AgentEvent, AgentRunResult
-from memcanvas.runtime.agent_runtime import StepTrace
 from memcanvas.runtime.cost import CostSummary
+from memcanvas.runtime.run_types import StepTrace
 from memcanvas.storage.run_repo import AgentSpanRecord
 from memcanvas.workspace import MemCanvasWorkspace
 
@@ -28,8 +28,8 @@ from memcanvas_server.coding.adapters import (
     NormalizedStreamEvent,
     PermissionMode,
 )
+from memcanvas_server.coding.checkout import ExecutionEnv, collect_execution_diff
 from memcanvas_server.coding.packet import CodingTaskPacket
-from memcanvas_server.coding.worktree import ExecutionEnv, collect_execution_diff
 
 _PROCESS_GROUPS: set[int] = set()
 
@@ -305,7 +305,6 @@ async def stream_coding_run(
         payload={
             "canvas_id": packet.canvas_id,
             "coding_agent": adapter.id,
-            "execution_mode": env.execution_mode,
             "workdir": str(env.workdir),
             "transport": transport,
         },
@@ -316,6 +315,7 @@ async def stream_coding_run(
         "expansion_hint_count": len(context.expansion_hints),
         "omitted_ref_count": len(context.omitted_refs),
         "injected_caveat_count": len(packet.caveats),
+        "packet_budget": packet.budget.model_dump(),
     }
     on_span(
         AgentSpanRecord(
@@ -325,7 +325,7 @@ async def stream_coding_run(
             span_type="compile",
             name="build_coding_task_packet",
             started_at=started_at,
-            token_out=context.estimated_tokens,
+            token_out=packet.budget.rendered_tokens,
             attributes=step_metadata,
         )
     )
@@ -409,7 +409,6 @@ async def stream_coding_run(
         yield event
 
     diff: dict[str, Any] = {
-        "execution_mode": env.execution_mode,
         "workdir": str(env.workdir),
         "branch": env.branch,
         "changed_files": [],
@@ -423,7 +422,7 @@ async def stream_coding_run(
     except Exception as exc:
         diff["diff_error"] = str(exc)
 
-    if auto_sync_drift and env.execution_mode == "direct" and not cancel_event.is_set():
+    if auto_sync_drift and not cancel_event.is_set():
         try:
             if load_workspace_repo_root(workspace_dir) != env.repo_root:
                 drift_report = {"error": "Workspace repository binding changed during the run."}
@@ -449,7 +448,6 @@ async def stream_coding_run(
             duration_ms=duration_ms,
             status="cancelled" if cancelled else "error" if error else "ok",
             attributes={
-                "execution_mode": env.execution_mode,
                 "workdir": str(env.workdir),
                 "exit_code": exit_code,
                 "external_session_id": output.session_id,
@@ -462,13 +460,12 @@ async def stream_coding_run(
         **diff,
         "coding_agent": adapter.id,
         "transport": transport,
-        "base_ref": env.base_ref,
         "external_session_id": output.session_id,
         "exit_code": exit_code,
         "stderr_tail": stderr_tail,
         "injected_caveats": [item.model_dump(mode="json") for item in packet.caveats],
+        "packet_budget": packet.budget.model_dump(),
         "drift_report": drift_report,
-        "worktree_run_id": run_id if env.worktree_path else None,
     }
     answer = (output.final_answer or "".join(output.parts)).strip()
     result = AgentRunResult(
@@ -479,7 +476,7 @@ async def stream_coding_run(
         steps_taken=1,
         terminated_reason="cancelled" if cancelled else error or "completed",
         cost=CostSummary(
-            context_tokens=context.estimated_tokens,
+            context_tokens=packet.budget.rendered_tokens,
             tool_calls=len(output.tools),
             latency_ms=duration_ms,
         ),

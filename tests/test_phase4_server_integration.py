@@ -13,7 +13,6 @@ from fastapi.testclient import TestClient
 from memcanvas.domain.models import Attachment, Document
 from memcanvas.runtime import ChatMessage, LLMResponse, ToolSpec
 from memcanvas_server.app import create_app
-from memcanvas_server.coding.worktree import prepare_execution_env
 from pypdf import PdfWriter
 
 _PNG_1X1 = (
@@ -174,7 +173,7 @@ def test_vision_image_attachment_passed_to_agent_run(tmp_path: Path) -> None:
         assert user_msgs[0].images[0].source_uri == "artifacts/mockup.png"
 
 
-def test_worktree_merge_endpoints_and_code_symbols(tmp_path: Path) -> None:
+def test_code_symbols(tmp_path: Path) -> None:
     ws_dir = tmp_path / "ws"
     repo = tmp_path / "repo"
     _init_repo(repo)
@@ -200,56 +199,6 @@ def test_worktree_merge_endpoints_and_code_symbols(tmp_path: Path) -> None:
         bad_sym = client.get("/api/workspace/code-symbols", params={"file_path": "../escape.py"})
         assert bad_sym.status_code == 422
 
-        # Seed canvas referencing src/core.py so post-merge drift detects changes
-        init_res = client.post("/api/canvases/init-from-repo", json={"mode": "existing"})
-        assert init_res.status_code == 200
-        cid = init_res.json()["canvas_id"]
-        detail = client.get(f"/api/canvases/{cid}").json()
-        rev = detail["canvas"]["working_rev"]
-        client.post(
-            f"/api/canvases/{cid}/nodes",
-            json={
-                "expected_rev": rev,
-                "kind": "module",
-                "title": "Core Engine",
-                "content": "Core",
-                "attachments": [{"type": "code_ref", "title": "core.py", "uri": "src/core.py"}],
-            },
-        )
-
-        # Create managed worktree and commit a change
-        env = prepare_execution_env(ws_dir, repo, "wt-merge-1", execution_mode="worktree")
-        (env.workdir / "src" / "core.py").write_text(
-            "class Engine:\n    def run(self) -> int:\n        return 2\n",
-            encoding="utf-8",
-        )
-        _git(env.workdir, "add", "--all")
-        _git(env.workdir, "commit", "-m", "bump Engine.run")
-
-        preview = client.get("/api/workspace/worktrees/wt-merge-1/merge-preview")
-        assert preview.status_code == 200
-        pbody = preview.json()
-        assert pbody["can_merge"] is True
-        assert pbody["commits_ahead"] == 1
-        assert pbody["changed_files"] == ["src/core.py"]
-
-        merged = client.post(
-            "/api/workspace/worktrees/wt-merge-1/merge",
-            json={
-                "strategy": "merge",
-                "cleanup_after": True,
-                "delete_branch": True,
-                "canvas_id": cid,
-                "auto_sync_drift": True,
-            },
-        )
-        assert merged.status_code == 200
-        mbody = merged.json()
-        assert mbody["merged"] is True
-        assert mbody["cleaned_up"] is True
-        assert mbody["branch_deleted"] is True
-        assert mbody["drift_report"]["has_drift"] is True
-        assert "return 2" in (repo / "src" / "core.py").read_text(encoding="utf-8")
 
 
 def test_acp_transport_via_coding_stream_endpoint(tmp_path: Path) -> None:

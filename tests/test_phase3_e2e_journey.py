@@ -114,22 +114,11 @@ def test_phase3_workspace_journey(tmp_path: Path) -> None:
         memory = "# Project memory\n\nRecord source changes in the canvas.\n"
         memory_result = request("PUT", "/api/workspace/memory", json={"content": memory}).json()
         assert memory_result["bytes"] == len(memory.encode())
-        skill = request(
-            "POST",
-            "/api/skills",
-            json={
-                "name": "Review local change",
-                "description": "Verify the mounted source",
-                "prompt_guidance": "Check the updated source fingerprint.",
-            },
-        ).json()
-        assert skill["id"] == "ws:review-local-change"
         preferences = request(
             "PUT",
             "/api/workspace/coding-preferences",
             json={
                 "preferred_coding_agent": "custom",
-                "default_execution_mode": "direct",
                 "auto_sync_drift_after_code_run": True,
                 "cli_overrides": {"custom": str(cli)},
             },
@@ -239,5 +228,4 @@ def test_phase3_workspace_journey(tmp_path: Path) -> None:
         assert capsule in request("GET", "/api/capsules").json()
         assert request("GET", f"/api/agent/runs/{run_id}").json() == run
         assert request("GET", "/api/workspace/memory").json()["content"] == memory
-        assert skill in request("GET", "/api/skills").json()
         assert request("GET", f"{canvas_path}/export").json() == exported

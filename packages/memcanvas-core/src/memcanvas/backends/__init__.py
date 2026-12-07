@@ -1,15 +1,11 @@
-from memcanvas.backends.amem_backend import AMemBackend
-from memcanvas.backends.dense_rag_backend import DenseRAGBackend
-from memcanvas.backends.filesystem_backend import FilesystemBackend
-from memcanvas.backends.flat_graph_backend import FlatGraphBackend
-from memcanvas.backends.long_context_backend import LongContextBackend
+from importlib import import_module
+
 from memcanvas.backends.memcanvas_backend import (
     AblationPolicy,
     MemCanvasBackend,
     MemCanvasPolicy,
     ModularGraphBackend,
 )
-from memcanvas.backends.raptor_backend import RAPTORBackend
 
 __all__ = [
     "AMemBackend",
@@ -23,3 +19,21 @@ __all__ = [
     "ModularGraphBackend",
     "RAPTORBackend",
 ]
+
+_BASELINE_MODULES = {
+    "AMemBackend": "amem_backend",
+    "DenseRAGBackend": "dense_rag_backend",
+    "FilesystemBackend": "filesystem_backend",
+    "FlatGraphBackend": "flat_graph_backend",
+    "LongContextBackend": "long_context_backend",
+    "RAPTORBackend": "raptor_backend",
+}
+
+
+def __getattr__(name: str) -> type:
+    module = _BASELINE_MODULES.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    backend = getattr(import_module(f".{module}", __name__), name)
+    globals()[name] = backend
+    return backend

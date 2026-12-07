@@ -91,7 +91,6 @@ def test_bind_repo_status_metadata_and_event(git_repo: Path) -> None:
         binding = _bind(
             client,
             git_repo,
-            default_execution_mode="worktree",
             preferred_coding_agent="codex",
             auto_sync_drift_after_code_run=False,
             ignored_globs=["generated/**"],
@@ -102,7 +101,6 @@ def test_bind_repo_status_metadata_and_event(git_repo: Path) -> None:
         assert repo == {
             "root": str(git_repo),
             "default_branch": "main",
-            "default_execution_mode": "worktree",
             "preferred_coding_agent": "codex",
             "auto_sync_drift_after_code_run": False,
             "ignored_globs": ["generated/**"],

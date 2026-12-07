@@ -6,16 +6,13 @@ import type {
   CanvasMarkdownExport,
   CanvasModel,
   CapsuleModel,
-  CleanupWorktreeRequest,
   CodingAgentId,
   CodingAgentInfo,
-  CodingExecutionMode,
   DiscoveredModel,
   ImportRepoRequest,
   ImportRepoResponse,
   InitFromRepoRequest,
   InitFromRepoResponse,
-  ManagedWorktreeItem,
   ProviderInfo,
   RepoStatusResponse,
   RestoreWorkspaceOptions,
@@ -24,8 +21,6 @@ import type {
   ToastTone,
   WorkspaceArtifactItem,
   WorkspaceInfo,
-  WorktreeMergeRequest,
-  WorktreeMergeResult,
 } from "../api/types";
 import type { Locale } from "../i18n/translations";
 import { buildCanvasHierarchyTree } from "../components/canvasHierarchy";
@@ -52,8 +47,6 @@ interface WorkspaceState {
   codingAgents: CodingAgentInfo[];
   discoveringCodingAgents: boolean;
   preferredCodingAgent: CodingAgentId;
-  defaultExecutionMode: CodingExecutionMode;
-  worktrees: ManagedWorktreeItem[];
   locale: Locale;
   leftSidebarOpen: boolean;
   leftTab: "canvases" | "assets";
@@ -81,9 +74,6 @@ interface WorkspaceState {
   backupWorkspace: () => Promise<void>;
   restoreWorkspace: (file: File, opts?: RestoreWorkspaceOptions) => Promise<RestoreWorkspaceResponse>;
   refreshCodingAgents: (force?: boolean) => Promise<void>;
-  refreshWorktrees: () => Promise<void>;
-  cleanupWorktree: (runId: string, opts?: CleanupWorktreeRequest) => Promise<void>;
-  mergeWorktree: (runId: string, opts?: WorktreeMergeRequest) => Promise<WorktreeMergeResult | null>;
   bindRepo: (body: BindRepoRequest) => Promise<void>;
   importRepo: (body: ImportRepoRequest) => Promise<ImportRepoResponse | null>;
   initFromRepo: (body: InitFromRepoRequest) => Promise<InitFromRepoResponse | null>;
@@ -110,7 +100,6 @@ let pendingCodingAgents: {
   repoRoot?: string | null;
   promise: Promise<void>;
 } | null = null;
-let worktreesRequestSeq = 0;
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   client: null,
@@ -129,8 +118,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   codingAgents: [],
   discoveringCodingAgents: false,
   preferredCodingAgent: "claude",
-  defaultExecutionMode: "direct",
-  worktrees: [],
   locale: "zh",
   leftSidebarOpen: true,
   leftTab: "canvases",
@@ -314,7 +301,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       canvases,
       capsules,
       artifacts,
-      ...(sameWorkspace ? {} : { worktrees: [], codingAgents: [] }),
+      ...(sameWorkspace ? {} : { codingAgents: [] }),
       repoStatus: sameWorkspace && workspace.repo_root === previous?.repo_root
         ? get().repoStatus
         : null,
@@ -324,7 +311,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       ? activeCanvasId ?? undefined
       : undefined;
     void get().refreshCodingAgents();
-    void get().refreshWorktrees();
     await get().refreshRepoStatus(scopedCanvasId);
     return canvases;
   },
@@ -419,7 +405,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           set({
             codingAgents: response.agents,
             preferredCodingAgent: response.preferred_coding_agent,
-            defaultExecutionMode: response.default_execution_mode,
           });
         }
       })
@@ -434,57 +419,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       });
     pendingCodingAgents = { client, workspaceDir, repoRoot, promise };
     return promise;
-  },
-
-  refreshWorktrees: async () => {
-    const { client, workspace } = get();
-    if (!client) return;
-    const seq = ++worktreesRequestSeq;
-    try {
-      const { worktrees } = await client.listWorktrees();
-      const current = get();
-      if (
-        seq === worktreesRequestSeq &&
-        current.client === client &&
-        current.workspace?.workspace_dir === workspace?.workspace_dir
-      ) {
-        set({ worktrees });
-      }
-    } catch {
-      // Keep the last known registry if the endpoint is unavailable.
-    }
-  },
-
-  cleanupWorktree: async (runId, opts) => {
-    const { client, workspace } = get();
-    if (!client) return;
-    await client.cleanupWorktree(runId, opts);
-    if (get().client !== client || get().workspace?.workspace_dir !== workspace?.workspace_dir) return;
-    set((state) => ({ worktrees: state.worktrees.filter((item) => item.run_id !== runId) }));
-    await get().refreshWorktrees();
-  },
-
-  mergeWorktree: async (runId, opts) => {
-    const { client, workspace } = get();
-    if (!client) return null;
-    const activeCanvasId = useCanvasStore.getState().activeCanvasId;
-    const result = await client.mergeWorktree(runId, {
-      canvas_id: opts?.canvas_id ?? activeCanvasId,
-      auto_sync_drift: opts?.auto_sync_drift ?? true,
-      ...opts,
-    });
-    if (get().client !== client || get().workspace?.workspace_dir !== workspace?.workspace_dir) {
-      return result;
-    }
-    if (result.cleaned_up) {
-      set((state) => ({ worktrees: state.worktrees.filter((item) => item.run_id !== runId) }));
-    }
-    await Promise.all([
-      get().refreshWorktrees(),
-      get().refreshRepoStatus(activeCanvasId ?? undefined),
-      useCanvasStore.getState().refreshLint(),
-    ]);
-    return result;
   },
 
   bindRepo: async (body) => {

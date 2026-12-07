@@ -5,11 +5,8 @@ import type {
   CodingCaveatItem,
   CodingSummary,
   DriftReport,
-  WorktreeMergePreview,
-  WorktreeMergeResult,
-  WorktreeMergeStrategy,
 } from "../../api/types";
-import { Badge, Button, SegmentedControl } from "../../components/ui";
+import { Badge, Button } from "../../components/ui";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import { useInspectorStore } from "../../stores/useInspectorStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
@@ -39,210 +36,6 @@ function Caveat({ item }: { item: CodingCaveatItem }) {
       {ref && <p className="m-0 break-all font-mono">{ref}</p>}
       {summaries.map((summary, index) => <p key={index} className="m-0 whitespace-pre-wrap">{summary}</p>)}
     </li>
-  );
-}
-
-function WorktreeActions({ runId }: { runId: string }) {
-  const zh = useWorkspaceStore((s) => s.locale === "zh");
-  const client = useWorkspaceStore((s) => s.client);
-  const cleanupWorktree = useWorkspaceStore((s) => s.cleanupWorktree);
-  const mergeWorktree = useWorkspaceStore((s) => s.mergeWorktree);
-  const pushToast = useWorkspaceStore((s) => s.pushToast);
-  const activeRunId = useInspectorStore((s) => s.runScope?.runId);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [preview, setPreview] = useState<WorktreeMergePreview | null>(null);
-  const [strategy, setStrategy] = useState<WorktreeMergeStrategy>("merge");
-  const [cleanupAfter, setCleanupAfter] = useState(true);
-  const [deleteBranch, setDeleteBranch] = useState(true);
-  const [merged, setMerged] = useState<WorktreeMergeResult | null>(null);
-
-  const isRunning = runId === activeRunId;
-
-  const cleanup = async () => {
-    if (busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      await cleanupWorktree(runId);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const loadPreview = async () => {
-    if (busy || !client) return;
-    setBusy(true);
-    setError("");
-    setMerged(null);
-    try {
-      const next = await client.previewWorktreeMerge(runId);
-      setPreview(next);
-      setStrategy(next.can_fast_forward ? "ff-only" : "merge");
-    } catch (err) {
-      setPreview(null);
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const confirmMerge = async () => {
-    if (busy || !preview?.can_merge) return;
-    setBusy(true);
-    setError("");
-    try {
-      const res = await mergeWorktree(runId, {
-        strategy,
-        cleanup_after: cleanupAfter,
-        delete_branch: deleteBranch,
-      });
-      if (res) {
-        setMerged(res);
-        setPreview(null);
-        pushToast(
-          zh
-            ? `已合并 ${res.source_branch} 到 ${res.target_branch}`
-            : `Merged ${res.source_branch} into ${res.target_branch}`,
-          "success"
-        );
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap gap-1.5">
-        {client && (
-          <Button size="sm" variant="primary" disabled={busy || isRunning} onClick={() => void loadPreview()}>
-            {busy && !preview
-              ? (zh ? "正在检查…" : "Checking…")
-              : (zh ? "预览并合并" : "Preview & Merge")}
-          </Button>
-        )}
-        <Button size="sm" disabled={busy || isRunning} onClick={() => void cleanup()}>
-          {busy ? (zh ? "处理中…" : "Working…") : (zh ? "清理 Worktree" : "Cleanup Worktree")}
-        </Button>
-      </div>
-
-      {preview && (
-        <div className="space-y-2 rounded-sm border border-border-default bg-surface p-2.5 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-1">
-            <span className="font-mono font-medium text-ink-primary">
-              {preview.source_branch} → {preview.target_branch ?? "HEAD"}
-            </span>
-            <Badge tone={preview.can_merge ? "success" : "warning"}>
-              {preview.can_merge
-                ? (zh ? `可合并 · ${preview.commits_ahead} 提交` : `Ready · ${preview.commits_ahead} commits`)
-                : (zh ? "存在阻塞" : "Blocked")}
-            </Badge>
-          </div>
-          {preview.changed_files.length > 0 && (
-            <p className="m-0 text-ink-secondary">
-              {zh ? `涉及 ${preview.changed_files.length} 个文件` : `${preview.changed_files.length} file(s) changed`}
-            </p>
-          )}
-          {preview.diff_stat && (
-            <pre className="m-0 max-h-28 overflow-auto rounded-sm bg-surface-subtle p-1.5 font-mono text-[11px]">
-              {preview.diff_stat}
-            </pre>
-          )}
-          {preview.blocking_reasons.length > 0 && (
-            <ul role="alert" className="m-0 list-disc space-y-0.5 pl-4 text-danger-ink">
-              {preview.blocking_reasons.map((reason, idx) => (
-                <li key={idx}>{reason}</li>
-              ))}
-            </ul>
-          )}
-          {preview.can_merge && (
-            <div className="space-y-2 border-t border-border-subtle pt-2">
-              <SegmentedControl
-                ariaLabel={zh ? "合并策略" : "Merge strategy"}
-                size="xs"
-                fullWidth
-                value={strategy}
-                onChange={setStrategy}
-                options={[
-                  { value: "merge", label: "Merge" },
-                  ...(preview.can_fast_forward ? [{ value: "ff-only" as const, label: "FF-only" }] : []),
-                  { value: "squash", label: "Squash" },
-                ]}
-              />
-              <div className="flex flex-wrap gap-3 text-[11px] text-ink-secondary">
-                <label className="inline-flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={cleanupAfter}
-                    onChange={(e) => setCleanupAfter(e.target.checked)}
-                  />
-                  {zh ? "合并后清理 Worktree" : "Cleanup worktree"}
-                </label>
-                <label className="inline-flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={deleteBranch}
-                    onChange={(e) => setDeleteBranch(e.target.checked)}
-                  />
-                  {zh ? "删除临时分支" : "Delete branch"}
-                </label>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                <Button size="sm" variant="primary" disabled={busy} onClick={() => void confirmMerge()}>
-                  {busy ? (zh ? "合并中…" : "Merging…") : (zh ? "确认合并到主分支" : "Confirm Merge")}
-                </Button>
-                <Button size="sm" variant="ghost" disabled={busy} onClick={() => setPreview(null)}>
-                  {zh ? "取消" : "Cancel"}
-                </Button>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {merged && (
-        <p role="status" className="m-0 text-success-ink">
-          {zh
-            ? `已合并到 ${merged.target_branch}${merged.merge_commit ? ` (${merged.merge_commit.slice(0, 8)})` : ""}`
-            : `Merged into ${merged.target_branch}${merged.merge_commit ? ` (${merged.merge_commit.slice(0, 8)})` : ""}`}
-        </p>
-      )}
-      {error && <p role="alert" className="m-0 break-words text-danger-ink">{error}</p>}
-    </div>
-  );
-}
-
-export function ManagedWorktrees({ summaryRunId }: { summaryRunId?: string | null }) {
-  const zh = useWorkspaceStore((s) => s.locale === "zh");
-  const worktrees = useWorkspaceStore((s) => s.worktrees);
-  if (!worktrees.length) return null;
-  return (
-    <section className="text-xs text-ink-secondary">
-      <Disclosure title={zh ? `托管 Worktree（${worktrees.length}）` : `Managed Worktrees (${worktrees.length})`}>
-        <ul className="m-0 list-none divide-y divide-border-subtle p-0">
-          {worktrees.map((worktree) => (
-            <li key={worktree.run_id} className="space-y-1.5 py-2">
-              {worktree.branch && <p className="m-0 break-all font-mono font-medium text-ink-primary">{worktree.branch}</p>}
-              <p className="m-0 break-all font-mono">{worktree.workdir}</p>
-              {!worktree.exists && <p className="m-0 text-warning-ink">{zh ? "目录缺失" : "Directory missing"}</p>}
-              {(worktree.dirty_count > 0 || worktree.ahead_count > 0) && (
-                <p className="m-0 text-warning-ink">
-                  {zh
-                    ? `${worktree.dirty_count} 个未提交文件 · ${worktree.ahead_count} 个新增提交`
-                    : `${worktree.dirty_count} uncommitted files · ${worktree.ahead_count} commits ahead`}
-                </p>
-              )}
-              {worktree.run_id !== summaryRunId && <WorktreeActions runId={worktree.run_id} />}
-            </li>
-          ))}
-        </ul>
-      </Disclosure>
-    </section>
   );
 }
 
@@ -342,7 +135,6 @@ export function CodingSummaryCard({
   const zh = useWorkspaceStore((s) => s.locale === "zh");
   const repoRoot = useWorkspaceStore((s) => s.workspace?.repo_root);
   const activeCanvasId = useCanvasStore((s) => s.activeCanvasId);
-  const worktree = useWorkspaceStore((s) => s.worktrees.find((entry) => entry.run_id === summary.worktree_run_id));
   const drift = summary.drift_report;
   const failed = status === "failed" || (status !== "cancelled" && summary.exit_code !== null && summary.exit_code !== 0);
   const exitCode = summary.exit_code === null ? "" : (zh ? `退出码 ${summary.exit_code}` : `Exit ${summary.exit_code}`);
@@ -354,7 +146,6 @@ export function CodingSummaryCard({
     <section aria-label={zh ? "编码结果" : "Coding result"} className="space-y-2 rounded-md border border-border-subtle bg-surface-subtle p-3 text-xs text-ink-secondary">
       <div className="flex flex-wrap gap-1.5">
         <Badge>{summary.coding_agent}</Badge>
-        <Badge>{summary.execution_mode === "worktree" ? "Worktree" : (zh ? "直写" : "Direct")}</Badge>
         {summary.transport === "acp" && <Badge tone="capsule">ACP</Badge>}
         {summary.branch && <Badge className="max-w-full font-mono"><span className="truncate" title={summary.branch}>{summary.branch}</span></Badge>}
         <Badge tone={failed ? "danger" : "neutral"}>{exitLabel}</Badge>
@@ -384,6 +175,24 @@ export function CodingSummaryCard({
           </ul>
         )}
       </div>
+      {summary.diff_error && <p role="alert">{summary.diff_error}</p>}
+      {summary.packet_budget && (
+        <Disclosure title={zh
+          ? `上下文包（约 ${summary.packet_budget.rendered_tokens} tokens）`
+          : `Task packet (about ${summary.packet_budget.rendered_tokens} tokens)`}>
+          <p className="m-0 pl-4">{zh
+            ? `编译上下文 ${summary.packet_budget.compiled_context_tokens} / ${summary.packet_budget.context_budget} · 约束 ${summary.packet_budget.caveat_tokens} · 代码引用 ${summary.packet_budget.code_ref_tokens} · 记忆 ${summary.packet_budget.memory_tokens}`
+            : `Compiled context ${summary.packet_budget.compiled_context_tokens} / ${summary.packet_budget.context_budget} · Caveats ${summary.packet_budget.caveat_tokens} · Code refs ${summary.packet_budget.code_ref_tokens} · Memory ${summary.packet_budget.memory_tokens}`}</p>
+          {summary.packet_budget.context_omitted_refs > 0 && (
+            <p className="m-0 pl-4">{zh
+              ? `编译省略了 ${summary.packet_budget.context_omitted_refs} 个引用。`
+              : `Compilation omitted ${summary.packet_budget.context_omitted_refs} references.`}</p>
+          )}
+          {summary.packet_budget.memory_truncated && (
+            <p className="m-0 pl-4">{zh ? "工作区记忆已截断。" : "Workspace memory was truncated."}</p>
+          )}
+        </Disclosure>
+      )}
       {summary.diff_stat && (
         <Disclosure title={zh ? "变更统计" : "Diff stat"}>
           <pre className="m-0 max-h-40 overflow-auto rounded-sm bg-surface-muted p-2">{summary.diff_stat}</pre>
@@ -394,15 +203,13 @@ export function CodingSummaryCard({
           <pre className="m-0 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-danger-bg p-2 text-danger-ink">{summary.stderr_tail}</pre>
         </Disclosure>
       )}
-      {worktree && <WorktreeActions key={worktree.run_id} runId={worktree.run_id} />}
       {drift && "error" in drift && (
         <p className="m-0 break-words text-warning-ink">{zh ? "漂移检查失败。" : "Drift analysis failed."} {drift.error}</p>
       )}
       {drift && !("error" in drift) && drift.has_drift && (
         <CodingDriftActions
           report={drift}
-          canSync={Boolean(repoRoot && activeCanvasId === drift.canvas_id &&
-            (summary.execution_mode !== "direct" || repoRoot === summary.workdir))}
+          canSync={Boolean(repoRoot === summary.workdir && activeCanvasId === drift.canvas_id)}
         />
       )}
     </section>

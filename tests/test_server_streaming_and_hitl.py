@@ -113,13 +113,15 @@ def test_fastapi_async_run_hitl_approval_flow(tmp_path: Path) -> None:
                 tool_calls=[
                     ToolCall(
                         id="tc_1",
-                        name="upsert_node",
+                        name="mutate_graph",
                         arguments={
                             "canvas_id": "comp_retrieval_proposal",
                             "expected_rev": current_rev,
-                            "kind": "claim",
-                            "title": "HITL Approved Claim",
-                            "content": "Verified by human reviewer",
+                            "upsert_nodes": [{
+                                "kind": "decision",
+                                "title": "HITL Approved Decision",
+                                "content": "Verified by human reviewer",
+                            }],
                         },
                     )
                 ],
@@ -150,9 +152,9 @@ def test_fastapi_async_run_hitl_approval_flow(tmp_path: Path) -> None:
         start_resp = client.post(
             "/api/canvases/comp_retrieval_proposal/agent/runs",
             json={
-                "prompt": "Add a claim node",
+                "prompt": "Add a decision node",
                 "model": "mock-agent-v1",
-                "require_approval_for": ["upsert_node"],
+                "require_approval_for": ["mutate_graph"],
             },
         )
         assert start_resp.status_code == 200
@@ -187,5 +189,5 @@ def test_fastapi_async_run_hitl_approval_flow(tmp_path: Path) -> None:
 
         assert status == "completed"
         cvs = client.get("/api/canvases/comp_retrieval_proposal").json()
-        assert any(n["title"] == "HITL Approved Claim" for n in cvs["nodes"])
+        assert any(n["title"] == "HITL Approved Decision" for n in cvs["nodes"])
         assert asyncio is not None

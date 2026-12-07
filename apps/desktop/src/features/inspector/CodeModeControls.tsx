@@ -2,7 +2,7 @@ import { ChevronRight } from "lucide-react";
 
 import type { CodingAgentId } from "../../api/types";
 import { Badge, Button, cn, Input, SegmentedControl, SelectMenu } from "../../components/ui";
-import { useInspectorStore } from "../../stores/useInspectorStore";
+import { codingRunOptions, useInspectorStore } from "../../stores/useInspectorStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 
 const agentNames: Record<CodingAgentId, string> = {
@@ -20,20 +20,18 @@ export function CodeModeControls() {
   const discovering = useWorkspaceStore((s) => s.discoveringCodingAgents);
   const refreshCodingAgents = useWorkspaceStore((s) => s.refreshCodingAgents);
   const selectedAgent = useInspectorStore((s) => s.selectedCodingAgent);
-  const execution = useInspectorStore((s) => s.codingExecutionMode);
   const transport = useInspectorStore((s) => s.codingTransport);
-  const permission = useInspectorStore((s) => s.permissionMode);
-  const baseRef = useInspectorStore((s) => s.codingBaseRef);
+  const requestedPermission = useInspectorStore((s) => s.codingPermissionMode);
   const model = useInspectorStore((s) => s.codingModel);
   const allowDangerousAuto = useInspectorStore((s) => s.allowDangerousAuto);
   const setAgent = useInspectorStore((s) => s.setSelectedCodingAgent);
-  const setExecution = useInspectorStore((s) => s.setCodingExecutionMode);
   const setTransport = useInspectorStore((s) => s.setCodingTransport);
-  const setBaseRef = useInspectorStore((s) => s.setCodingBaseRef);
   const setModel = useInspectorStore((s) => s.setCodingModel);
   const setAllowDangerousAuto = useInspectorStore((s) => s.setAllowDangerousAuto);
 
   const selected = agents.find((agent) => agent.id === selectedAgent);
+  const { permission, supportsModel } = codingRunOptions(selected, transport, requestedPermission);
+  const canBypass = selected?.supports_dangerous_auto && permission === "auto";
   const options = agentIds.map((id) => {
     const agent = agents.find((entry) => entry.id === id);
     const available = agent?.available ?? false;
@@ -86,29 +84,15 @@ export function CodeModeControls() {
           )}
         </div>
       )}
-      <SegmentedControl
-        ariaLabel={zh ? "执行方式" : "Execution mode"}
-        value={execution}
-        onChange={setExecution}
-        size="xs"
-        fullWidth
-        options={[
-          { value: "direct", label: zh ? "当前分支直写" : "Direct" },
-          { value: "worktree", label: zh ? "Worktree 隔离" : "Worktree" },
-        ]}
-      />
-      <details className="mc-disclosure">
+      {selected?.permission_notes && (
+        <p className="m-0 text-xs text-ink-secondary">{selected.permission_notes}</p>
+      )}
+      {(selected?.supports_acp || supportsModel || canBypass) && <details className="mc-disclosure">
         <summary className="flex w-fit items-center gap-1 rounded-sm py-1 text-xs font-medium text-ink-secondary hover:text-ink-primary">
           <ChevronRight size={13} className="mc-chevron" aria-hidden="true" />
           {zh ? "高级选项" : "Advanced options"}
         </summary>
         <div className="space-y-2 pt-1 text-xs text-ink-secondary">
-          {execution === "worktree" && (
-            <label className="block space-y-1">
-              <span>{zh ? "基础引用（可选）" : "Base ref (optional)"}</span>
-              <Input value={baseRef} onChange={(e) => setBaseRef(e.target.value)} placeholder="HEAD" className="h-8 font-mono text-xs" />
-            </label>
-          )}
           {selected?.supports_acp && (
             <div className="space-y-1">
               <span>{zh ? "通信协议" : "Transport"}</span>
@@ -125,11 +109,11 @@ export function CodeModeControls() {
               />
             </div>
           )}
-          <label className="block space-y-1">
+          {supportsModel && <label className="block space-y-1">
             <span>{zh ? "模型（可选）" : "Model (optional)"}</span>
             <Input value={model} onChange={(e) => setModel(e.target.value)} className="h-8 font-mono text-xs" />
-          </label>
-          {permission === "auto" && (
+          </label>}
+          {canBypass && (
             <label className="flex items-start gap-2 rounded-sm bg-warning-bg px-2 py-1.5 text-warning-ink">
               <input
                 type="checkbox"
@@ -141,7 +125,7 @@ export function CodeModeControls() {
             </label>
           )}
         </div>
-      </details>
+      </details>}
     </section>
   );
 }

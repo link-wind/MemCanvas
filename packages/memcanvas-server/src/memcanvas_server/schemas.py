@@ -17,7 +17,6 @@ from memcanvas.runtime.gateway import ProviderAdapter
 from pydantic import BaseModel, Field
 
 from memcanvas_server.coding.adapters import CodingAgentId, CodingTransport, PermissionMode
-from memcanvas_server.coding.worktree import ExecutionMode, MergeStrategy
 
 
 class OpenWorkspaceRequest(BaseModel):
@@ -44,30 +43,20 @@ class UpdateMemoryRequest(BaseModel):
     content: str
 
 
-class SaveSkillRequest(BaseModel):
-    slug: str | None = None
-    name: str
-    description: str = ""
-    prompt_guidance: str
-
-
 class CodingPreferences(BaseModel):
     preferred_coding_agent: CodingAgentId = "claude"
-    default_execution_mode: ExecutionMode = "direct"
     auto_sync_drift_after_code_run: bool = True
     cli_overrides: dict[str, str] = Field(default_factory=dict)
 
 
 class UpdateCodingPreferencesRequest(BaseModel):
     preferred_coding_agent: CodingAgentId | None = None
-    default_execution_mode: ExecutionMode | None = None
     auto_sync_drift_after_code_run: bool | None = None
     cli_overrides: dict[CodingAgentId, str] | None = None
 
 
 class BindRepoRequest(BaseModel):
     repo_root: str | None = None
-    default_execution_mode: Literal["direct", "worktree"] | None = None
     preferred_coding_agent: CodingAgentId | None = None
     auto_sync_drift_after_code_run: bool | None = None
     ignored_globs: list[str] | None = None
@@ -241,10 +230,9 @@ class AgentRunRequest(BaseModel):
 class CodingRunRequest(BaseModel):
     prompt: str = Field(min_length=1)
     coding_agent: CodingAgentId | None = None
-    execution_mode: ExecutionMode | None = None
+    execution_mode: Literal["direct"] = Field(default="direct", exclude=True)
     transport: CodingTransport = "auto"
-    base_ref: str | None = Field(default=None, min_length=1)
-    permission_mode: PermissionMode = "ask"
+    permission_mode: PermissionMode | None = None
     allow_dangerous_auto: bool = False
     model: str | None = None
     session_id: str | None = Field(default=None, min_length=1)
@@ -252,21 +240,6 @@ class CodingRunRequest(BaseModel):
     focused_node_id: str | None = None
     working_budget: int = Field(default=1600, ge=0)
     auto_sync_drift: bool | None = None
-    actor_id: str = "human"
-
-
-class CleanupWorktreeRequest(BaseModel):
-    force: bool = False
-    delete_branch: bool = False
-
-
-class MergeWorktreeRequest(BaseModel):
-    strategy: MergeStrategy = "merge"
-    commit_message: str | None = None
-    cleanup_after: bool = False
-    delete_branch: bool = False
-    canvas_id: str | None = None
-    auto_sync_drift: bool = True
     actor_id: str = "human"
 
 
@@ -281,10 +254,6 @@ class AnswerQuestionRequest(BaseModel):
     question_id: str = Field(min_length=1)
     answers: list[dict[str, Any]] = Field(default_factory=list)
     skipped: bool = False
-
-
-class IngestArxivRequest(BaseModel):
-    arxiv_id: str = Field(min_length=1)
 
 
 class SearchCorpusRequest(BaseModel):

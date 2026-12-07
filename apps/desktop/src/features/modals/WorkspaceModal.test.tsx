@@ -17,7 +17,6 @@ const boundWorkspace = {
   repo: {
     root: repoDir,
     default_branch: "main",
-    default_execution_mode: "direct",
     preferred_coding_agent: "claude",
     auto_sync_drift_after_code_run: true,
     ignored_globs: [],

@@ -23,7 +23,7 @@ from memcanvas.engine.repo_sync import (
     refresh_canvas_code_refs,
     write_workspace_meta,
 )
-from memcanvas.runtime.toolsets import build_epistemic_canvas_tools, run_epistemic_lint
+from memcanvas.runtime.toolsets import build_epistemic_canvas_tools
 from memcanvas.workspace import MemCanvasWorkspace
 from pydantic import BaseModel
 
@@ -90,12 +90,6 @@ class MemCanvasMCPServer:
             write_workspace_meta(path, meta)
         ws = MemCanvasWorkspace(path / "memcanvas.db")
         return cls(ws, actor_id=actor_id, workspace_dir=path)
-
-    def _ensure_access(self, canvas_id: str, role: str = "admin") -> None:
-        ws = self.workspace
-        ws.store.get_canvas(canvas_id)
-        if not ws.scope.has_role(self.actor_id, canvas_id, role):  # type: ignore[arg-type]
-            ws.scope.grant(self.actor_id, canvas_id, "admin")
 
     def _require_workspace_dir(self) -> Path:
         if self.workspace_dir is None:
@@ -414,26 +408,29 @@ class MemCanvasMCPServer:
         return resources
 
     def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        with self.workspace.scope.as_local_owner(self.actor_id):
+            return self._call_tool(name, arguments)
+
+    def _call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         ws = self.workspace
 
         if name == "memcanvas_overview":
             canvas_id = arguments.get("canvas_id")
             if not canvas_id:
-                listing = self._epistemic["list_canvases"].handler(self.actor_id, {})
+                listing = self._epistemic["get_canvas_overview"].handler(self.actor_id, {})
+                listing["capsules"] = listing.pop("available_capsules")
                 listing["hierarchy_edges"] = ws.store.list_active_hierarchy_edges()
                 listing["canvas_stats"] = ws.store.list_canvas_stats()
                 return listing
             cid = str(canvas_id)
-            self._ensure_access(cid, "read")
-            overview = self._epistemic["get_canvas_overview"].handler(
-                self.actor_id, {"canvas_id": cid}
+            ws.scope.require(self.actor_id, cid, "read")
+            return self._epistemic["get_canvas_overview"].handler(
+                self.actor_id, {"canvas_id": cid, "include_lint": True}
             )
-            overview["lint"] = run_epistemic_lint(ws, self.actor_id, cid)
-            return overview
 
         if name == "memcanvas_compile":
             canvas_id = str(arguments["canvas_id"])
-            self._ensure_access(canvas_id, "read")
+            ws.scope.require(self.actor_id, canvas_id, "read")
             query = str(arguments.get("query", ""))
             compiled = ws.compiler.compile(
                 self.actor_id,
@@ -469,7 +466,7 @@ class MemCanvasMCPServer:
                 if not canvas_id:
                     raise ValueError("canvas_id is required when delete_canvas=true")
                 cid = str(canvas_id)
-                self._ensure_access(cid, "admin")
+                ws.scope.require(self.actor_id, cid, "admin")
                 return ws.canvas.delete_canvas(self.actor_id, cid)
 
             created_canvas: dict[str, Any] | None = None
@@ -486,7 +483,7 @@ class MemCanvasMCPServer:
             if not canvas_id:
                 raise ValueError("Provide either canvas_id or create_canvas_title")
             cid = str(canvas_id)
-            self._ensure_access(cid, "write")
+            ws.scope.require(self.actor_id, cid, "write")
 
             compact_ids = [str(x) for x in arguments.get("compact_node_ids") or []]
             if compact_ids:
@@ -505,7 +502,7 @@ class MemCanvasMCPServer:
             if arguments.get("import_capsule_id"):
                 cap_id = str(arguments["import_capsule_id"])
                 cap = ws.store.get_capsule(cap_id)
-                self._ensure_access(cap.source_canvas_id, "read")
+                ws.scope.require(self.actor_id, cap.source_canvas_id, "read")
                 rev_before = (
                     int(arguments["expected_rev"])
                     if arguments.get("expected_rev") is not None
@@ -561,7 +558,7 @@ class MemCanvasMCPServer:
 
         if name == "memcanvas_pack":
             canvas_id = str(arguments["canvas_id"])
-            self._ensure_access(canvas_id, "write")
+            ws.scope.require(self.actor_id, canvas_id, "write")
             cvs = ws.store.get_canvas(canvas_id)
             nodes_by_id = {n.id: n for n in ws.canvas.list_working_nodes(self.actor_id, canvas_id)}
             exported_ids = [str(x) for x in arguments.get("exported_node_ids") or []]
@@ -616,7 +613,7 @@ class MemCanvasMCPServer:
         if name == "memcanvas_expand":
             capsule_id = str(arguments["capsule_id"])
             cap = ws.store.get_capsule(capsule_id)
-            self._ensure_access(cap.source_canvas_id, "read")
+            ws.scope.require(self.actor_id, cap.source_canvas_id, "read")
             res = ws.composition.expand_capsule(
                 self.actor_id,
                 capsule_id,
@@ -629,7 +626,7 @@ class MemCanvasMCPServer:
 
         if name == "memcanvas_trace_impact":
             canvas_id = str(arguments["canvas_id"])
-            self._ensure_access(canvas_id, "read")
+            ws.scope.require(self.actor_id, canvas_id, "read")
             return self._epistemic["trace_impact"].handler(
                 self.actor_id,
                 {"canvas_id": canvas_id, "node_id": arguments.get("node_id")},
@@ -656,9 +653,9 @@ class MemCanvasMCPServer:
             args = _SyncDriftArguments.model_validate(arguments)
             directory = self._require_workspace_dir()
             if args.action == "analyze":
-                self._ensure_access(args.canvas_id, "read")
+                ws.scope.require(self.actor_id, args.canvas_id, "read")
                 return analyze_canvas_drift(ws, directory, self.actor_id, args.canvas_id)
-            self._ensure_access(args.canvas_id, "write")
+            ws.scope.require(self.actor_id, args.canvas_id, "write")
             return refresh_canvas_code_refs(
                 ws,
                 directory,
@@ -676,7 +673,7 @@ class MemCanvasMCPServer:
                 if binding.get("repo_root"):
                     ensure_project_workspace_gitignore(directory, Path(binding["repo_root"]))
             if args.canvas_id is not None:
-                self._ensure_access(args.canvas_id, "admin")
+                ws.scope.require(self.actor_id, args.canvas_id, "admin")
             return init_canvas_from_repo(
                 ws,
                 directory,
@@ -705,10 +702,10 @@ class MemCanvasMCPServer:
             }
         if uri.startswith("memcanvas://canvas/") and uri.endswith("/context"):
             canvas_id = uri.removeprefix("memcanvas://canvas/").removesuffix("/context")
-            self._ensure_access(canvas_id, "read")
-            compiled = self.workspace.compiler.compile(
-                self.actor_id, canvas_id, query="", token_budget=1600
-            )
+            with self.workspace.scope.as_local_owner(self.actor_id):
+                compiled = self.workspace.compiler.compile(
+                    self.actor_id, canvas_id, query="", token_budget=1600
+                )
             return {
                 "uri": uri,
                 "mimeType": "text/markdown",

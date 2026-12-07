@@ -113,7 +113,6 @@ class RepoBindingConfig(BaseModel):
     root: str
     default_branch: str = ""
     ignored_globs: list[str] = Field(default_factory=lambda: _DEFAULT_IGNORED_GLOBS.copy())
-    default_execution_mode: Literal["direct", "worktree"] = "direct"
     preferred_coding_agent: str = "claude"
     auto_sync_drift_after_code_run: bool = True
 
@@ -210,7 +209,6 @@ def bind_workspace_repo(
     *,
     allowed_repo_root: Path | None = None,
     allow_any_repo: bool = True,
-    default_execution_mode: Literal["direct", "worktree"] | None = None,
     preferred_coding_agent: str | None = None,
     auto_sync_drift_after_code_run: bool | None = None,
     ignored_globs: list[str] | None = None,
@@ -252,7 +250,6 @@ def bind_workspace_repo(
         {
             key: value
             for key, value in {
-                "default_execution_mode": default_execution_mode,
                 "preferred_coding_agent": preferred_coding_agent,
                 "auto_sync_drift_after_code_run": auto_sync_drift_after_code_run,
                 "ignored_globs": ignored_globs,
@@ -267,8 +264,7 @@ def bind_workspace_repo(
         raise InvalidReferenceError("Invalid repository binding options.") from exc
     repo = config.model_dump(mode="json")
     if isinstance(preferences, dict):
-        for key in ("preferred_coding_agent", "default_execution_mode",
-                    "auto_sync_drift_after_code_run"):
+        for key in ("preferred_coding_agent", "auto_sync_drift_after_code_run"):
             preferences[key] = repo[key]
     meta.update(schema_version=2, repo=repo)
     write_workspace_meta(workspace_dir, meta)

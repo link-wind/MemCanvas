@@ -1,5 +1,7 @@
 """Offline tests for Stage 3.5 caching, planning, resumption and reporting."""
 
+# ruff: noqa: E402
+
 from __future__ import annotations
 
 import importlib
@@ -16,11 +18,13 @@ from hashlib import sha256
 from types import SimpleNamespace
 from xml.etree import ElementTree
 
-import fastembed
-import numpy as np
 import pytest
 from memcanvas.backends.retrieval import BGE_MODEL, FastEmbedder
 from memcanvas.runtime import ModelPricing
+
+fastembed = pytest.importorskip("fastembed", reason="Paper sweep tests require the research group")
+np = pytest.importorskip("numpy", reason="Paper sweep tests require the research group")
+pytest.importorskip("sklearn", reason="The paper sweep includes LongMemEval")
 
 from experiments import analyze_paper_main_sweep as analyze
 from experiments import run_paper_main_sweep as sweep

@@ -141,19 +141,8 @@ def test_webpage_html_extraction_ssrf_guard_and_corpus_tool(tmp_path: Path) -> N
 
         # Desktop acquisition toolset finds the ingested webpage with clickable source_ref
         tools = {t.spec.name: t for t in build_desktop_acquisition_tools(state)}
-        assert set(tools.keys()) == {
-            "list_repo_files",
-            "read_repo_file",
-            "search_repo_code",
-            "search_corpus",
-            "search_github",
-            "attach_artifact",
-            "search_arxiv",
-            "ingest_arxiv",
-            "fetch_webpage",
-            "remember_preference",
-            "ask_user",
-            "sync_drift",
+        assert set(tools) == {
+            "search_corpus", "search_github", "fetch_webpage", "remember_preference", "ask_user",
         }
         search_out = tools["search_corpus"].handler("human", {"query": "silent summary drift"})
         assert len(search_out["hits"]) >= 1

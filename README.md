@@ -139,6 +139,9 @@ Ready-to-use plugin templates: [`packages/memcanvas-mcp/plugin-templates/mcp.jso
 uv run ruff check packages tests scripts
 uv run pytest -v
 
+# Include the optional research suites
+uv run --group research pytest -v
+
 # Frontend typecheck, production bundle, Vitest suite, and Playwright browser E2E
 npm --prefix apps/desktop run build
 npm --prefix apps/desktop test

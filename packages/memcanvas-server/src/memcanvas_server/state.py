@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import fcntl
+import hashlib
 import json
 import os
 import shutil
 import threading
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -42,7 +44,6 @@ from memcanvas_server.schemas import (
 
 _REPO_PREFERENCES = (
     "preferred_coding_agent",
-    "default_execution_mode",
     "auto_sync_drift_after_code_run",
 )
 
@@ -167,7 +168,7 @@ class ServerState:
             }
             write_workspace_meta(directory, meta)
 
-        ws = MemCanvasWorkspace(directory / "memcanvas.db")
+        ws = MemCanvasWorkspace(directory / "memcanvas.db", local_owner_id="human")
         try:
             ws.runs.recover_orphaned_runs()
             self._last_synced_seq = ws.store.latest_event_seq()
@@ -256,6 +257,33 @@ class ServerState:
             self.hub.publish_raw({"event_type": "workspace.switched", "payload": info})
             return info
 
+    @contextmanager
+    def _lock_central_import(self) -> Iterator[None]:
+        self.workspaces_root.mkdir(parents=True, exist_ok=True)
+        with (self.workspaces_root / ".memcanvas-import.lock").open("a+b") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+
+    def _central_workspace_dir(self, repo: Path) -> Path:
+        stem = safe_download_stem(repo.name, "project")
+        digest = hashlib.sha256(os.fsencode(repo)).hexdigest()
+        candidates = [
+            self.workspaces_root / name
+            for name in (stem, *(f"{stem}-{digest[:size]}" for size in (10, 20, 64)))
+        ]
+        first_free = None
+        for candidate in candidates:
+            if candidate.is_symlink():
+                continue
+            if not candidate.exists():
+                first_free = first_free or candidate
+                continue
+            if candidate.is_dir() and load_workspace_repo_root(candidate) == repo:
+                return candidate
+        if first_free is None:
+            raise InvalidReferenceError("Cannot assign a central workspace directory for the repo.")
+        return first_free
+
     def import_repo_workspace(
         self,
         repo_root: str | Path,
@@ -288,10 +316,11 @@ class ServerState:
                 raise PermissionDeniedError(message=".memcanvas must be a local directory.")
             ws_dir = ws_dir.resolve()
             ensure_project_workspace_gitignore(ws_dir, repo)
-        else:
-            ws_dir = (self.workspaces_root / safe_download_stem(repo.name, "project")).resolve()
 
-        with self._switch_lock:
+        central = workspace_strategy == "central"
+        with self._switch_lock, (self._lock_central_import() if central else nullcontext()):
+            if central:
+                ws_dir = self._central_workspace_dir(repo)
             self.run_manager.cancel_all_runs(clear_finished=True)
             self._hybrid_embedder = None
             old = self.workspace
@@ -500,7 +529,6 @@ class ServerState:
         self,
         repo_root: str | Path | None,
         *,
-        default_execution_mode: Literal["direct", "worktree"] | None = None,
         preferred_coding_agent: str | None = None,
         auto_sync_drift_after_code_run: bool | None = None,
         ignored_globs: list[str] | None = None,
@@ -511,7 +539,6 @@ class ServerState:
                 repo_root,
                 allowed_repo_root=self.workspaces_root,
                 allow_any_repo=self.allow_any_workspace,
-                default_execution_mode=default_execution_mode,
                 preferred_coding_agent=preferred_coding_agent,
                 auto_sync_drift_after_code_run=auto_sync_drift_after_code_run,
                 ignored_globs=ignored_globs,

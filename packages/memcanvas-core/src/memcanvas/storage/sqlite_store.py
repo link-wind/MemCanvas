@@ -1288,6 +1288,9 @@ class SQLiteStore:
                 )
         return doc
 
+    def has_indexed_documents(self) -> bool:
+        return self._conn.execute("SELECT 1 FROM doc_chunks LIMIT 1").fetchone() is not None
+
     def list_documents(self) -> list[Document]:
         rows = self._conn.execute("SELECT * FROM documents ORDER BY created_at DESC").fetchall()
         return [self._row_to_document(r) for r in rows]

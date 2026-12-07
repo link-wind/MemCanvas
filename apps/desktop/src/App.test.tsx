@@ -44,7 +44,6 @@ it("shows startup states and reconnects the event bus with fresh sidecar credent
       return Response.json(port === "10002" && !freshOpened ? { ...info, workspace_dir: "/default" } : info);
     }
     if (pathname === "/api/coding-agents") return Response.json({ agents: [] });
-    if (pathname === "/api/workspace/worktrees") return Response.json({ worktrees: [] });
     if (pathname === "/api/workspace/repo-status") {
       return Response.json({ bound: false, is_git_repo: false, dirty_files: [] });
     }
