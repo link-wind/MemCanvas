@@ -97,6 +97,8 @@ export function NodeInspectorTab() {
   const compileQuery = useInspectorStore((s) => s.compileQuery);
   const resolveSourceRef = useInspectorStore((s) => s.resolveSourceRef);
   const askAgentAboutNode = useInspectorStore((s) => s.askAgentAboutNode);
+  const sendNodeToCodeAgent = useInspectorStore((s) => s.sendNodeToCodeAgent);
+  const agentRunning = useInspectorStore((s) => s.agentRunning);
   const uploadWorkspaceArtifact = useInspectorStore((s) => s.uploadWorkspaceArtifact);
 
   const t = TRANSLATIONS[locale];
@@ -377,8 +379,9 @@ export function NodeInspectorTab() {
           )}
           <button
             type="button"
+            disabled={agentRunning}
             onClick={() => askAgentAboutNode(selectedNode.title, selectedNode.id)}
-            className="inline-flex h-8 items-center gap-1.5 rounded-sm border border-border-subtle bg-surface-subtle px-2.5 text-[13px] font-medium text-ink-secondary transition-colors hover:border-border-default hover:text-ink-primary cursor-pointer"
+            className="inline-flex h-8 items-center gap-1.5 rounded-sm border border-border-subtle bg-surface-subtle px-2.5 text-[13px] font-medium text-ink-secondary transition-colors hover:border-border-default hover:text-ink-primary cursor-pointer disabled:opacity-45"
           >
             <Bot size={14} aria-hidden="true" />
             <span>{locale === "zh" ? "问 Agent" : "Ask Agent"}</span>
@@ -593,6 +596,16 @@ export function NodeInspectorTab() {
                 </button>
               )}
             </div>
+          )}
+          {selectedNode.kind !== "capsule" && (
+            <Button
+              size="sm"
+              disabled={agentRunning}
+              onClick={() => sendNodeToCodeAgent(selectedNode.title, selectedNode.id)}
+            >
+              <Code2 size={14} aria-hidden="true" />
+              {locale === "zh" ? "用 Code Agent 实现 / 修复" : "Implement with Code Agent"}
+            </Button>
           )}
         </section>
 

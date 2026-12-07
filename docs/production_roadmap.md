@@ -219,21 +219,21 @@ flowchart TB
 ---
 
 ### Phase 2：桌面端内置 `Code Mode` 编排层（5–7 天）
-- [ ] **后端编排底座**：新建 `packages/memcanvas-server/src/memcanvas_server/coding/`：
+- [x] **后端编排底座**：
   - `packet.py`：`CodingTaskPacket` 契约打包器（编译上下文 + 强制 `system_caveat_refs` + `MEMORY.md`）；
-  - `worktree.py`：`direct` 与 `git worktree` 双模式管理器（创建、diff 采集、合并辅助、清理）；
-  - `adapters/`：`ClaudeCodeAdapter`、`CodexAdapter`、`AntigravityAdapter`（`agy` stream-json & `acp`）、`DshAdapter`、`CustomAdapter`；
+  - `worktree.py`：`direct` 与 `git worktree` 双模式管理器，支持创建、diff 采集、托管列表与清理；
+  - `adapters.py`：支持 Claude Code、Codex、Antigravity（stream-json）、DSH 与 Custom CLI，并报告各适配器的能力；
   - `runner.py`：进程生命周期管理、取消信号、事件归一化到 `RunManager` SSE 与 `agent_runs`/`agent_spans`。
-- [ ] **Server API 扩展**：
+- [x] **Server API 扩展**：
   - `GET /api/coding-agents`（探测本机 `claude`/`codex`/`agy`/`dsh` 可用性、路径与版本）；
-  - `POST /api/canvases/{canvas_id}/coding/stream`（或扩展 `/agent/stream` 支持 `mode="code"`、`coding_agent`、`execution_mode="direct"|"worktree"`、`base_ref`）；
+  - `POST /api/canvases/{canvas_id}/coding/stream`（支持 `coding_agent`、`execution_mode`、`base_ref`、权限模式和节点焦点）；
+  - `GET /api/workspace/worktrees`（列出托管 worktree）；
   - `POST /api/workspace/worktrees/{run_id}/cleanup`（清理已完成 worktree）。
-- [ ] **Post-Run 自动回写钩子**：编码运行结束后自动执行 `sync_drift`，在结果卡片输出变更文件列表、受影响节点清单与一键「同步到画布」动作。
-- [ ] **前端双模式 Copilot**：
-  - `AgentRunTab.tsx` 增加 `Architect` / `Code` 模式切换器、Coding Agent 选择器与 `直写 / Worktree` 切换；
-  - `CanvasNodeCard` 与 `NodeInspectorTab` 增加「用 Code Agent 实现 / 修复」快捷入口。
-
-> **验收标准**：分别在 `direct` 与 `worktree` 模式下，使用至少两种本机 CLI（如 `claude`/`codex`/`agy`）从画布节点发起编码任务，端到端完成流式观察、取消控制、代码修改和跑后画布同步。
+- [x] **运行后漂移同步**：仓库启用自动漂移检查时，`direct` 运行结束后分析漂移。结果卡显示变更文件、受影响节点、强制注入约束，并提供 SHA-256 刷新及 Architect 审批同步入口。
+- [x] **前端双模式 Copilot**：`AgentRunTab.tsx` 支持 Architect / Code 切换、CLI 和权限选择、直写 / Worktree、运行历史与托管清理。`NodeInspectorTab` 提供「用 Code Agent 实现 / 修复」节点入口。
+- [x] **前端回归测试**：Vitest 覆盖仓库绑定入口、编码参数、终止结果、历史诊断、Worktree 清理、漂移同步与节点入口。
+- [ ] **后续适配**：Worktree 合并辅助与 Antigravity ACP 通道。
+- [ ] **实机验收**：使用至少两种本机 CLI（如 `claude`/`codex`/`agy`），覆盖 `direct` 与 `worktree` 模式下的节点发起、流式观察、取消控制、代码修改和运行后画布同步。
 
 ---
 

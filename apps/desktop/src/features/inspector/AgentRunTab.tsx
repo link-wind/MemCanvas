@@ -19,13 +19,14 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
-import { Button, cn, IconButton, SelectMenu } from "../../components/ui";
+import { Button, cn, IconButton, SegmentedControl, SelectMenu } from "../../components/ui";
 import { TRANSLATIONS } from "../../i18n/translations";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import {
   type AgentPermissionMode,
   useInspectorStore,
 } from "../../stores/useInspectorStore";
+import { useModalStore } from "../../stores/useModalStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import {
   AgentProcessView,
@@ -34,6 +35,8 @@ import {
   type TraceStepView,
 } from "./AgentTraceList";
 import { ApprovalReviewCard } from "./ApprovalReviewCard";
+import { CodeModeControls } from "./CodeModeControls";
+import { CodingSummaryCard, ManagedWorktrees } from "./CodingSummaryCard";
 import { CompilerLensTab } from "./CompilerLensTab";
 import { MarkdownView } from "./MarkdownView";
 import { QuestionOptionCard } from "./QuestionOptionCard";
@@ -46,6 +49,9 @@ export function AgentRunTab() {
   const models = useWorkspaceStore((s) => s.models);
   const skills = useWorkspaceStore((s) => s.skills);
   const pushToast = useWorkspaceStore((s) => s.pushToast);
+  const repoRoot = useWorkspaceStore((s) => s.workspace?.repo_root);
+  const codingAgents = useWorkspaceStore((s) => s.codingAgents);
+  const openWorkspaceModal = useModalStore((s) => s.openWorkspaceModal);
 
   const activeCanvasId = useCanvasStore((s) => s.activeCanvasId);
   const detail = useCanvasStore((s) => s.detail);
@@ -58,7 +64,11 @@ export function AgentRunTab() {
   const selectedSkillId = useInspectorStore((s) => s.selectedSkillId);
   const agentPrompt = useInspectorStore((s) => s.agentPrompt);
   const activeRunPrompt = useInspectorStore((s) => s.activeRunPrompt);
+  const activeRunId = useInspectorStore((s) => s.activeRunId);
   const agentRunning = useInspectorStore((s) => s.agentRunning);
+  const copilotMode = useInspectorStore((s) => s.copilotMode);
+  const selectedCodingAgent = useInspectorStore((s) => s.selectedCodingAgent);
+  const liveCodingSummary = useInspectorStore((s) => s.liveCodingSummary);
   const permissionMode = useInspectorStore((s) => s.permissionMode);
   const compilerLensOpen = useInspectorStore((s) => s.compilerLensOpen);
   const streamingText = useInspectorStore((s) => s.streamingText);
@@ -74,6 +84,7 @@ export function AgentRunTab() {
   const setSelectedSkillId = useInspectorStore((s) => s.setSelectedSkillId);
   const setAgentPrompt = useInspectorStore((s) => s.setAgentPrompt);
   const setPermissionMode = useInspectorStore((s) => s.setPermissionMode);
+  const setCopilotMode = useInspectorStore((s) => s.setCopilotMode);
   const setCompilerLensOpen = useInspectorStore((s) => s.setCompilerLensOpen);
   const setRightPanelMode = useInspectorStore((s) => s.setRightPanelMode);
   const setActiveRunIndex = useInspectorStore((s) => s.setActiveRunIndex);
@@ -118,7 +129,20 @@ export function AgentRunTab() {
     [activeNodes]
   );
 
-  const activeRecord = !draftMode ? runHistory[activeRunIndex] ?? null : null;
+  const zh = locale === "zh";
+  const isCode = copilotMode === "code";
+  const needsRepo = isCode && !repoRoot;
+  const selectedRecord = !draftMode ? runHistory[activeRunIndex] : undefined;
+  const savedCodingSummary = selectedRecord?.result.coding_summary ?? selectedRecord?.result.cost?.coding_summary;
+  const recordMode = selectedRecord?.mode ?? (savedCodingSummary ? "code" : "architect");
+  const activeRecord = recordMode === copilotMode ? selectedRecord : undefined;
+  const codingSummary = isCode && !draftMode ? liveCodingSummary ?? savedCodingSummary : null;
+  const summaryCard = codingSummary && (
+    <CodingSummaryCard key={activeRecord?.id ?? activeRunId} summary={codingSummary} status={activeRecord?.status} />
+  );
+  const canRun = !agentRunning && Boolean(activeCanvasId && agentPrompt.trim()) &&
+    (!isCode || Boolean(repoRoot && codingAgents.some((agent) => agent.id === selectedCodingAgent && agent.available)));
+  const promptLabel = isCode ? (zh ? "编码任务" : "Coding task") : t.agentPlaceholder;
   const selectedNode = useMemo(
     () => activeNodes.find((n) => n.id === selectedNodeId) ?? null,
     [activeNodes, selectedNodeId]
@@ -321,12 +345,12 @@ export function AgentRunTab() {
         ? `已完成 ${desc.label}，继续整理…`
         : `Finished ${desc.label}, synthesizing…`;
     }
-    return locale === "zh" ? "正在分析画布与指令…" : "Analyzing canvas…";
-  }, [pendingQuestion, pendingApproval, latestLiveTool, nodeTitleById, locale]);
+    if (isCode) return zh ? "编码 Agent 正在运行…" : "Coding agent is running…";
+    return zh ? "正在分析画布与指令…" : "Analyzing canvas…";
+  }, [pendingQuestion, pendingApproval, latestLiveTool, nodeTitleById, locale, isCode, zh]);
 
-  return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      {/* Minimal Contextual Header */}
+  const header = (
+    <>
       <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-4">
         <div className="flex min-w-0 items-center gap-2">
           {selectedNode ? (
@@ -349,7 +373,7 @@ export function AgentRunTab() {
         </div>
 
         <div className="flex items-center gap-1">
-          {hasSessionView && !agentRunning && (
+          {(hasSessionView || codingSummary) && !agentRunning && (
             <IconButton
               aria-label={locale === "zh" ? "新对话" : "New prompt"}
               title={locale === "zh" ? "新对话" : "New prompt"}
@@ -376,27 +400,68 @@ export function AgentRunTab() {
               }))}
             />
           )}
-          <IconButton
-            aria-label={t.compilerLens}
-            title={t.compilerLens}
-            size="sm"
-            active={compilerLensOpen}
-            onClick={() => setCompilerLensOpen(!compilerLensOpen)}
-          >
-            <SlidersHorizontal size={15} aria-hidden="true" />
-          </IconButton>
+          {!isCode && (
+            <IconButton
+              aria-label={t.compilerLens}
+              title={t.compilerLens}
+              size="sm"
+              active={compilerLensOpen}
+              onClick={() => setCompilerLensOpen(!compilerLensOpen)}
+            >
+              <SlidersHorizontal size={15} aria-hidden="true" />
+            </IconButton>
+          )}
         </div>
       </div>
 
+      <fieldset disabled={agentRunning} className="m-0 min-w-0 shrink-0 border-0 border-b border-border-subtle px-4 py-2 disabled:opacity-65">
+        <SegmentedControl
+          ariaLabel={zh ? "Copilot 模式" : "Copilot mode"}
+          value={copilotMode}
+          onChange={setCopilotMode}
+          fullWidth
+          size="xs"
+          options={[
+            { value: "architect", label: zh ? "架构" : "Architect" },
+            { value: "code", label: zh ? "编码" : "Code" },
+          ]}
+        />
+      </fieldset>
+    </>
+  );
+
+  if (needsRepo) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        {header}
+        <div className="flex-1 space-y-3 overflow-y-auto px-4 py-5">
+          <p className="m-0 text-sm text-ink-secondary">
+            {zh ? "绑定代码仓库后，即可从画布发起编码任务。" : "Bind a code repository to run coding tasks from this canvas."}
+          </p>
+          <Button size="sm" variant="primary" onClick={() => openWorkspaceModal("repo")}>
+            {zh ? "绑定代码仓库" : "Bind Code Repo"}
+          </Button>
+          <ManagedWorktrees summaryRunId={codingSummary?.worktree_run_id} />
+          {summaryCard}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {header}
       {/* On-Demand Context Compiler Lens Drawer */}
-      {compilerLensOpen && (
+      {!isCode && compilerLensOpen && (
         <div className="max-h-[340px] shrink-0 overflow-y-auto border-b border-border-subtle bg-surface-subtle">
           <CompilerLensTab />
         </div>
       )}
 
       {/* Single Clean Tab-Free Vertical Flow */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3.5">
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3.5">
+        {isCode && !agentRunning && <CodeModeControls />}
+        {isCode && <ManagedWorktrees summaryRunId={codingSummary?.worktree_run_id} />}
         {hasSessionView ? (
           <div className="space-y-3">
             {/* Compact User Prompt */}
@@ -456,6 +521,7 @@ export function AgentRunTab() {
                     variant="danger"
                     size="sm"
                     className="h-7 shrink-0 px-2.5 text-xs"
+                    disabled={!activeRunId || Boolean(liveCodingSummary)}
                     onClick={(e) => {
                       e.preventDefault();
                       void cancelActiveRun();
@@ -557,7 +623,7 @@ export function AgentRunTab() {
                   </div>
                 )}
               </div>
-            ) : !agentRunning && activeRecord ? (
+            ) : !agentRunning && activeRecord && (!codingSummary || activeRecord.status === "failed") ? (
               <div className="rounded-md border border-warning-border bg-warning-bg px-3.5 py-2.5 text-xs text-warning-ink">
                 {locale === "zh"
                   ? `本次运行已提前结束（${activeRecord.result.terminated_reason || "未生成总结"}），可点开上方步骤条查看详情或重新运行。`
@@ -565,7 +631,7 @@ export function AgentRunTab() {
               </div>
             ) : null}
           </div>
-        ) : (
+        ) : !isCode ? (
           /* Clean Actionable Starter State */
           <div className="flex h-full flex-col justify-end gap-2 pb-1">
             {starterActions.map((act) => (
@@ -580,7 +646,8 @@ export function AgentRunTab() {
               </button>
             ))}
           </div>
-        )}
+        ) : null}
+        {summaryCard}
       </div>
 
       {/* Docked Interactive Slot: Option Cards (`ask_user`) or Write Approval (`ApprovalReviewCard`) */}
@@ -603,7 +670,7 @@ export function AgentRunTab() {
       <div className="shrink-0 border-t border-border-subtle bg-surface p-3.5">
         <div className="rounded-md border border-border-default bg-surface-subtle p-2.5 transition-colors focus-within:border-accent-primary focus-within:bg-surface">
           <label htmlFor="agent-prompt-input" className="sr-only">
-            {t.agentPlaceholder}
+            {promptLabel}
           </label>
           <textarea
             id="agent-prompt-input"
@@ -611,10 +678,12 @@ export function AgentRunTab() {
             value={agentPrompt}
             onChange={(e) => setAgentPrompt(e.target.value)}
             placeholder={
-              locale === "zh" ? "输入指令，⌘Enter 发送..." : "Ask Agent, ⌘Enter to send..."
+              isCode
+                ? (zh ? "描述要实现或修复的内容…" : "Describe what to implement or fix…")
+                : (zh ? "输入指令，⌘Enter 发送..." : "Ask Agent, ⌘Enter to send...")
             }
             onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !agentRunning) {
+              if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !e.nativeEvent.isComposing && canRun) {
                 e.preventDefault();
                 void runAgent();
               }
@@ -623,72 +692,74 @@ export function AgentRunTab() {
           />
 
           <div className="mt-2 flex items-center justify-between gap-2 border-t border-border-subtle pt-2">
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-              {providerOptions.length > 1 && (
+            {!isCode && (
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                {providerOptions.length > 1 && (
+                  <SelectMenu
+                    ariaLabel="Provider"
+                    value={selectedProvider}
+                    options={providerOptions}
+                    onSelect={(next) => {
+                      setSelectedModel("");
+                      void selectProvider(next);
+                    }}
+                    placement="top"
+                    size="xs"
+                    variant="subtle"
+                    className="max-w-[92px]"
+                    menuClassName="w-56"
+                  />
+                )}
+
                 <SelectMenu
-                  ariaLabel="Provider"
-                  value={selectedProvider}
-                  options={providerOptions}
-                  onSelect={(next) => {
-                    setSelectedModel("");
-                    void selectProvider(next);
-                  }}
+                  ariaLabel="Model"
+                  value={selectedModel || modelOptions[0]?.value}
+                  options={modelOptions}
+                  onSelect={setSelectedModel}
                   placement="top"
                   size="xs"
                   variant="subtle"
-                  className="max-w-[92px]"
-                  menuClassName="w-56"
+                  leadingIcon={<Cpu size={13} className="shrink-0 text-ink-muted" aria-hidden="true" />}
+                  className="max-w-[132px]"
                 />
-              )}
 
-              <SelectMenu
-                ariaLabel="Model"
-                value={selectedModel || modelOptions[0]?.value}
-                options={modelOptions}
-                onSelect={setSelectedModel}
-                placement="top"
-                size="xs"
-                variant="subtle"
-                leadingIcon={<Cpu size={13} className="shrink-0 text-ink-muted" aria-hidden="true" />}
-                className="max-w-[132px]"
-              />
+                {skills.length > 0 && (
+                  <SelectMenu
+                    ariaLabel="Optional Skill"
+                    value={selectedSkillId}
+                    options={skillOptions}
+                    onSelect={setSelectedSkillId}
+                    placement="top"
+                    size="xs"
+                    variant="subtle"
+                    leadingIcon={
+                      <BookMarked size={13} className="shrink-0 text-ink-muted" aria-hidden="true" />
+                    }
+                    className="max-w-[100px]"
+                    menuClassName="w-64"
+                  />
+                )}
 
-              {skills.length > 0 && (
                 <SelectMenu
-                  ariaLabel="Optional Skill"
-                  value={selectedSkillId}
-                  options={skillOptions}
-                  onSelect={setSelectedSkillId}
+                  ariaLabel="Safety mode"
+                  value={permissionMode}
+                  options={permissionOptions}
+                  onSelect={setPermissionMode}
                   placement="top"
+                  align="end"
                   size="xs"
                   variant="subtle"
-                  leadingIcon={
-                    <BookMarked size={13} className="shrink-0 text-ink-muted" aria-hidden="true" />
-                  }
-                  className="max-w-[100px]"
-                  menuClassName="w-64"
                 />
-              )}
-
-              <SelectMenu
-                ariaLabel="Safety mode"
-                value={permissionMode}
-                options={permissionOptions}
-                onSelect={setPermissionMode}
-                placement="top"
-                align="end"
-                size="xs"
-                variant="subtle"
-              />
-            </div>
+              </div>
+            )}
 
             <button
               type="button"
               aria-label={agentRunning ? t.runningAgentBtn : t.runAgentBtn}
-              disabled={agentRunning || !agentPrompt.trim()}
+              disabled={!canRun}
               onClick={() => void runAgent()}
               className={cn(
-                "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent-primary text-white transition-colors hover:bg-accent-primary-hover cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                "ml-auto inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent-primary text-white transition-colors hover:bg-accent-primary-hover cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
               )}
             >
               {agentRunning ? (

@@ -432,21 +432,105 @@ export interface AgentTraceToolCall {
   summary?: Record<string, unknown>;
 }
 
+export type CodingAgentId = "claude" | "codex" | "agy" | "dsh" | "custom";
+export type CodingExecutionMode = "direct" | "worktree";
+
+export interface CodingAgentInfo {
+  id: CodingAgentId;
+  name: string;
+  available: boolean;
+  executable: string | null;
+  version: string | null;
+  supports_stream_json: boolean;
+  supports_resume: boolean;
+  supports_acp: boolean;
+  description: string;
+}
+
+export interface CodingAgentsResponse {
+  agents: CodingAgentInfo[];
+  preferred_coding_agent: CodingAgentId;
+  default_execution_mode: CodingExecutionMode;
+}
+
+export interface CodingRunRequest {
+  prompt: string;
+  coding_agent?: CodingAgentId | null;
+  execution_mode?: CodingExecutionMode | null;
+  base_ref?: string | null;
+  permission_mode?: "read-only" | "ask" | "auto";
+  allow_dangerous_auto?: boolean;
+  model?: string | null;
+  session_id?: string | null;
+  resume_session_id?: string | null;
+  focused_node_id?: string | null;
+  working_budget?: number;
+  auto_sync_drift?: boolean | null;
+  actor_id?: string;
+}
+
+export interface CodingCaveatItem {
+  kind?: string;
+  ref?: string;
+  summary?: string;
+  [key: string]: unknown;
+}
+
+export interface CodingSummary {
+  coding_agent: CodingAgentId;
+  execution_mode: CodingExecutionMode;
+  workdir: string;
+  branch: string | null;
+  base_ref: string | null;
+  changed_files: string[];
+  diff_stat: string;
+  external_session_id: string | null;
+  exit_code: number | null;
+  stderr_tail: string;
+  injected_caveats: CodingCaveatItem[];
+  drift_report: DriftReport | { error: string } | null;
+  worktree_run_id: string | null;
+}
+
+export interface ManagedWorktreeItem {
+  run_id: string;
+  execution_mode: CodingExecutionMode;
+  repo_root: string;
+  workdir: string;
+  branch: string | null;
+  base_ref: string | null;
+  base_head: string | null;
+  before_dirty_paths: string[];
+  worktree_path: string | null;
+  exists: boolean;
+  dirty_count: number;
+  ahead_count: number;
+}
+
+export interface CleanupWorktreeRequest {
+  force?: boolean;
+  delete_branch?: boolean;
+}
+
+export interface CostSummary {
+  llm_calls: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  cache_hit_tokens: number;
+  tool_calls: number;
+  expand_calls: number;
+  estimated_cost_usd: number;
+  coding_summary?: CodingSummary | null;
+}
+
 export interface AgentRunResult {
   task_id: string;
   backend_name: string;
   final_answer: string;
   steps_taken: number;
   terminated_reason: string;
-  cost: {
-    llm_calls: number;
-    prompt_tokens: number;
-    completion_tokens: number;
-    cache_hit_tokens: number;
-    tool_calls: number;
-    expand_calls: number;
-    estimated_cost_usd: number;
-  };
+  cost: CostSummary;
+  coding_summary?: CodingSummary | null;
   traces: Array<{
     step: number;
     compiled_tokens: number;
@@ -514,6 +598,7 @@ export interface AgentRunRecord {
   prompt: string;
   model: string;
   status?: string;
+  mode?: "architect" | "code";
   result: AgentRunResult;
 }
 
@@ -570,6 +655,7 @@ export interface PersistedAgentRun {
   model: string;
   prompt: string;
   status: string;
+  config?: Record<string, unknown>;
   final_answer: string;
   steps_taken: number;
   terminated_reason: string;

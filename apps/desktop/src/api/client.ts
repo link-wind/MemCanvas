@@ -9,7 +9,10 @@ import type {
   CanvasModel,
   CapsuleContract,
   CapsuleModel,
+  CleanupWorktreeRequest,
   CodePreviewResponse,
+  CodingAgentsResponse,
+  CodingRunRequest,
   CompiledContext,
   CorpusSearchHit,
   DiscoveredModel,
@@ -20,6 +23,7 @@ import type {
   ExpandResult,
   InitFromRepoRequest,
   InitFromRepoResponse,
+  ManagedWorktreeItem,
   NodeKind,
   NodeModel,
   NodeProgress,
@@ -90,6 +94,24 @@ export class MemCanvasApiClient {
     body: BindRepoRequest
   ): Promise<WorkspaceInfo & ({ bound: true; is_git_repo: boolean } | { bound: false })> {
     return this.request("/api/workspace/bind-repo", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  listCodingAgents(): Promise<CodingAgentsResponse> {
+    return this.request("/api/coding-agents");
+  }
+
+  listWorktrees(): Promise<{ worktrees: ManagedWorktreeItem[] }> {
+    return this.request("/api/workspace/worktrees");
+  }
+
+  cleanupWorktree(
+    runId: string,
+    body: CleanupWorktreeRequest = {}
+  ): Promise<{ run_id: string; removed: boolean; branch_deleted: boolean }> {
+    return this.request(`/api/workspace/worktrees/${encodeURIComponent(runId)}/cleanup`, {
       method: "POST",
       body: JSON.stringify(body),
     });
@@ -479,7 +501,7 @@ export class MemCanvasApiClient {
     });
   }
 
-  async streamAgent(
+  streamAgent(
     canvasId: string,
     payload: {
       prompt: string;
@@ -499,21 +521,38 @@ export class MemCanvasApiClient {
     onEvent: (ev: AgentStreamEvent) => void,
     signal?: AbortSignal
   ): Promise<void> {
+    return this.streamRun(`/api/canvases/${encodeURIComponent(canvasId)}/agent/stream`, payload, onEvent, signal);
+  }
+
+  streamCodingAgent(
+    canvasId: string,
+    body: CodingRunRequest,
+    onEvent: (ev: AgentStreamEvent) => void,
+    signal?: AbortSignal
+  ): Promise<void> {
+    return this.streamRun(`/api/canvases/${encodeURIComponent(canvasId)}/coding/stream`, body, onEvent, signal);
+  }
+
+  private async streamRun(
+    path: string,
+    payload: object,
+    onEvent: (ev: AgentStreamEvent) => void,
+    signal?: AbortSignal
+  ): Promise<void> {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (this.conn.token) {
       headers.Authorization = `Bearer ${this.conn.token}`;
     }
-    const res = await fetch(
-      `${this.conn.baseUrl}/api/canvases/${encodeURIComponent(canvasId)}/agent/stream`,
-      {
-        method: "POST",
-        headers,
-        body: JSON.stringify(payload),
-        signal,
-      }
-    );
+    const res = await fetch(`${this.conn.baseUrl}${path}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+      signal,
+    });
     if (!res.ok || !res.body) {
-      throw new Error(`Agent stream failed (HTTP ${res.status})`);
+      const error = await res.json().catch(() => null);
+      const detail = error?.message ?? error?.detail;
+      throw new Error(typeof detail === "string" ? detail : `Agent stream failed (HTTP ${res.status})`);
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();

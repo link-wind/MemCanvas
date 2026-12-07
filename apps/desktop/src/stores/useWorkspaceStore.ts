@@ -5,10 +5,15 @@ import type {
   BindRepoRequest,
   CanvasModel,
   CapsuleModel,
+  CleanupWorktreeRequest,
+  CodingAgentId,
+  CodingAgentInfo,
+  CodingExecutionMode,
   DiscoveredModel,
   DocumentModel,
   InitFromRepoRequest,
   InitFromRepoResponse,
+  ManagedWorktreeItem,
   ProviderInfo,
   RepoStatusResponse,
   SkillTemplateModel,
@@ -36,6 +41,11 @@ interface WorkspaceState {
   providers: ProviderInfo[];
   selectedProvider: string;
   models: DiscoveredModel[];
+  codingAgents: CodingAgentInfo[];
+  discoveringCodingAgents: boolean;
+  preferredCodingAgent: CodingAgentId;
+  defaultExecutionMode: CodingExecutionMode;
+  worktrees: ManagedWorktreeItem[];
   locale: Locale;
   leftSidebarOpen: boolean;
   leftTab: "canvases" | "assets";
@@ -57,6 +67,9 @@ interface WorkspaceState {
   bootstrap: () => Promise<MemCanvasApiClient | null>;
   refreshWorkspaceLists: (apiOverride?: MemCanvasApiClient) => Promise<CanvasModel[]>;
   refreshRepoStatus: (canvasId?: string) => Promise<void>;
+  refreshCodingAgents: () => Promise<void>;
+  refreshWorktrees: () => Promise<void>;
+  cleanupWorktree: (runId: string, opts?: CleanupWorktreeRequest) => Promise<void>;
   bindRepo: (body: BindRepoRequest) => Promise<void>;
   initFromRepo: (body: InitFromRepoRequest) => Promise<InitFromRepoResponse | null>;
   openWorkspaceDir: (dir: string) => Promise<CanvasModel[]>;
@@ -67,6 +80,14 @@ interface WorkspaceState {
 const toastTimers = new Map<string, number>();
 let workspaceListsRequestSeq = 0;
 let repoStatusRequestSeq = 0;
+let codingAgentsRequestSeq = 0;
+let pendingCodingAgents: {
+  client: MemCanvasApiClient;
+  workspaceDir?: string;
+  repoRoot?: string | null;
+  promise: Promise<void>;
+} | null = null;
+let worktreesRequestSeq = 0;
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   client: null,
@@ -83,6 +104,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   providers: [],
   selectedProvider: "magpie",
   models: [],
+  codingAgents: [],
+  discoveringCodingAgents: false,
+  preferredCodingAgent: "claude",
+  defaultExecutionMode: "direct",
+  worktrees: [],
   locale: "zh",
   leftSidebarOpen: true,
   leftTab: "canvases",
@@ -205,6 +231,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       documents,
       artifacts,
       skills,
+      ...(sameWorkspace ? {} : { worktrees: [], codingAgents: [] }),
       repoStatus: sameWorkspace && workspace.repo_root === previous?.repo_root
         ? get().repoStatus
         : null,
@@ -213,6 +240,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const scopedCanvasId = sameWorkspace && canvases.some((canvas) => canvas.id === activeCanvasId)
       ? activeCanvasId ?? undefined
       : undefined;
+    void get().refreshCodingAgents();
+    void get().refreshWorktrees();
     await get().refreshRepoStatus(scopedCanvasId);
     return canvases;
   },
@@ -239,6 +268,77 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 
+  refreshCodingAgents: async () => {
+    const { client, workspace } = get();
+    if (!client) return;
+    const workspaceDir = workspace?.workspace_dir;
+    const repoRoot = workspace?.repo_root;
+    if (
+      pendingCodingAgents?.client === client &&
+      pendingCodingAgents.workspaceDir === workspaceDir &&
+      pendingCodingAgents.repoRoot === repoRoot
+    ) return pendingCodingAgents.promise;
+
+    const seq = ++codingAgentsRequestSeq;
+    set({ discoveringCodingAgents: true });
+    const promise = Promise.resolve()
+      .then(() => client.listCodingAgents())
+      .then((response) => {
+        const current = get();
+        if (
+          seq === codingAgentsRequestSeq &&
+          current.client === client &&
+          current.workspace?.workspace_dir === workspaceDir &&
+          current.workspace?.repo_root === repoRoot
+        ) {
+          set({
+            codingAgents: response.agents,
+            preferredCodingAgent: response.preferred_coding_agent,
+            defaultExecutionMode: response.default_execution_mode,
+          });
+        }
+      })
+      .catch(() => {
+        // Older servers may not expose Coding Agent discovery.
+      })
+      .finally(() => {
+        if (seq === codingAgentsRequestSeq) {
+          pendingCodingAgents = null;
+          set({ discoveringCodingAgents: false });
+        }
+      });
+    pendingCodingAgents = { client, workspaceDir, repoRoot, promise };
+    return promise;
+  },
+
+  refreshWorktrees: async () => {
+    const { client, workspace } = get();
+    if (!client) return;
+    const seq = ++worktreesRequestSeq;
+    try {
+      const { worktrees } = await client.listWorktrees();
+      const current = get();
+      if (
+        seq === worktreesRequestSeq &&
+        current.client === client &&
+        current.workspace?.workspace_dir === workspace?.workspace_dir
+      ) {
+        set({ worktrees });
+      }
+    } catch {
+      // Keep the last known registry if the endpoint is unavailable.
+    }
+  },
+
+  cleanupWorktree: async (runId, opts) => {
+    const { client, workspace } = get();
+    if (!client) return;
+    await client.cleanupWorktree(runId, opts);
+    if (get().client !== client || get().workspace?.workspace_dir !== workspace?.workspace_dir) return;
+    set((state) => ({ worktrees: state.worktrees.filter((item) => item.run_id !== runId) }));
+    await get().refreshWorktrees();
+  },
+
   bindRepo: async (body) => {
     const { client, workspace: previous } = get();
     if (!client) return;
@@ -251,6 +351,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     workspaceListsRequestSeq += 1;
     set({ workspace, repoStatus: null });
     const { activeCanvasId, refreshLint } = useCanvasStore.getState();
+    void get().refreshCodingAgents();
     await Promise.all([get().refreshRepoStatus(activeCanvasId ?? undefined), refreshLint()]);
   },
 

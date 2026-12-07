@@ -4,7 +4,11 @@ import type {
   AgentQuestionItem,
   AgentRunRecord,
   AgentRunResult,
+  AgentStreamEvent,
   AgentTraceToolCall,
+  CodingAgentId,
+  CodingExecutionMode,
+  CodingSummary,
   CompiledContext,
   CorpusSearchHit,
   PendingApprovalItem,
@@ -17,6 +21,7 @@ import { useWorkspaceStore } from "./useWorkspaceStore";
 
 export type RightPanelMode = "auto" | "agent";
 export type AgentPermissionMode = "read-only" | "ask" | "auto";
+type CopilotMode = "architect" | "code";
 
 const MUTATING_TOOLS = [
   "mutate_graph",
@@ -31,6 +36,7 @@ const MUTATING_TOOLS = [
 ];
 
 let activeStreamAbort: AbortController | null = null;
+let runHistoryRequestSeq = 0;
 
 export interface LiveStep {
   step: number;
@@ -61,6 +67,14 @@ interface InspectorState {
   agentRunning: boolean;
   activeRunId: string | null;
   permissionMode: AgentPermissionMode;
+  copilotMode: CopilotMode;
+  selectedCodingAgent: CodingAgentId;
+  codingExecutionMode: CodingExecutionMode;
+  codingBaseRef: string;
+  codingModel: string;
+  allowDangerousAuto: boolean;
+  focusedCodingNodeId: string | null;
+  liveCodingSummary: CodingSummary | null;
   streamingText: string;
   streamingReasoning: string;
   liveSteps: LiveStep[];
@@ -73,6 +87,7 @@ interface InspectorState {
 
   setRightPanelMode: (mode: RightPanelMode) => void;
   askAgentAboutNode: (nodeTitle: string, nodeId: string) => void;
+  sendNodeToCodeAgent: (nodeTitle: string, nodeId: string) => void;
   prepareAgentSyncPrompt: (prompt: string) => void;
   startNewAgentDraft: () => void;
   setCompilerLensOpen: (open: boolean) => void;
@@ -83,6 +98,12 @@ interface InspectorState {
   setSelectedSkillId: (skillId: string) => void;
   setAgentPrompt: (prompt: string) => void;
   setPermissionMode: (mode: AgentPermissionMode) => void;
+  setCopilotMode: (mode: CopilotMode) => void;
+  setSelectedCodingAgent: (agent: CodingAgentId) => void;
+  setCodingExecutionMode: (mode: CodingExecutionMode) => void;
+  setCodingBaseRef: (ref: string) => void;
+  setCodingModel: (model: string) => void;
+  setAllowDangerousAuto: (allow: boolean) => void;
   setActiveRunIndex: (index: number) => void;
   clearCompiled: () => void;
   resetForContextSwitch: (opts?: { clearCorpus?: boolean }) => void;
@@ -99,7 +120,7 @@ interface InspectorState {
     sha256: string;
   } | null>;
   ingestArxiv: (arxivId: string) => Promise<boolean>;
-  loadCanvasRuns: (canvasId: string) => Promise<void>;
+  loadCanvasRuns: (canvasId: string, terminalRecord?: AgentRunRecord) => Promise<void>;
   runAgent: () => Promise<void>;
   cancelActiveRun: () => Promise<void>;
   respondApproval: (
@@ -134,6 +155,14 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
   agentRunning: false,
   activeRunId: null,
   permissionMode: "ask",
+  copilotMode: "architect",
+  selectedCodingAgent: "claude",
+  codingExecutionMode: "direct",
+  codingBaseRef: "",
+  codingModel: "",
+  allowDangerousAuto: false,
+  focusedCodingNodeId: null,
+  liveCodingSummary: null,
   streamingText: "",
   streamingReasoning: "",
   liveSteps: [],
@@ -152,6 +181,7 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
   },
 
   askAgentAboutNode: (nodeTitle, nodeId) => {
+    if (get().agentRunning) return;
     const { locale, setRightSidebarOpen } = useWorkspaceStore.getState();
     const prefix =
       locale === "zh"
@@ -159,15 +189,43 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
         : `Focusing on "${nodeTitle}" (${nodeId}), `;
     set((state) => ({
       rightPanelMode: "agent",
+      copilotMode: "architect",
       draftMode: true,
-      agentPrompt: state.agentPrompt.trim() ? state.agentPrompt : prefix,
+      focusedCodingNodeId: null,
+      allowDangerousAuto: false,
+      agentPrompt: state.copilotMode === "architect" && state.agentPrompt.trim() ? state.agentPrompt : prefix,
     }));
+    setRightSidebarOpen(true);
+  },
+
+  sendNodeToCodeAgent: (nodeTitle, nodeId) => {
+    if (get().agentRunning) return;
+    const { locale, setRightSidebarOpen } = useWorkspaceStore.getState();
+    get().setCompilerLensOpen(false);
+    set({
+      rightPanelMode: "agent",
+      copilotMode: "code",
+      draftMode: true,
+      allowDangerousAuto: false,
+      focusedCodingNodeId: nodeId,
+      agentPrompt: locale === "zh"
+        ? `请实现或修复「${nodeTitle}」，遵循节点契约并验证改动。`
+        : `Implement or fix "${nodeTitle}". Follow its contracts and verify the changes.`,
+    });
     setRightSidebarOpen(true);
   },
 
   prepareAgentSyncPrompt: (agentPrompt) => {
     get().setCompilerLensOpen(false);
-    set({ rightPanelMode: "agent", draftMode: true, permissionMode: "ask", agentPrompt });
+    set({
+      rightPanelMode: "agent",
+      copilotMode: "architect",
+      draftMode: true,
+      permissionMode: "ask",
+      allowDangerousAuto: false,
+      focusedCodingNodeId: null,
+      agentPrompt,
+    });
     useWorkspaceStore.getState().setRightSidebarOpen(true);
   },
 
@@ -178,6 +236,8 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
     set((state) => ({
       draftMode: true,
       agentPrompt: "",
+      focusedCodingNodeId: null,
+      liveCodingSummary: null,
       historySinceByCanvas: activeCanvasId
         ? { ...state.historySinceByCanvas, [activeCanvasId]: nowIso }
         : state.historySinceByCanvas,
@@ -207,8 +267,29 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
   setSelectedModel: (selectedModel) => set({ selectedModel }),
   setSelectedSkillId: (selectedSkillId) => set({ selectedSkillId }),
   setAgentPrompt: (agentPrompt) => set({ agentPrompt }),
-  setPermissionMode: (permissionMode) => set({ permissionMode }),
-  setActiveRunIndex: (activeRunIndex) => set({ activeRunIndex, draftMode: false }),
+  setPermissionMode: (permissionMode) => set((state) => ({
+    permissionMode,
+    allowDangerousAuto: permissionMode === "auto" && state.allowDangerousAuto,
+  })),
+  setCopilotMode: (copilotMode) => {
+    if (get().agentRunning || get().copilotMode === copilotMode) return;
+    if (copilotMode === "code") get().setCompilerLensOpen(false);
+    set({ copilotMode, allowDangerousAuto: false });
+  },
+  setSelectedCodingAgent: (selectedCodingAgent) => set({ selectedCodingAgent, allowDangerousAuto: false }),
+  setCodingExecutionMode: (codingExecutionMode) => set({ codingExecutionMode, allowDangerousAuto: false }),
+  setCodingBaseRef: (codingBaseRef) => set({ codingBaseRef }),
+  setCodingModel: (codingModel) => set({ codingModel }),
+  setAllowDangerousAuto: (allowDangerousAuto) => set({
+    allowDangerousAuto: get().permissionMode === "auto" && allowDangerousAuto,
+  }),
+  setActiveRunIndex: (activeRunIndex) => {
+    const record = get().runHistory[activeRunIndex];
+    if (!record) return;
+    const copilotMode = record.mode ?? (record.result.coding_summary || record.result.cost.coding_summary ? "code" : "architect");
+    get().setCopilotMode(copilotMode);
+    set({ activeRunIndex, draftMode: false, liveCodingSummary: null });
+  },
   clearCompiled: () => set({ compiled: null }),
 
   resetForContextSwitch: (opts) => {
@@ -221,6 +302,11 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
       resolvedSource: null,
       agentRunning: false,
       activeRunId: null,
+      focusedCodingNodeId: null,
+      liveCodingSummary: null,
+      allowDangerousAuto: false,
+      runHistory: [],
+      activeRunIndex: 0,
       streamingText: "",
       streamingReasoning: "",
       liveSteps: [],
@@ -230,8 +316,6 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
         ? {
             corpusHits: [],
             corpusQuery: "",
-            runHistory: [],
-            activeRunIndex: 0,
             historySinceByCanvas: {},
           }
         : {}),
@@ -327,17 +411,26 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
     }
   },
 
-  loadCanvasRuns: async (canvasId) => {
-    const { client } = useWorkspaceStore.getState();
+  loadCanvasRuns: async (canvasId, terminalRecord) => {
+    const { client, workspace } = useWorkspaceStore.getState();
     if (!client || !canvasId) return;
+    const seq = ++runHistoryRequestSeq;
     try {
       const rows = await client.listAgentRuns(canvasId, 15);
+      const currentWorkspace = useWorkspaceStore.getState();
+      if (
+        seq !== runHistoryRequestSeq ||
+        currentWorkspace.client !== client ||
+        currentWorkspace.workspace?.workspace_dir !== workspace?.workspace_dir ||
+        useCanvasStore.getState().activeCanvasId !== canvasId
+      ) return;
       const history: AgentRunRecord[] = rows.map((r) => ({
         id: r.id,
         createdAt: new Date(r.created_at).toLocaleTimeString(),
         prompt: r.prompt,
         model: r.model,
         status: r.status,
+        mode: r.config?.mode === "code" || r.cost?.coding_summary ? "code" : "architect",
         result: {
           task_id: r.id,
           backend_name: "memcanvas",
@@ -352,22 +445,41 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
             tool_calls: r.cost?.tool_calls ?? 0,
             expand_calls: r.cost?.expand_calls ?? 0,
             estimated_cost_usd: r.cost?.estimated_cost_usd ?? 0,
+            coding_summary: r.cost?.coding_summary,
           },
           traces: r.traces ?? [],
         },
       }));
-      set({ runHistory: history, activeRunIndex: 0 });
+      if (terminalRecord && !history.some((item) => item.id === terminalRecord.id)) {
+        history.unshift(terminalRecord);
+      }
+      set((state) => {
+        const selected = state.runHistory[state.activeRunIndex];
+        return {
+          runHistory: history.slice(0, 15),
+          activeRunIndex: Math.max(0, history.findIndex((item) => item.id === selected?.id)),
+        };
+      });
     } catch {
       // Ignore history fetch failures on older servers.
     }
   },
 
   runAgent: async () => {
-    const { client, models, selectedProvider, pushToast, refreshWorkspaceLists } =
-      useWorkspaceStore.getState();
+    const {
+      client, workspace, codingAgents, models, selectedProvider, locale, pushToast,
+      refreshRepoStatus, refreshWorkspaceLists, refreshWorktrees,
+    } = useWorkspaceStore.getState();
     const activeCanvasId = useCanvasStore.getState().activeCanvasId;
-    const prompt = get().agentPrompt.trim();
-    if (!client || !activeCanvasId || !prompt) return;
+    const draft = get();
+    const prompt = draft.agentPrompt.trim();
+    if (!client || !activeCanvasId || !prompt || draft.agentRunning) return;
+
+    const isCode = draft.copilotMode === "code";
+    const zh = locale === "zh";
+    if (isCode && (!workspace?.repo_root || !codingAgents.some((agent) =>
+      agent.id === draft.selectedCodingAgent && agent.available
+    ))) return;
 
     const focusedNodeId = useCanvasStore.getState().selectedNodeId;
     const defaultModelForProvider =
@@ -378,7 +490,9 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
           : "deepseek-v3.2";
     const fallbackModel =
       models.find((m) => m.tool_call)?.id || models[0]?.id || defaultModelForProvider;
-    const model = get().selectedModel.trim() || fallbackModel;
+    const model = isCode
+      ? draft.codingModel.trim() || draft.selectedCodingAgent
+      : draft.selectedModel.trim() || fallbackModel;
 
     set({
       agentRunning: true,
@@ -391,6 +505,8 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
       liveSteps: [],
       pendingApproval: null,
       pendingQuestion: null,
+      liveCodingSummary: null,
+      allowDangerousAuto: false,
     });
 
     if (activeStreamAbort) {
@@ -398,223 +514,251 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
     }
     const streamAbort = new AbortController();
     activeStreamAbort = streamAbort;
+    let terminalRecord: AgentRunRecord | undefined;
+    const onEvent = (ev: AgentStreamEvent) => {
+      if (streamAbort.signal.aborted) return;
+      if (ev.event_type === "run.started") {
+        set({ activeRunId: ev.run_id });
+      } else if (ev.event_type === "step.started") {
+        set((state) => ({
+          // Reset per-step streaming text so prior tool steps' intro text stays in step logs
+          streamingText: "",
+          liveSteps: [
+            ...state.liveSteps,
+            {
+              step: ev.step,
+              compiled_tokens: Number(ev.payload.compiled_tokens ?? 0),
+              expansion_hint_count: Number(ev.payload.expansion_hint_count ?? 0),
+              assistant_content: "",
+              tool_calls: [],
+            },
+          ],
+        }));
+      } else if (ev.event_type === "llm.delta") {
+        const delta = String(ev.payload.content ?? "");
+        const reasoning = String(ev.payload.reasoning ?? "");
+        if (delta || reasoning) {
+          set((state) => {
+            const nextSteps =
+              delta && state.liveSteps.length > 0
+                ? state.liveSteps.map((s) =>
+                    s.step === ev.step
+                      ? { ...s, assistant_content: s.assistant_content + delta }
+                      : s
+                  )
+                : state.liveSteps;
+            return {
+              streamingText: delta ? state.streamingText + delta : state.streamingText,
+              streamingReasoning: reasoning
+                ? state.streamingReasoning + reasoning
+                : state.streamingReasoning,
+              liveSteps: nextSteps,
+            };
+          });
+        }
+      } else if (ev.event_type === "tool.approval_required") {
+        set({
+          pendingApproval: {
+            run_id: ev.run_id,
+            approval_id: String(ev.payload.approval_id ?? ""),
+            call_id: String(ev.payload.call_id ?? ""),
+            name: String(ev.payload.name ?? ""),
+            args: (ev.payload.args as Record<string, unknown>) || {},
+          },
+        });
+      } else if (ev.event_type === "tool.question_required") {
+        const rawQuestions = Array.isArray(ev.payload.questions)
+          ? (ev.payload.questions as AgentQuestionItem[])
+          : [];
+        set({
+          pendingQuestion: {
+            run_id: ev.run_id,
+            question_id: String(ev.payload.question_id ?? ""),
+            call_id: String(ev.payload.call_id ?? ""),
+            questions: rawQuestions,
+          },
+        });
+      } else if (ev.event_type === "tool.called") {
+        const callId = String(ev.payload.call_id ?? "");
+        const toolName = String(ev.payload.name ?? "");
+        const args = (ev.payload.args as Record<string, unknown>) || {};
+        set((state) => ({
+          liveSteps: state.liveSteps.map((s) =>
+            s.step === ev.step
+              ? {
+                  ...s,
+                  tool_calls: [
+                    ...s.tool_calls,
+                    {
+                      call_id: callId,
+                      name: toolName,
+                      ok: true,
+                      status: "running",
+                      token_cost: 0,
+                      args,
+                    },
+                  ],
+                }
+              : s
+          ),
+        }));
+      } else if (ev.event_type === "tool.completed") {
+        const callId = String(ev.payload.call_id ?? "");
+        const toolName = String(ev.payload.name ?? "");
+        const toolOk = Boolean(ev.payload.ok);
+        const errorText =
+          typeof ev.payload.error === "string" && ev.payload.error
+            ? ev.payload.error
+            : undefined;
+        const summary =
+          ev.payload.summary && typeof ev.payload.summary === "object"
+            ? (ev.payload.summary as Record<string, unknown>)
+            : undefined;
+        const durationMs =
+          typeof ev.payload.duration_ms === "number" ? ev.payload.duration_ms : undefined;
+        set((state) => {
+          const nextSteps = state.liveSteps.map((s) => {
+            if (s.step !== ev.step) return s;
+            const existingIdx = callId
+              ? s.tool_calls.findIndex((tc) => tc.call_id === callId)
+              : -1;
+            const updatedCall: AgentTraceToolCall = {
+              call_id: callId || undefined,
+              name: toolName,
+              ok: toolOk,
+              status: toolOk ? "ok" : "error",
+              token_cost: Number(ev.payload.token_cost ?? 0),
+              duration_ms: durationMs,
+              args: (ev.payload.args as Record<string, unknown>) || {},
+              error: errorText,
+              summary,
+            };
+            if (existingIdx >= 0) {
+              const copy = [...s.tool_calls];
+              copy[existingIdx] = updatedCall;
+              return { ...s, tool_calls: copy };
+            }
+            return { ...s, tool_calls: [...s.tool_calls, updatedCall] };
+          });
+          return {
+            liveSteps: nextSteps,
+            pendingApproval:
+              state.pendingApproval?.call_id === callId ? null : state.pendingApproval,
+            pendingQuestion:
+              state.pendingQuestion?.call_id === callId ? null : state.pendingQuestion,
+          };
+        });
+        // Immediately refresh the live canvas as the agent builds nodes/edges or ingests docs.
+        if (!isCode && toolOk && (MUTATING_TOOLS.includes(toolName) || toolName === "ingest_arxiv" || toolName === "fetch_webpage")) {
+          void Promise.all([
+            refreshWorkspaceLists(),
+            useCanvasStore.getState().refreshActiveCanvas(),
+          ]);
+        }
+      } else if (ev.event_type === "run.completed" || ev.event_type === "run.cancelled" || ev.event_type === "run.failed") {
+        const result = ev.payload.result as AgentRunResult | undefined;
+        const summary = result?.coding_summary ?? result?.cost?.coding_summary ??
+          (ev.payload.coding_summary as CodingSummary | undefined);
+        if (summary) set({ liveCodingSummary: summary });
+        if (result) {
+          const record: AgentRunRecord = {
+            id: ev.run_id,
+            createdAt: new Date().toLocaleTimeString(),
+            prompt,
+            model,
+            mode: draft.copilotMode,
+            status: ev.event_type.slice("run.".length),
+            result: summary ? { ...result, coding_summary: summary } : result,
+          };
+          terminalRecord = record;
+          set((state) => ({
+            runHistory: [record, ...state.runHistory.filter((r) => r.id !== ev.run_id)].slice(
+              0,
+              15
+            ),
+            activeRunIndex: 0,
+          }));
+        }
+        if (ev.event_type === "run.failed") {
+          pushToast(String(ev.payload.error ?? (zh ? "运行失败" : "Agent run failed")), "error");
+        } else if (ev.event_type === "run.cancelled") {
+          pushToast(zh ? "运行已取消" : "Agent run cancelled", "info");
+        } else if (isCode) {
+          pushToast(zh ? "编码运行已完成" : "Coding run finished", "success");
+        } else if (result) {
+          pushToast(
+            `Agent finished (${result.steps_taken} steps · $${result.cost.estimated_cost_usd.toFixed(5)})`,
+            "success"
+          );
+        }
+      }
+    };
 
     try {
-      await client.streamAgent(
-        activeCanvasId,
-        {
+      if (isCode) {
+        await client.streamCodingAgent(activeCanvasId, {
+          prompt,
+          coding_agent: draft.selectedCodingAgent,
+          execution_mode: draft.codingExecutionMode,
+          base_ref: draft.codingExecutionMode === "worktree" ? draft.codingBaseRef.trim() || undefined : undefined,
+          model: draft.codingModel.trim() || undefined,
+          permission_mode: draft.permissionMode,
+          allow_dangerous_auto: draft.permissionMode === "auto" && draft.allowDangerousAuto,
+          focused_node_id: draft.focusedCodingNodeId ?? focusedNodeId,
+          working_budget: draft.compileBudget,
+        }, onEvent, streamAbort.signal);
+      } else {
+        await client.streamAgent(activeCanvasId, {
           prompt,
           provider: selectedProvider,
           model,
-          working_budget: get().compileBudget,
-          permission_mode: get().permissionMode,
-          skill_id: get().selectedSkillId || null,
+          working_budget: draft.compileBudget,
+          permission_mode: draft.permissionMode,
+          skill_id: draft.selectedSkillId || null,
           include_history: true,
-          history_since: get().historySinceByCanvas[activeCanvasId] ?? null,
+          history_since: draft.historySinceByCanvas[activeCanvasId] ?? null,
           focused_node_id: focusedNodeId,
-        },
-        (ev) => {
-          if (streamAbort.signal.aborted) return;
-          if (ev.event_type === "run.started") {
-            set({ activeRunId: ev.run_id });
-          } else if (ev.event_type === "step.started") {
-            set((state) => ({
-              // Reset per-step streaming text so prior tool steps' intro text stays in step logs
-              streamingText: "",
-              liveSteps: [
-                ...state.liveSteps,
-                {
-                  step: ev.step,
-                  compiled_tokens: Number(ev.payload.compiled_tokens ?? 0),
-                  expansion_hint_count: Number(ev.payload.expansion_hint_count ?? 0),
-                  assistant_content: "",
-                  tool_calls: [],
-                },
-              ],
-            }));
-          } else if (ev.event_type === "llm.delta") {
-            const delta = String(ev.payload.content ?? "");
-            const reasoning = String(ev.payload.reasoning ?? "");
-            if (delta || reasoning) {
-              set((state) => {
-                const nextSteps =
-                  delta && state.liveSteps.length > 0
-                    ? state.liveSteps.map((s) =>
-                        s.step === ev.step
-                          ? { ...s, assistant_content: s.assistant_content + delta }
-                          : s
-                      )
-                    : state.liveSteps;
-                return {
-                  streamingText: delta ? state.streamingText + delta : state.streamingText,
-                  streamingReasoning: reasoning
-                    ? state.streamingReasoning + reasoning
-                    : state.streamingReasoning,
-                  liveSteps: nextSteps,
-                };
-              });
-            }
-          } else if (ev.event_type === "tool.approval_required") {
-            set({
-              pendingApproval: {
-                run_id: ev.run_id,
-                approval_id: String(ev.payload.approval_id ?? ""),
-                call_id: String(ev.payload.call_id ?? ""),
-                name: String(ev.payload.name ?? ""),
-                args: (ev.payload.args as Record<string, unknown>) || {},
-              },
-            });
-          } else if (ev.event_type === "tool.question_required") {
-            const rawQuestions = Array.isArray(ev.payload.questions)
-              ? (ev.payload.questions as AgentQuestionItem[])
-              : [];
-            set({
-              pendingQuestion: {
-                run_id: ev.run_id,
-                question_id: String(ev.payload.question_id ?? ""),
-                call_id: String(ev.payload.call_id ?? ""),
-                questions: rawQuestions,
-              },
-            });
-          } else if (ev.event_type === "tool.called") {
-            const callId = String(ev.payload.call_id ?? "");
-            const toolName = String(ev.payload.name ?? "");
-            const args = (ev.payload.args as Record<string, unknown>) || {};
-            set((state) => ({
-              liveSteps: state.liveSteps.map((s) =>
-                s.step === ev.step
-                  ? {
-                      ...s,
-                      tool_calls: [
-                        ...s.tool_calls,
-                        {
-                          call_id: callId,
-                          name: toolName,
-                          ok: true,
-                          status: "running",
-                          token_cost: 0,
-                          args,
-                        },
-                      ],
-                    }
-                  : s
-              ),
-            }));
-          } else if (ev.event_type === "tool.completed") {
-            const callId = String(ev.payload.call_id ?? "");
-            const toolName = String(ev.payload.name ?? "");
-            const toolOk = Boolean(ev.payload.ok);
-            const errorText =
-              typeof ev.payload.error === "string" && ev.payload.error
-                ? ev.payload.error
-                : undefined;
-            const summary =
-              ev.payload.summary && typeof ev.payload.summary === "object"
-                ? (ev.payload.summary as Record<string, unknown>)
-                : undefined;
-            const durationMs =
-              typeof ev.payload.duration_ms === "number" ? ev.payload.duration_ms : undefined;
-            set((state) => {
-              const nextSteps = state.liveSteps.map((s) => {
-                if (s.step !== ev.step) return s;
-                const existingIdx = callId
-                  ? s.tool_calls.findIndex((tc) => tc.call_id === callId)
-                  : -1;
-                const updatedCall: AgentTraceToolCall = {
-                  call_id: callId || undefined,
-                  name: toolName,
-                  ok: toolOk,
-                  status: toolOk ? "ok" : "error",
-                  token_cost: Number(ev.payload.token_cost ?? 0),
-                  duration_ms: durationMs,
-                  args: (ev.payload.args as Record<string, unknown>) || {},
-                  error: errorText,
-                  summary,
-                };
-                if (existingIdx >= 0) {
-                  const copy = [...s.tool_calls];
-                  copy[existingIdx] = updatedCall;
-                  return { ...s, tool_calls: copy };
-                }
-                return { ...s, tool_calls: [...s.tool_calls, updatedCall] };
-              });
-              return {
-                liveSteps: nextSteps,
-                pendingApproval:
-                  state.pendingApproval?.call_id === callId ? null : state.pendingApproval,
-                pendingQuestion:
-                  state.pendingQuestion?.call_id === callId ? null : state.pendingQuestion,
-              };
-            });
-            // Immediately refresh the live canvas as the agent builds nodes/edges or ingests docs.
-            if (toolOk && (MUTATING_TOOLS.includes(toolName) || toolName === "ingest_arxiv" || toolName === "fetch_webpage")) {
-              void Promise.all([
-                refreshWorkspaceLists(),
-                useCanvasStore.getState().refreshActiveCanvas(),
-              ]);
-            }
-          } else if (ev.event_type === "run.completed" || ev.event_type === "run.cancelled") {
-            const result = ev.payload.result as AgentRunResult | undefined;
-            if (result) {
-              const record: AgentRunRecord = {
-                id: ev.run_id,
-                createdAt: new Date().toLocaleTimeString(),
-                prompt,
-                model,
-                status: ev.event_type === "run.cancelled" ? "cancelled" : "completed",
-                result,
-              };
-              set((state) => ({
-                runHistory: [record, ...state.runHistory.filter((r) => r.id !== ev.run_id)].slice(
-                  0,
-                  15
-                ),
-                activeRunIndex: 0,
-                draftMode: false,
-              }));
-              pushToast(
-                ev.event_type === "run.cancelled"
-                  ? "Agent run cancelled"
-                  : `Agent finished (${result.steps_taken} steps · $${result.cost.estimated_cost_usd.toFixed(5)})`,
-                ev.event_type === "run.cancelled" ? "info" : "success"
-              );
-            }
-          } else if (ev.event_type === "run.failed") {
-            pushToast(String(ev.payload.error ?? "Agent run failed"), "error");
-          }
-        },
-        streamAbort.signal
-      );
+        }, onEvent, streamAbort.signal);
+      }
       if (!streamAbort.signal.aborted) {
-        await Promise.all([
-          refreshWorkspaceLists(),
-          useCanvasStore.getState().refreshActiveCanvas(),
-        ]);
+        if (isCode) {
+          await Promise.all([
+            get().loadCanvasRuns(activeCanvasId, terminalRecord),
+            refreshWorktrees(),
+            refreshRepoStatus(activeCanvasId),
+            useCanvasStore.getState().refreshLint(),
+          ]);
+        } else {
+          await Promise.all([refreshWorkspaceLists(), useCanvasStore.getState().refreshActiveCanvas()]);
+        }
       }
     } catch (err) {
-      if (!(err instanceof DOMException && err.name === "AbortError")) {
+      if (!streamAbort.signal.aborted) {
+        if (isCode && !get().activeRunId && !get().agentPrompt) {
+          set({ agentPrompt: prompt, draftMode: true });
+        }
         pushToast(err instanceof Error ? err.message : String(err), "error");
       }
     } finally {
       if (activeStreamAbort === streamAbort) {
         activeStreamAbort = null;
+        set({
+          agentRunning: false,
+          activeRunId: null,
+          pendingApproval: null,
+          pendingQuestion: null,
+        });
       }
-      set({
-        agentRunning: false,
-        activeRunId: null,
-        pendingApproval: null,
-        pendingQuestion: null,
-      });
     }
   },
 
   cancelActiveRun: async () => {
-    const { client, pushToast } = useWorkspaceStore.getState();
+    const { client, pushToast, locale } = useWorkspaceStore.getState();
     const runId = get().activeRunId;
     if (!client || !runId) return;
     try {
       await client.cancelAgentRun(runId);
-      pushToast("Cancelling run...", "info");
+      pushToast(locale === "zh" ? "正在取消运行…" : "Cancelling run…", "info");
     } catch (err) {
       pushToast(err instanceof Error ? err.message : String(err), "error");
     }
@@ -695,3 +839,31 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
     }
   },
 }));
+
+useWorkspaceStore.subscribe((state, previous) => {
+  const bindingChanged =
+    state.workspace?.workspace_dir !== previous.workspace?.workspace_dir ||
+    state.workspace?.repo_root !== previous.workspace?.repo_root;
+  const agentsChanged = state.codingAgents !== previous.codingAgents;
+  const preferredChanged = state.preferredCodingAgent !== previous.preferredCodingAgent;
+  const executionDefaultChanged = state.defaultExecutionMode !== previous.defaultExecutionMode;
+  if (!bindingChanged && !agentsChanged && !preferredChanged && !executionDefaultChanged) return;
+
+  useInspectorStore.setState((current) => {
+    const selectedAvailable = state.codingAgents.some((agent) => agent.id === current.selectedCodingAgent && agent.available);
+    const preferred = state.codingAgents.find((agent) => agent.id === state.preferredCodingAgent && agent.available);
+    const firstAvailable = state.codingAgents.find((agent) => agent.available);
+    const firstDiscovery = previous.codingAgents.length === 0 && state.codingAgents.length > 0;
+    return {
+      selectedCodingAgent: selectedAvailable && !bindingChanged && !preferredChanged && !firstDiscovery
+        ? current.selectedCodingAgent
+        : preferred?.id ?? firstAvailable?.id ?? state.preferredCodingAgent,
+      ...(executionDefaultChanged || firstDiscovery
+        ? { codingExecutionMode: state.defaultExecutionMode }
+        : bindingChanged
+        ? { codingExecutionMode: state.workspace?.repo?.default_execution_mode ?? state.defaultExecutionMode }
+        : {}),
+      ...(bindingChanged ? { codingBaseRef: "", codingModel: "", allowDangerousAuto: false } : {}),
+    };
+  });
+});

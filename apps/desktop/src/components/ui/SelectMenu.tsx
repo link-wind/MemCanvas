@@ -17,6 +17,7 @@ export interface SelectMenuOption<T extends string = string> {
   label: string;
   description?: string;
   icon?: ReactNode;
+  trailing?: ReactNode;
   dividerBefore?: boolean;
   disabled?: boolean;
 }
@@ -254,6 +255,7 @@ export function SelectMenu<T extends string = string>({
                         </span>
                       )}
                     </span>
+                    {opt.trailing}
                   </button>
                 </div>
               );
