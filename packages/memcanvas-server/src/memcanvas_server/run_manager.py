@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from memcanvas.backends import MemCanvasBackend
@@ -20,6 +22,7 @@ from memcanvas.runtime import (
     ChatMessage,
     ComposableBackend,
     HITLDecision,
+    ImageAttachmentInput,
     LLMProvider,
     TaskState,
     ToolCall,
@@ -29,12 +32,28 @@ from memcanvas.runtime import (
 )
 from memcanvas.storage.run_repo import AgentRunRecord, AgentSessionRecord, AgentSpanRecord
 
-from memcanvas_server.coding.adapters import CodingAgentId, PermissionMode, get_coding_adapter
+from memcanvas_server.coding.adapters import (
+    CodingAgentId,
+    CodingTransport,
+    PermissionMode,
+    get_coding_adapter,
+    resolve_coding_transport,
+)
 from memcanvas_server.coding.packet import build_coding_task_packet
 from memcanvas_server.coding.runner import stream_coding_run
 from memcanvas_server.coding.worktree import ExecutionMode, prepare_execution_env
 from memcanvas_server.memory import read_workspace_memory
 from memcanvas_server.toolsets import build_desktop_acquisition_tools
+
+_VISION_MIME_BY_SUFFIX: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+}
+_MAX_VISION_IMAGE_BYTES = 2 * 1024 * 1024
+_MAX_VISION_IMAGES = 4
 
 if TYPE_CHECKING:
     from memcanvas_server.state import ServerState
@@ -265,6 +284,70 @@ def _build_session_conversation_history(
     return messages
 
 
+def _collect_vision_images(
+    ws: Any,
+    workspace_dir: Path,
+    canvas_id: str,
+    focused_node_id: str | None,
+) -> list[ImageAttachmentInput]:
+    """Load bounded raster image attachments from focused/pinned nodes under artifacts/."""
+    artifacts_root = (workspace_dir / "artifacts").resolve()
+    if not artifacts_root.is_dir():
+        return []
+    pinned_ids = {
+        v.node_id for v in ws.store.list_view_states(canvas_id) if v.pinned_to_context
+    }
+    ordered_ids: list[str] = []
+    if focused_node_id:
+        ordered_ids.append(focused_node_id)
+    for nid in sorted(pinned_ids):
+        if nid not in ordered_ids:
+            ordered_ids.append(nid)
+    if not ordered_ids:
+        return []
+
+    nodes_by_id = {
+        n.id: n for n in ws.store.list_working_nodes(canvas_id) if n.status != "archived"
+    }
+    images: list[ImageAttachmentInput] = []
+    seen_uris: set[str] = set()
+    for nid in ordered_ids:
+        node = nodes_by_id.get(nid)
+        if node is None:
+            continue
+        for att in node.attachments:
+            if len(images) >= _MAX_VISION_IMAGES:
+                return images
+            if att.type != "image" or not att.uri or att.uri in seen_uris:
+                continue
+            rel = att.uri.removeprefix("artifacts/")
+            raw_path = artifacts_root / rel
+            try:
+                if raw_path.is_symlink():
+                    continue
+                resolved = raw_path.resolve()
+                if not resolved.is_relative_to(artifacts_root) or not resolved.is_file():
+                    continue
+                mime = _VISION_MIME_BY_SUFFIX.get(resolved.suffix.lower())
+                if not mime:
+                    continue
+                data = resolved.read_bytes()
+            except OSError:
+                continue
+            if not data or len(data) > _MAX_VISION_IMAGE_BYTES:
+                continue
+            seen_uris.add(att.uri)
+            images.append(
+                ImageAttachmentInput(
+                    mime_type=mime,
+                    data_base64=base64.b64encode(data).decode("ascii"),
+                    label=att.title or resolved.name,
+                    source_uri=att.uri,
+                )
+            )
+    return images
+
+
 class RunManager:
     """Coordinates live async Agent runs, SSE fan-out, cancellation, and HITL approvals."""
 
@@ -292,6 +375,7 @@ class RunManager:
         history_since: str | None = None,
         session_id: str | None = None,
         focused_node_id: str | None = None,
+        enable_vision: bool = True,
         provider_override: LLMProvider | None = None,
     ) -> str:
         ws = self._state.workspace
@@ -317,6 +401,11 @@ class RunManager:
             history_since=history_since,
         )
         workspace_memory = read_workspace_memory(ws_dir)
+        initial_images = (
+            _collect_vision_images(ws, ws_dir, canvas_id, focused_node_id)
+            if enable_vision
+            else []
+        )
 
         run_id = f"run_{uuid.uuid4().hex[:12]}"
         created_at = datetime.now(UTC).isoformat()
@@ -339,6 +428,7 @@ class RunManager:
                     "json_mode": json_mode,
                     "session_id": active_session.id,
                     "focused_node_id": focused_node_id,
+                    "vision_image_count": len(initial_images),
                 },
                 created_at=created_at,
             )
@@ -448,6 +538,7 @@ class RunManager:
                         focused_node_id=focused_node_id,
                     ),
                     task_prompt=prompt,
+                    initial_images=initial_images or None,
                     working_budget=working_budget,
                     max_steps=max_steps,
                     conversation_history=prior_history,
@@ -509,6 +600,7 @@ class RunManager:
         prompt: str,
         coding_agent: CodingAgentId | None = None,
         execution_mode: ExecutionMode | None = None,
+        transport: CodingTransport = "auto",
         base_ref: str | None = None,
         permission_mode: PermissionMode = "ask",
         allow_dangerous_auto: bool = False,
@@ -533,6 +625,7 @@ class RunManager:
             adapter = get_coding_adapter(
                 coding_agent or preferences.preferred_coding_agent, preferences.cli_overrides
             )
+            effective_transport = resolve_coding_transport(adapter, transport)
             if not adapter.executable():
                 raise InvalidReferenceError(f"{adapter.name} CLI is unavailable.")
             if resume_session_id and (
@@ -570,6 +663,7 @@ class RunManager:
                     "mode": "code",
                     "coding_agent": adapter.id,
                     "execution_mode": mode,
+                    "transport": effective_transport,
                     "base_ref": base_ref,
                     "permission_mode": permission_mode,
                     "allow_dangerous_auto": permission_mode == "auto" and allow_dangerous_auto,
@@ -594,16 +688,27 @@ class RunManager:
                     prepare_execution_env, ws_dir, packet.repo_root, run_id,
                     execution_mode=mode, base_ref=base_ref,
                 )
-                argv, stdin_payload = adapter.build_command(
-                    env.workdir, packet.rendered_prompt,
-                    permission_mode=permission_mode, allow_dangerous_auto=allow_dangerous_auto,
-                    model=model, resume_session_id=resume_session_id,
-                )
+                if effective_transport == "acp":
+                    argv = adapter.build_acp_command(
+                        env.workdir,
+                        permission_mode=permission_mode,
+                        allow_dangerous_auto=allow_dangerous_auto,
+                    )
+                    stdin_payload = None
+                else:
+                    argv, stdin_payload = adapter.build_command(
+                        env.workdir, packet.rendered_prompt,
+                        permission_mode=permission_mode, allow_dangerous_auto=allow_dangerous_auto,
+                        model=model, resume_session_id=resume_session_id,
+                    )
                 stream = stream_coding_run(
                     workspace=ws, workspace_dir=ws_dir, actor_id=actor_id, packet=packet,
                     env=env, adapter=adapter, argv=argv, stdin_payload=stdin_payload,
                     auto_sync_drift=sync_drift, cancel_event=active.cancel_event,
                     on_span=ws.runs.record_span, external_session_id=resume_session_id,
+                    transport=effective_transport,
+                    acp_prompt=packet.rendered_prompt if effective_transport == "acp" else None,
+                    permission_mode=permission_mode,
                 )
                 async with aclosing(stream):
                     async for event in stream:

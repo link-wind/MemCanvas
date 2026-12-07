@@ -134,6 +134,7 @@ class ServerState:
     def configure_provider(self, request: ConfigureProviderRequest) -> dict[str, Any]:
         self.gateway.configure_provider(
             request.name,
+            adapter=request.adapter,
             base_url=request.base_url,
             api_key=request.api_key,
             api_key_env=request.api_key_env,

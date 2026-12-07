@@ -50,8 +50,10 @@ from memcanvas.domain.errors import (
 from memcanvas.domain.models import AttachmentType, NodeRef, NodeViewState, ScopeRole
 from memcanvas.engine.artifacts import (
     hydrate_code_ref_attachment,
+    load_workspace_repo_root,
     read_code_ref_preview,
 )
+from memcanvas.engine.code_symbols import query_symbol_impact
 from memcanvas.engine.compaction import compact_subcanvas
 from memcanvas.engine.composition import trace_canvas_node_impact
 from memcanvas.engine.export_backup import (
@@ -66,6 +68,7 @@ from memcanvas.engine.repo_sync import (
     analyze_canvas_drift,
     get_repo_status,
     init_canvas_from_repo,
+    read_workspace_meta,
     refresh_canvas_code_refs,
 )
 from memcanvas.runtime import AgentRuntime, TaskState, list_skills, run_epistemic_lint
@@ -73,7 +76,12 @@ from memcanvas.runtime.skills import SkillTemplate, delete_workspace_skill, save
 from memcanvas.workspace import MemCanvasWorkspace
 
 from memcanvas_server.coding.adapters import list_coding_agents
-from memcanvas_server.coding.worktree import cleanup_worktree, list_managed_worktrees
+from memcanvas_server.coding.worktree import (
+    cleanup_worktree,
+    list_managed_worktrees,
+    merge_worktree,
+    preview_worktree_merge,
+)
 from memcanvas_server.demo import seed_media_app_demo, seed_scientific_demo
 from memcanvas_server.ingestion import ingest_arxiv, ingest_markdown_text, ingest_pdf_bytes
 from memcanvas_server.schemas import (
@@ -95,6 +103,7 @@ from memcanvas_server.schemas import (
     IngestArxivRequest,
     InitFromRepoRequest,
     LinkEdgesRequest,
+    MergeWorktreeRequest,
     OpenWorkspaceRequest,
     PackCanvasRequest,
     PingProviderRequest,
@@ -172,6 +181,10 @@ def _select_default_provider(state: ServerState) -> str:
             return "magpie"
     if os.environ.get("OPENAI_API_KEY") and "openai" in providers:
         return "openai"
+    if os.environ.get("ANTHROPIC_API_KEY") and "anthropic" in providers:
+        return "anthropic"
+    if os.environ.get("GEMINI_API_KEY") and "gemini" in providers:
+        return "gemini"
     if os.environ.get("DEEPSEEK_API_KEY") and "deepseek" in providers:
         return "deepseek"
     if "magpie" in providers:
@@ -192,14 +205,17 @@ def _ensure_canvas_role(
 
 
 def _try_get_hybrid_embedder(state: ServerState) -> Any | None:
-    """Lazily initialize workspace-scoped FastEmbedder for hybrid RRF search."""
+    """Lazily initialize workspace-scoped FastEmbedder when cached local weights exist."""
     if state._hybrid_embedder is not None:
         return state._hybrid_embedder
     try:
         from memcanvas.backends.retrieval import FastEmbedder
 
         cache_db = state.workspace_dir / "embedding_cache.sqlite3"
-        state._hybrid_embedder = FastEmbedder(cache_db=cache_db)
+        state._hybrid_embedder = FastEmbedder(
+            vector_cache_db=cache_db,
+            local_files_only=True,
+        )
         return state._hybrid_embedder
     except Exception:
         return None
@@ -471,6 +487,82 @@ def create_app(
         return await asyncio.to_thread(
             cleanup_worktree, state.workspace_dir, run_id, **options.model_dump()
         )
+
+    @app.get("/api/workspace/worktrees/{run_id:path}/merge-preview")
+    async def get_worktree_merge_preview(run_id: str) -> dict[str, Any]:
+        if state.run_manager.is_coding_run_active(run_id):
+            raise HTTPException(status_code=409, detail="The coding run is still active.")
+        return await asyncio.to_thread(preview_worktree_merge, state.workspace_dir, run_id)
+
+    @app.post("/api/workspace/worktrees/{run_id:path}/merge")
+    async def merge_managed_worktree(
+        run_id: str, req: MergeWorktreeRequest | None = None
+    ) -> dict[str, Any]:
+        if state.run_manager.is_coding_run_active(run_id):
+            raise HTTPException(status_code=409, detail="The coding run is still active.")
+        options = req or MergeWorktreeRequest()
+        result = await asyncio.to_thread(
+            merge_worktree,
+            state.workspace_dir,
+            run_id,
+            strategy=options.strategy,
+            commit_message=options.commit_message,
+            cleanup_after=options.cleanup_after,
+            delete_branch=options.delete_branch,
+        )
+        drift_report: dict[str, Any] | None = None
+        if options.auto_sync_drift and options.canvas_id:
+            try:
+                with state.repo_workspace() as (ws, directory):
+                    _ensure_canvas_role(ws, options.actor_id, options.canvas_id, "read")
+                    drift_report = await asyncio.to_thread(
+                        analyze_canvas_drift, ws, directory, options.actor_id, options.canvas_id
+                    )
+            except Exception as exc:
+                drift_report = {"error": str(exc)}
+        state.hub.publish_raw({"event_type": "worktree.merged", "payload": result})
+        return {**result, "drift_report": drift_report}
+
+    @app.get("/api/workspace/code-symbols")
+    async def get_code_symbols(
+        file_path: str | None = None,
+        symbol: str | None = None,
+        max_depth: int = 2,
+    ) -> dict[str, Any]:
+        depth = max(0, min(4, max_depth))
+        with state.repo_workspace() as (_, directory):
+            repo_root = load_workspace_repo_root(directory)
+            if repo_root is None:
+                return {
+                    "repo_bound": False,
+                    "repo_root": None,
+                    "file_path": file_path,
+                    "symbol_name": symbol,
+                    "matched_symbols": [],
+                    "direct_imports": [],
+                    "direct_importers": [],
+                    "transitive_importers": [],
+                    "affected_files": [],
+                    "total_files_indexed": 0,
+                    "total_symbols": 0,
+                    "truncated": False,
+                }
+            meta = read_workspace_meta(directory)
+            repo_cfg = meta.get("repo") if isinstance(meta.get("repo"), dict) else {}
+            ignored = repo_cfg.get("ignored_globs")
+            ignored_globs = [str(g) for g in ignored] if isinstance(ignored, list) else None
+        try:
+            impact = await asyncio.to_thread(
+                query_symbol_impact,
+                repo_root,
+                file_path=file_path,
+                symbol_name=symbol,
+                ignored_globs=ignored_globs,
+                max_depth=depth,
+            )
+        except ValueError as exc:
+            raise InvalidReferenceError(str(exc)) from exc
+        return {"repo_bound": True, **impact}
 
     @app.get("/api/workspace/repo-status")
     def repo_status(canvas_id: str | None = None) -> dict[str, Any]:
@@ -835,13 +927,16 @@ def create_app(
         cfg = CompilerConfig(
             enable_edges=req.enable_edges,
             enable_expansion_hints=req.enable_expansion_hints,
+            enable_semantic=req.enable_semantic,
         )
+        embedder = _try_get_hybrid_embedder(state) if req.enable_semantic else None
         compiled = ws.compiler.compile(
             req.actor_id,
             canvas_id,
             query=req.query,
             token_budget=req.token_budget,
             config=cfg,
+            embedder=embedder,
         )
         return compiled.model_dump(mode="json")
 
@@ -1067,6 +1162,34 @@ def create_app(
             "chunks": [c.model_dump(mode="json") for c in chunks],
         }
 
+    @app.get("/api/corpus/documents/{doc_id}/file")
+    def serve_document_file(doc_id: str) -> FileResponse:
+        doc = state.workspace.store.get_document(doc_id)
+        if not doc.file_path:
+            raise HTTPException(status_code=404, detail=f"Document file for '{doc_id}' not found")
+        corpus_root = (state.workspace_dir / "corpus").resolve()
+        raw_path = Path(doc.file_path)
+        unresolved = raw_path if raw_path.is_absolute() else (state.workspace_dir / raw_path)
+        if unresolved.is_symlink():
+            raise HTTPException(status_code=404, detail=f"Document file for '{doc_id}' not found")
+        candidate = unresolved.resolve()
+        if not candidate.is_relative_to(corpus_root) or not candidate.is_file():
+            raise HTTPException(status_code=404, detail=f"Document file for '{doc_id}' not found")
+        mime = (
+            "application/pdf"
+            if candidate.suffix.lower() == ".pdf"
+            else (mimetypes.guess_type(candidate.name)[0] or "application/octet-stream")
+        )
+        return FileResponse(
+            candidate,
+            media_type=mime,
+            headers={
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer",
+                "Cache-Control": "private, max-age=60",
+            },
+        )
+
     @app.post("/api/corpus/upload")
     async def upload_document(file: Annotated[UploadFile, File()]) -> dict[str, Any]:
         filename = file.filename or "document.txt"
@@ -1268,6 +1391,7 @@ def create_app(
                 history_since=req.history_since,
                 session_id=req.session_id,
                 focused_node_id=req.focused_node_id,
+                enable_vision=req.enable_vision,
             )
         return {"run_id": run_id, "status": "running"}
 

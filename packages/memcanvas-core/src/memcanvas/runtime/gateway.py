@@ -23,8 +23,20 @@ from pydantic import BaseModel, Field
 
 from memcanvas.atomic_files import atomic_write_text
 from memcanvas.domain.errors import InvalidReferenceError, NotFoundError
-from memcanvas.runtime.llm import ChatMessage, OpenAICompatibleProvider
+from memcanvas.runtime.llm import (
+    AnthropicProvider,
+    ChatMessage,
+    GeminiProvider,
+    OpenAICompatibleProvider,
+)
 from memcanvas.runtime.protocol import ToolSpec
+
+ProviderAdapter = Literal["openai_compat", "anthropic", "gemini"]
+_PROVIDER_CLASSES = {
+    "openai_compat": OpenAICompatibleProvider,
+    "anthropic": AnthropicProvider,
+    "gemini": GeminiProvider,
+}
 
 
 class ModelPricing(BaseModel):
@@ -35,7 +47,7 @@ class ModelPricing(BaseModel):
 
 class ProviderConfig(BaseModel):
     name: str
-    adapter: Literal["openai_compat"] = "openai_compat"
+    adapter: ProviderAdapter = "openai_compat"
     base_url: str
     api_key_env: str | None = None
     default_api_key: str | None = None
@@ -90,6 +102,20 @@ def default_providers() -> dict[str, ProviderConfig]:
             name="openai",
             base_url=os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1"),
             api_key_env="OPENAI_API_KEY",
+        ),
+        "anthropic": ProviderConfig(
+            name="anthropic",
+            adapter="anthropic",
+            base_url=os.environ.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com/v1"),
+            api_key_env="ANTHROPIC_API_KEY",
+        ),
+        "gemini": ProviderConfig(
+            name="gemini",
+            adapter="gemini",
+            base_url=os.environ.get(
+                "GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta"
+            ),
+            api_key_env="GEMINI_API_KEY",
         ),
         "ollama": ProviderConfig(
             name="ollama",
@@ -155,6 +181,7 @@ class ProviderGateway:
         base_url: str | None = None,
         api_key: str | None = None,
         api_key_env: str | None = None,
+        adapter: ProviderAdapter | None = None,
         clear_api_key: bool = False,
         persist_to: Path | None = None,
     ) -> ProviderConfig:
@@ -182,6 +209,8 @@ class ProviderGateway:
                 values["base_url"] = base_url.rstrip("/")
             if api_key_env is not None:
                 values["api_key_env"] = api_key_env or None
+            if adapter is not None:
+                values["adapter"] = adapter
             cfg = ProviderConfig.model_validate(values)
             if persist_to is not None:
                 persist_provider_config(persist_to, cfg)
@@ -201,6 +230,7 @@ class ProviderGateway:
             key = cfg.resolve_api_key(self.secret_overrides)
             return {
                 "name": name,
+                "adapter": cfg.adapter,
                 "base_url": _redact_key(cfg.base_url, key),
                 "configured": bool(key),
                 "source": "builtin" if name in self.builtin_names else "custom",
@@ -224,27 +254,41 @@ class ProviderGateway:
             key = cfg.resolve_api_key(self.secret_overrides)
         url = f"{cfg.base_url.rstrip('/')}/models"
         headers = dict(cfg.extra_headers)
+        if cfg.adapter == "anthropic":
+            headers["anthropic-version"] = "2023-06-01"
         if key:
-            headers["Authorization"] = f"Bearer {key}"
+            match cfg.adapter:
+                case "anthropic":
+                    headers["x-api-key"] = key
+                case "gemini":
+                    headers["x-goog-api-key"] = key
+                case "openai_compat":
+                    headers["Authorization"] = f"Bearer {key}"
 
+        models_field = "models" if cfg.adapter == "gemini" else "data"
         req = urllib.request.Request(url, headers=headers, method="GET")
         discovered: dict[str, DiscoveredModel] = {}
         try:
             with urllib.request.urlopen(req, timeout=timeout_seconds) as res:
                 raw = json.loads(res.read().decode("utf-8"))
-            if not isinstance(raw, dict) or not isinstance(raw.get("data"), list):
+            if not isinstance(raw, dict) or not isinstance(raw.get(models_field), list):
                 raise ValueError("Invalid model discovery response.")
         except (urllib.error.URLError, TimeoutError, ValueError):
             if refresh:
                 raise InvalidReferenceError("Provider model discovery failed.") from None
             return discovered
 
-        for item in raw["data"]:
+        for item in raw[models_field]:
             if not isinstance(item, dict):
                 continue
-            mid = item.get("id")
+            mid = item.get("name") if cfg.adapter == "gemini" else item.get("id")
             if not isinstance(mid, str):
                 continue
+            if cfg.adapter == "gemini":
+                methods = item.get("supportedGenerationMethods")
+                if isinstance(methods, list) and "generateContent" not in methods:
+                    continue
+                mid = mid.removeprefix("models/")
             p_raw = item.get("pricing") or {}
             pricing = ModelPricing(
                 input_per_1m=float(p_raw.get("prompt", 0.0)) * 1_000_000.0,
@@ -253,7 +297,7 @@ class ProviderGateway:
             )
             discovered[mid] = DiscoveredModel(
                 id=mid,
-                display_name=str(item.get("display_name") or mid),
+                display_name=str(item.get("display_name") or item.get("displayName") or mid),
                 tool_call=bool(item.get("tool_call", True)),
                 reasoning=bool(item.get("reasoning", False)),
                 reasoning_levels=list(item.get("reasoning_levels") or []),
@@ -327,7 +371,7 @@ class ProviderGateway:
         reasoning_effort: str | None = None,
         cache_dir: str | Path | None = None,
         auto_discover: bool = True,
-    ) -> tuple[OpenAICompatibleProvider, ModelProfile]:
+    ) -> tuple[OpenAICompatibleProvider | AnthropicProvider | GeminiProvider, ModelProfile]:
         """Resolve an alias or raw model ID into a configured client and pricing profile."""
         if model_spec in self.models:
             profile = self.models[model_spec].model_copy(deep=True)
@@ -361,7 +405,7 @@ class ProviderGateway:
                 if profile.pricing.input_per_1m == 0.0 and matched.pricing.input_per_1m > 0.0:
                     profile.pricing = matched.pricing
 
-        client = OpenAICompatibleProvider(
+        client = _PROVIDER_CLASSES[cfg.adapter](
             model=profile.model_id,
             api_key=api_key,
             base_url=cfg.base_url,

@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 CodingAgentId = Literal["claude", "codex", "agy", "dsh", "custom"]
 PermissionMode = Literal["read-only", "ask", "auto"]
+CodingTransport = Literal["auto", "stream-json", "acp"]
 
 
 class CodingAgentInfo(BaseModel):
@@ -281,6 +282,16 @@ class CodingAgentAdapter:
             resume_session_id,
         )
 
+    def build_acp_command(
+        self,
+        workdir: Path,
+        *,
+        permission_mode: PermissionMode = "ask",
+        allow_dangerous_auto: bool = False,
+    ) -> list[str]:
+        resolve_coding_transport(self, "acp")
+        raise NotImplementedError
+
     def _command(
         self,
         base: list[str],
@@ -366,6 +377,23 @@ class AntigravityAdapter(CodingAgentAdapter):
     description = "Antigravity headless mode with streaming JSON input and output."
     supports_resume = True
     supports_acp = True
+
+    def build_acp_command(
+        self,
+        workdir: Path,
+        *,
+        permission_mode: PermissionMode = "ask",
+        allow_dangerous_auto: bool = False,
+    ) -> list[str]:
+        executable = self.executable()
+        if not executable:
+            raise InvalidReferenceError(f"{self.name} CLI is unavailable.")
+        argv = [*executable, "acp", "--stdio"]
+        if permission_mode != "auto":
+            argv.append("--sandbox")
+        elif allow_dangerous_auto:
+            argv.append("--dangerously-skip-permissions")
+        return argv
 
     def _command(self, base, workdir, prompt, mode, dangerous, model, resume):
         # Text print mode takes its prompt on argv. JSON input supports long packets over stdin.
@@ -497,3 +525,15 @@ def get_coding_adapter(
         raise InvalidReferenceError(f"Unknown coding agent: {agent_id!r}.") from exc
     override = (cli_overrides or {}).get(agent_id)
     return type(adapter)(override) if override is not None else adapter
+
+
+def resolve_coding_transport(
+    adapter: CodingAgentAdapter, transport: CodingTransport = "auto"
+) -> Literal["stream-json", "acp"]:
+    if transport in {"auto", "stream-json"}:
+        return "stream-json"
+    if transport == "acp":
+        if not adapter.supports_acp:
+            raise InvalidReferenceError(f"{adapter.name} does not support ACP transport.")
+        return "acp"
+    raise InvalidReferenceError(f"Unknown coding transport: {transport!r}.")

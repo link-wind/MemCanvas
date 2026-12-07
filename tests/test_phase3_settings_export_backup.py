@@ -63,6 +63,7 @@ def test_provider_configuration_masks_keys_and_merges_toml(
         assert response.status_code == 200, response.text
         expected = {
             "name": "local.test",
+            "adapter": "openai_compat",
             "base_url": config["base_url"],
             "configured": True,
             "source": "custom",

@@ -23,7 +23,14 @@ from memcanvas.runtime.agent_runtime import (
     _extract_json_object,
 )
 from memcanvas.runtime.cost import CostTracker
-from memcanvas.runtime.llm import ChatMessage, LLMProvider, LLMResponse, StreamChunk, ToolCall
+from memcanvas.runtime.llm import (
+    ChatMessage,
+    ImageAttachmentInput,
+    LLMProvider,
+    LLMResponse,
+    StreamChunk,
+    ToolCall,
+)
 from memcanvas.runtime.protocol import MemoryBackend, TaskState, ToolResult, ToolSpec
 
 INTERACTIVE_SYSTEM_PROMPT = (
@@ -314,6 +321,7 @@ class AsyncAgentRuntime:
         agent_id: str,
         task_state: TaskState,
         task_prompt: str,
+        initial_images: list[ImageAttachmentInput] | None = None,
         working_budget: int = 1600,
         max_steps: int = 10,
         max_total_tokens: int = 120000,
@@ -342,7 +350,9 @@ class AsyncAgentRuntime:
         auto_approve_rest = False
         tools: list[ToolSpec] = self.backend.get_tool_specs(agent_id)
         prior_turns: list[ChatMessage] = list(conversation_history or ())
-        live_history: list[ChatMessage] = [ChatMessage(role="user", content=task_prompt)]
+        live_history = [
+            ChatMessage(role="user", content=task_prompt, images=initial_images or [])
+        ]
         traces: list[StepTrace] = []
         final_answer = ""
         terminated_reason = "max_steps"
@@ -460,6 +470,7 @@ class AsyncAgentRuntime:
                     *prior_turns,
                     ChatMessage(
                         role="system",
+                        cacheable_system=False,
                         content=(
                             f"## Current Working Canvas Memory (budget={compiled.token_budget})\n"
                             f"{compiled.text}"

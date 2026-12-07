@@ -13,10 +13,11 @@ from memcanvas.domain.models import (
     NodeProgress,
     NodeStatus,
 )
+from memcanvas.runtime.gateway import ProviderAdapter
 from pydantic import BaseModel, Field
 
-from memcanvas_server.coding.adapters import CodingAgentId, PermissionMode
-from memcanvas_server.coding.worktree import ExecutionMode
+from memcanvas_server.coding.adapters import CodingAgentId, CodingTransport, PermissionMode
+from memcanvas_server.coding.worktree import ExecutionMode, MergeStrategy
 
 
 class OpenWorkspaceRequest(BaseModel):
@@ -25,6 +26,7 @@ class OpenWorkspaceRequest(BaseModel):
 
 class ConfigureProviderRequest(BaseModel):
     name: str
+    adapter: ProviderAdapter | None = None
     base_url: str | None = None
     api_key: str | None = Field(default=None, repr=False)
     api_key_env: str | None = None
@@ -188,6 +190,7 @@ class CompileContextRequest(BaseModel):
     token_budget: int = 1200
     enable_edges: bool = True
     enable_expansion_hints: bool = True
+    enable_semantic: bool = True
     actor_id: str = "human"
 
 
@@ -222,6 +225,7 @@ class AgentRunRequest(BaseModel):
     history_since: str | None = None
     session_id: str | None = None
     focused_node_id: str | None = None
+    enable_vision: bool = True
     actor_id: str = "human"
 
 
@@ -229,6 +233,7 @@ class CodingRunRequest(BaseModel):
     prompt: str = Field(min_length=1)
     coding_agent: CodingAgentId | None = None
     execution_mode: ExecutionMode | None = None
+    transport: CodingTransport = "auto"
     base_ref: str | None = Field(default=None, min_length=1)
     permission_mode: PermissionMode = "ask"
     allow_dangerous_auto: bool = False
@@ -244,6 +249,16 @@ class CodingRunRequest(BaseModel):
 class CleanupWorktreeRequest(BaseModel):
     force: bool = False
     delete_branch: bool = False
+
+
+class MergeWorktreeRequest(BaseModel):
+    strategy: MergeStrategy = "merge"
+    commit_message: str | None = None
+    cleanup_after: bool = False
+    delete_branch: bool = False
+    canvas_id: str | None = None
+    auto_sync_drift: bool = True
+    actor_id: str = "human"
 
 
 class ApproveToolRequest(BaseModel):

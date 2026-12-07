@@ -9,10 +9,10 @@ import signal
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
-from contextlib import suppress
+from contextlib import aclosing, suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from memcanvas.engine.artifacts import load_workspace_repo_root
 from memcanvas.engine.repo_sync import analyze_canvas_drift
@@ -22,7 +22,12 @@ from memcanvas.runtime.cost import CostSummary
 from memcanvas.storage.run_repo import AgentSpanRecord
 from memcanvas.workspace import MemCanvasWorkspace
 
-from memcanvas_server.coding.adapters import CodingAgentAdapter, NormalizedStreamEvent
+from memcanvas_server.coding.acp import run_acp_session
+from memcanvas_server.coding.adapters import (
+    CodingAgentAdapter,
+    NormalizedStreamEvent,
+    PermissionMode,
+)
 from memcanvas_server.coding.packet import CodingTaskPacket
 from memcanvas_server.coding.worktree import ExecutionEnv, collect_execution_diff
 
@@ -79,24 +84,65 @@ async def _terminate_group(process: asyncio.subprocess.Process) -> None:
 
 async def _finish_process(
     process: asyncio.subprocess.Process,
-    read_task: asyncio.Task[bytes],
-    cancel_task: asyncio.Task[bool],
-    stdin_task: asyncio.Task[None],
+    stdin_task: asyncio.Task[None] | None,
     stderr_task: asyncio.Task[str],
+    *,
+    graceful: bool,
 ) -> str:
-    cancel_task.cancel()
-    read_task.cancel()
-    await asyncio.gather(read_task, cancel_task, return_exceptions=True)
-    assert process.stdout is not None
+    assert process.stdout is not None and process.stdin is not None
     drain = asyncio.create_task(_discard_stdout(process.stdout))
     try:
+        if stdin_task is None:
+            process.stdin.close()
+        if graceful:
+            with suppress(TimeoutError):
+                await asyncio.wait_for(process.wait(), timeout=0.3)
         await _terminate_group(process)
-        results = await asyncio.gather(stdin_task, stderr_task, return_exceptions=True)
-        return results[1] if isinstance(results[1], str) else ""
+        if stdin_task is not None:
+            await asyncio.gather(stdin_task, return_exceptions=True)
+        else:
+            with suppress(BrokenPipeError, ConnectionResetError):
+                await process.stdin.wait_closed()
+        (stderr,) = await asyncio.gather(stderr_task, return_exceptions=True)
+        return stderr if isinstance(stderr, str) else ""
     finally:
         drain.cancel()
         await asyncio.gather(drain, return_exceptions=True)
         _PROCESS_GROUPS.discard(process.pid)
+
+
+async def _stream_json_output(
+    process: asyncio.subprocess.Process, adapter: CodingAgentAdapter, cancel_event: asyncio.Event
+) -> AsyncIterator[NormalizedStreamEvent]:
+    assert process.stdout is not None
+    cancel_task = asyncio.create_task(cancel_event.wait())
+    read_task = asyncio.create_task(process.stdout.readline())
+    try:
+        while not cancel_event.is_set():
+            done, _ = await asyncio.wait(
+                {read_task, cancel_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if cancel_task in done:
+                break
+            line = read_task.result()
+            if not line:
+                # A child can close stdout while continuing to run.
+                wait_task = asyncio.create_task(process.wait())
+                try:
+                    await asyncio.wait(
+                        {wait_task, cancel_task}, return_when=asyncio.FIRST_COMPLETED
+                    )
+                finally:
+                    wait_task.cancel()
+                    await asyncio.gather(wait_task, return_exceptions=True)
+                break
+            for item in adapter.parse_line(line.decode("utf-8", errors="replace")):
+                yield item
+            read_task = asyncio.create_task(process.stdout.readline())
+    finally:
+        cancel_task.cancel()
+        read_task.cancel()
+        await asyncio.gather(read_task, cancel_task, return_exceptions=True)
 
 
 class _Output:
@@ -236,13 +282,17 @@ async def stream_coding_run(
     cancel_event: asyncio.Event,
     on_span: Callable[[AgentSpanRecord], None],
     external_session_id: str | None = None,
+    transport: Literal["stream-json", "acp"] = "stream-json",
+    acp_prompt: str | None = None,
+    permission_mode: PermissionMode = "ask",
 ) -> AsyncIterator[AgentEvent]:
     run_id = env.run_id
     context = packet.compiled_context
     started_at = datetime.now(UTC).isoformat()
     clock = time.monotonic()
     output = _Output(run_id, on_span)
-    output.session_id = external_session_id
+    if transport == "stream-json":
+        output.session_id = external_session_id
     cancelled = False
     error = ""
     stderr_tail = ""
@@ -257,6 +307,7 @@ async def stream_coding_run(
             "coding_agent": adapter.id,
             "execution_mode": env.execution_mode,
             "workdir": str(env.workdir),
+            "transport": transport,
         },
     )
     step_metadata = {
@@ -306,33 +357,25 @@ async def stream_coding_run(
         _PROCESS_GROUPS.add(process.pid)
         assert process.stdout is not None and process.stderr is not None
         assert process.stdin is not None
-        stdin_task = asyncio.create_task(_write_stdin(process.stdin, stdin_payload))
         stderr_task = asyncio.create_task(_stderr_tail(process.stderr))
-        cancel_task = asyncio.create_task(cancel_event.wait())
-        read_task = asyncio.create_task(process.stdout.readline())
+        stdin_task = None
+        if transport == "acp":
+            items = run_acp_session(
+                process,
+                workdir=env.workdir,
+                prompt=acp_prompt if acp_prompt is not None else packet.rendered_prompt,
+                permission_mode=permission_mode,
+                cancel_event=cancel_event,
+                resume_session_id=external_session_id,
+            )
+        else:
+            stdin_task = asyncio.create_task(_write_stdin(process.stdin, stdin_payload))
+            items = _stream_json_output(process, adapter, cancel_event)
         try:
-            while not cancel_event.is_set():
-                done, _ = await asyncio.wait(
-                    {read_task, cancel_task}, return_when=asyncio.FIRST_COMPLETED
-                )
-                if cancel_task in done:
-                    break
-                line = read_task.result()
-                if not line:
-                    # A child can close stdout while continuing to run.
-                    wait_task = asyncio.create_task(process.wait())
-                    try:
-                        await asyncio.wait(
-                            {wait_task, cancel_task}, return_when=asyncio.FIRST_COMPLETED
-                        )
-                    finally:
-                        wait_task.cancel()
-                        await asyncio.gather(wait_task, return_exceptions=True)
-                    break
-                for item in adapter.parse_line(line.decode("utf-8", errors="replace")):
+            async with aclosing(items):
+                async for item in items:
                     for event in output.consume(item):
                         yield event
-                read_task = asyncio.create_task(process.stdout.readline())
         except asyncio.CancelledError:
             cancelled = True
             cancel_event.set()
@@ -341,7 +384,12 @@ async def stream_coding_run(
         finally:
             # Drain both pipes while reaping the group, even if the CLI leader has exited.
             finish = asyncio.create_task(
-                _finish_process(process, read_task, cancel_task, stdin_task, stderr_task)
+                _finish_process(
+                    process,
+                    stdin_task,
+                    stderr_task,
+                    graceful=transport == "acp" and not cancel_event.is_set() and not error,
+                )
             )
             try:
                 stderr_tail = await asyncio.shield(finish)
@@ -352,7 +400,8 @@ async def stream_coding_run(
     cancelled = cancelled or cancel_event.is_set()
     if not cancelled:
         error = error or output.terminal_error
-        if not error and exit_code not in {None, 0}:
+        # ACP reports completion via the prompt response, then the server is shut down.
+        if not error and transport == "stream-json" and exit_code not in {None, 0}:
             error = output.error or f"{adapter.name} exited with code {exit_code}."
     for event in output.finish_pending(
         "Run cancelled." if cancelled else "The CLI did not return a tool result."
@@ -412,6 +461,7 @@ async def stream_coding_run(
     summary = {
         **diff,
         "coding_agent": adapter.id,
+        "transport": transport,
         "base_ref": env.base_ref,
         "external_session_id": output.session_id,
         "exit_code": exit_code,

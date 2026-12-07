@@ -19,6 +19,7 @@ from memcanvas.domain.errors import InvalidReferenceError, NotFoundError, Permis
 from pydantic import BaseModel, Field
 
 ExecutionMode = Literal["direct", "worktree"]
+MergeStrategy = Literal["ff-only", "merge", "squash"]
 _RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 _DIFF_FLAGS = ("--no-ext-diff", "--no-textconv", "--ignore-submodules=all")
 _GIT_PORTABLE_ENV = {
@@ -47,32 +48,47 @@ class ExecutionEnv(BaseModel):
     is_git_repo: bool = Field(default=True, exclude=True)
 
 
-def _git(root: Path, *args: str, required: bool = False, timeout: int = 10) -> str | None:
+def _git_result(root: Path, *args: str, timeout: int = 10) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            "git",
+            "-C",
+            str(root),
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            *args,
+        ],
+        env={
+            **{key: value for key, value in os.environ.items() if key not in _GIT_PORTABLE_ENV},
+            "GIT_OPTIONAL_LOCKS": "0",
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_NO_LAZY_FETCH": "1",
+        },
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=False,
+    )
+
+
+def _git_error(command: str, result: subprocess.CompletedProcess[str]) -> InvalidReferenceError:
+    message = (result.stderr.strip() or result.stdout.strip())[-1500:]
+    return InvalidReferenceError(f"Git {command} failed: {message}")
+
+
+def _git(
+    root: Path,
+    *args: str,
+    required: bool = False,
+    timeout: int = 10,
+    config: list[str] | None = None,
+) -> str | None:
     try:
-        result = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(root),
-                "-c",
-                "core.fsmonitor=false",
-                "-c",
-                "core.hooksPath=/dev/null",
-                *args,
-            ],
-            env={
-                **{key: value for key, value in os.environ.items() if key not in _GIT_PORTABLE_ENV},
-                "GIT_OPTIONAL_LOCKS": "0",
-                "GIT_TERMINAL_PROMPT": "0",
-                "GIT_NO_LAZY_FETCH": "1",
-            },
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        result = _git_result(root, *(config or ()), *args, timeout=timeout)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         if required:
             raise InvalidReferenceError(f"Git {args[0]} failed: {exc}") from exc
         return None
@@ -80,8 +96,7 @@ def _git(root: Path, *args: str, required: bool = False, timeout: int = 10) -> s
     if result.returncode == 0:
         return result.stdout
     if required:
-        message = (result.stderr.strip() or result.stdout.strip())[-1500:]
-        raise InvalidReferenceError(f"Git {args[0]} failed: {message}")
+        raise _git_error(args[0], result)
     return None
 
 
@@ -344,7 +359,9 @@ def collect_execution_diff(env: ExecutionEnv) -> dict[str, Any]:
         "workdir": str(root),
         "branch": env.branch,
         "changed_files": sorted(changed),
-        "diff_stat": diff_stat if len(diff_stat) <= 4000 else diff_stat[:3980] + "\n… (truncated)",
+        "diff_stat": (
+            diff_stat if len(diff_stat) <= 4000 else diff_stat[:3980] + "\n… (truncated)"
+        ),
     }
 
 
@@ -372,6 +389,233 @@ def list_managed_worktrees(workspace_dir: Path) -> list[dict[str, Any]]:
                 }
             )
         return result
+
+
+def _managed_merge_env(entries: dict[str, ExecutionEnv], run_id: str, path: Path) -> ExecutionEnv:
+    env = entries.get(run_id)
+    if env is None:
+        raise NotFoundError(f"Managed worktree '{run_id}' not found.")
+    if (
+        env.run_id != run_id
+        or env.worktree_path != path
+        or env.workdir != path
+        or env.branch != f"memcanvas/{run_id}"
+    ):
+        raise PermissionDeniedError(message="Managed worktree registry path or branch differs.")
+    if not path.is_dir():
+        raise NotFoundError(f"Managed worktree '{run_id}' directory not found.")
+    if not _is_git_root(env.repo_root) or not _is_git_root(path):
+        raise InvalidReferenceError("The repository or managed worktree is unavailable to Git.")
+    common_dir_args = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+    if _git(env.repo_root, *common_dir_args, required=True) != _git(
+        path, *common_dir_args, required=True
+    ):
+        raise InvalidReferenceError("The managed worktree belongs to a different Git repository.")
+    return env
+
+
+def _conflict_paths(output: str) -> list[str]:
+    # -z preserves unusual filenames and supplies paths in both sections of the output.
+    fields = iter(output.split("\0"))
+    next(fields, "")  # Tree object ID.
+    paths = set()
+    for entry in fields:
+        if not entry:
+            break
+        paths.add(entry.partition("\t")[2])
+    for count in fields:
+        if not count.isdecimal():
+            break
+        affected = [next(fields, "") for _ in range(int(count))]
+        kind = next(fields, "")
+        next(fields, "")  # Human-readable message.
+        if kind.startswith("CONFLICT"):
+            paths.update(affected)
+    return sorted(paths - {""})
+
+
+def _preview_merge(env: ExecutionEnv) -> dict[str, Any]:
+    repo = env.repo_root
+    source = f"refs/heads/{env.branch}"
+    target = _git(repo, "symbolic-ref", "--quiet", "--short", "HEAD")
+    target_branch = target.strip() if target else None
+    main_dirty = sorted(_dirty_paths(repo))
+    worktree_dirty = sorted(_dirty_paths(env.workdir))
+    commits = f"HEAD..{source}"
+    commits_ahead = int(_git(repo, "rev-list", "--count", commits, required=True) or "0")
+    subjects = _git(repo, "log", "--format=%s", "-n", "20", commits, required=True) or ""
+    diff = f"HEAD...{source}"
+    changed = _git(repo, "diff", *_DIFF_FLAGS, "--name-only", "-z", diff, "--", required=True)
+    stat = _git(repo, "diff", *_DIFF_FLAGS, "--stat=80,50,40", diff, "--", required=True)
+    try:
+        ancestor = _git_result(repo, "merge-base", "--is-ancestor", "HEAD", source)
+        merged_tree = _git_result(repo, "merge-tree", "--write-tree", "-z", "HEAD", source)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise InvalidReferenceError(f"Git merge preview failed: {exc}") from exc
+    if ancestor.returncode not in {0, 1}:
+        raise _git_error("merge-base", ancestor)
+    if merged_tree.returncode not in {0, 1}:
+        raise _git_error("merge-tree", merged_tree)
+    has_conflicts = merged_tree.returncode == 1
+    conflict_files = _conflict_paths(merged_tree.stdout) if has_conflicts else []
+
+    blocking_reasons = []
+    if target_branch is None:
+        blocking_reasons.append("The main repository has a detached HEAD.")
+    if main_dirty:
+        blocking_reasons.append("The main repository has uncommitted changes.")
+    if worktree_dirty:
+        blocking_reasons.append("The managed worktree has uncommitted changes.")
+    if not commits_ahead:
+        blocking_reasons.append("The managed branch has no commits ahead of the main repository.")
+    if has_conflicts:
+        files = f": {', '.join(conflict_files)}" if conflict_files else ""
+        blocking_reasons.append(f"The merge has conflicts{files}.")
+    if any(_head(repo, ref) for ref in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD")):
+        blocking_reasons.append("The main repository already has a Git operation in progress.")
+
+    return {
+        "run_id": env.run_id,
+        "source_branch": env.branch,
+        "target_branch": target_branch,
+        "can_merge": not blocking_reasons,
+        "can_fast_forward": commits_ahead > 0 and ancestor.returncode == 0,
+        "has_conflicts": has_conflicts,
+        "conflict_files": conflict_files,
+        "commits_ahead": commits_ahead,
+        "commit_subjects": subjects.splitlines(),
+        "changed_files": list(filter(None, (changed or "").split("\0"))),
+        "diff_stat": (stat or "").strip(),
+        "uncommitted_in_worktree": bool(worktree_dirty),
+        "worktree_dirty_files": worktree_dirty,
+        "main_repo_dirty": bool(main_dirty),
+        "main_dirty_files": main_dirty,
+        "blocking_reasons": blocking_reasons,
+    }
+
+
+def preview_worktree_merge(workspace_dir: Path, run_id: str) -> dict[str, Any]:
+    root = _worktree_root(workspace_dir)
+    path = _worktree_path(root, run_id)
+    if not root.exists():
+        raise NotFoundError(f"Managed worktree '{run_id}' not found.")
+    with _registry(root) as entries:
+        return _preview_merge(_managed_merge_env(entries, run_id, path))
+
+
+def _merge_identity(repo: Path) -> list[str]:
+    flags = []
+    for key, default in (("user.name", "MemCanvas"), ("user.email", "memcanvas@local")):
+        if not (_git(repo, "config", "--get", key) or "").strip():
+            flags.extend(("-c", f"{key}={default}"))
+    return flags
+
+
+def merge_worktree(
+    workspace_dir: Path,
+    run_id: str,
+    *,
+    strategy: MergeStrategy = "merge",
+    commit_message: str | None = None,
+    cleanup_after: bool = False,
+    delete_branch: bool = False,
+) -> dict[str, Any]:
+    root = _worktree_root(workspace_dir)
+    path = _worktree_path(root, run_id)
+    if not root.exists():
+        raise NotFoundError(f"Managed worktree '{run_id}' not found.")
+
+    with _registry(root) as entries:
+        env = _managed_merge_env(entries, run_id, path)
+        preview = _preview_merge(env)
+        if not preview["can_merge"]:
+            raise InvalidReferenceError(" ".join(preview["blocking_reasons"]))
+        if strategy not in {"ff-only", "merge", "squash"}:
+            raise InvalidReferenceError(f"Unknown merge strategy: {strategy!r}.")
+        if strategy == "ff-only" and not preview["can_fast_forward"]:
+            raise InvalidReferenceError("The managed branch cannot be fast-forwarded.")
+
+        repo = env.repo_root
+        branch = f"memcanvas/{run_id}"
+        target = preview["target_branch"]
+        source = f"refs/heads/{branch}"
+        detach_for_deletion = False
+        if delete_branch:
+            checkout = _git(repo, "for-each-ref", "--format=%(worktreepath)", source, required=True)
+            checked_out_path = (checkout or "").rstrip("\n")
+            if checked_out_path and Path(checked_out_path) != path:
+                raise InvalidReferenceError(
+                    "The managed branch is checked out in a different worktree."
+                )
+            detach_for_deletion = bool(checked_out_path) and not cleanup_after
+
+        identity = _merge_identity(repo)
+        before = _head(repo)
+        if before is None:
+            raise InvalidReferenceError("Cannot identify the main repository HEAD before merging.")
+        try:
+            match strategy:
+                case "ff-only":
+                    _git(repo, "merge", "--ff-only", "--", source, required=True, config=identity)
+                case "merge":
+                    message = commit_message or f"Merge {branch} into {target}"
+                    _git(
+                        repo,
+                        "merge",
+                        "--no-ff",
+                        "-m",
+                        message,
+                        "--",
+                        source,
+                        required=True,
+                        config=identity,
+                    )
+                case "squash":
+                    message = commit_message or f"Squash merge {branch} into {target}"
+                    _git(repo, "merge", "--squash", "--", source, required=True, config=identity)
+                    _git(repo, "commit", "-m", message, required=True, config=identity)
+        except InvalidReferenceError as exc:
+            if strategy == "squash" or _git(repo, "merge", "--abort") is None:
+                try:
+                    _git(repo, "reset", "--merge", before, required=True)
+                except InvalidReferenceError as rollback_error:
+                    raise InvalidReferenceError(
+                        f"{exc} Could not restore the main repository: {rollback_error}"
+                    ) from rollback_error
+            raise
+
+        merge_commit = _head(repo)
+        if cleanup_after:
+            _git(repo, "worktree", "remove", str(path), required=True)
+            del entries[run_id]
+            _save_registry(root, entries)
+        if delete_branch:
+            if detach_for_deletion:
+                _git(path, "switch", "--detach", source, required=True)
+            try:
+                _git(
+                    repo,
+                    "branch",
+                    "-D" if strategy == "squash" else "-d",
+                    "--",
+                    branch,
+                    required=True,
+                )
+            except InvalidReferenceError:
+                if detach_for_deletion:
+                    _git(path, "switch", branch)
+                raise
+        return {
+            "run_id": run_id,
+            "merged": True,
+            "strategy": strategy,
+            "source_branch": branch,
+            "target_branch": target,
+            "merge_commit": merge_commit,
+            "changed_files": preview["changed_files"],
+            "cleaned_up": cleanup_after,
+            "branch_deleted": delete_branch,
+        }
 
 
 def cleanup_worktree(
