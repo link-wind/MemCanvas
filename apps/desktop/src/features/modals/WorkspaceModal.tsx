@@ -130,7 +130,7 @@ export function WorkspaceModal() {
         />
 
         {mode === "import" ? (
-          <ImportRepoSettings key={workspaceDir} submitting={submitting} setSubmitting={setSubmitting} />
+          <ImportRepoSettings submitting={submitting} setSubmitting={setSubmitting} />
         ) : mode === "create" ? (
           <div className="space-y-2">
             <Input

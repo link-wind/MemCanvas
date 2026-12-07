@@ -192,7 +192,14 @@ describe("WorkspaceModal repository tab", () => {
     });
 
     useModalStore.getState().openWorkspaceModal("import");
-    render(<WorkspaceModal />);
+    const { container } = render(<WorkspaceModal />);
+
+    // Guard against WebKit/WKWebView collapsing `flex: 1 1 0%` dialog bodies to 0px height.
+    const dialogBody = container.querySelector("dialog.mc-dialog > div.overflow-y-auto");
+    expect(dialogBody).not.toBeNull();
+    expect(dialogBody?.className).toContain("flex-auto");
+    expect(dialogBody?.className).toContain("min-h-0");
+    expect(dialogBody?.className).not.toMatch(/\bflex-1\b/);
 
     fireEvent.change(screen.getByLabelText("Existing project folder"), { target: { value: repoDir } });
     fireEvent.click(screen.getByRole("button", { name: "Initialize & Open" }));

@@ -133,7 +133,7 @@ export function Dialog({
         </IconButton>
       </div>
 
-      <div className="flex-1 overflow-y-auto">{children}</div>
+      <div className="min-h-0 flex-auto overflow-y-auto">{children}</div>
 
       {footer && (
         <div className="flex items-center justify-end gap-2 border-t border-border-subtle bg-surface px-5 py-3 shrink-0">

@@ -44,7 +44,7 @@ export function ExpandCapsuleDrawer({
         </IconButton>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-3.5">
+      <div className="min-h-0 flex-auto overflow-y-auto p-3.5">
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
           {expandedResult.nodes.map((n) => (
             <div
