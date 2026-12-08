@@ -1,7 +1,9 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { EdgeRelationPopover } from "./EdgeRelationPopover";
+
+afterEach(cleanup);
 
 describe("EdgeRelationPopover", () => {
   it("supports editing relation/rationale and deleting an existing edge", () => {
@@ -37,5 +39,30 @@ describe("EdgeRelationPopover", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Delete Edge" }));
     expect(onDelete).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets users switch among bundled peer relations between the same node pair", () => {
+    const onSwitchEdge = vi.fn();
+    render(
+      <EdgeRelationPopover
+        mode="edit"
+        srcNodeId="Overview"
+        dstNodeId="Decision"
+        initialRelation="supports"
+        peerEdges={[
+          { id: "e1", label: "supports", isCurrent: true },
+          { id: "e2", label: "references", isCurrent: false },
+        ]}
+        onSwitchEdge={onSwitchEdge}
+        locale="en"
+        onSelect={vi.fn()}
+        onDelete={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+
+    const bundledBar = screen.getByText("Bundled (2)").parentElement!;
+    fireEvent.click(within(bundledBar).getByRole("button", { name: "references", pressed: false }));
+    expect(onSwitchEdge).toHaveBeenCalledWith("e2");
   });
 });

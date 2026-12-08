@@ -21,13 +21,24 @@ export interface Point2D {
   y: number;
 }
 
+export interface SmartAvoidEdgeLabelItem {
+  edgeId: string;
+  text: string;
+  ink: string;
+  bg: string;
+  direction?: "forward" | "reverse";
+}
+
 export interface SmartAvoidEdgeData extends Record<string, unknown> {
   labelText?: string;
   labelInk?: string;
   labelBg?: string;
+  labelItems?: SmartAvoidEdgeLabelItem[];
+  bidirectional?: boolean;
   dimmed?: boolean;
   laneIndex?: number;
   laneCount?: number;
+  onSelectEdge?: (edgeId: string) => void;
 }
 
 const OBSTACLE_PAD = 20;
@@ -471,6 +482,7 @@ export const SmartAvoidEdge = memo(function SmartAvoidEdge({
   sourcePosition,
   targetPosition,
   style,
+  markerStart,
   markerEnd,
   data,
 }: EdgeProps) {
@@ -527,32 +539,95 @@ export const SmartAvoidEdge = memo(function SmartAvoidEdge({
     labelY = routed.labelY;
   }
 
+  const labelItems = edgeData.labelItems;
+  const hasMergedLabels = Boolean(labelItems && labelItems.length > 1);
+
   return (
     <>
-      <BaseEdge id={id} path={edgePath} style={style} markerEnd={markerEnd} />
-      {edgeData.labelText && (
+      <BaseEdge
+        id={id}
+        path={edgePath}
+        style={style}
+        markerStart={markerStart}
+        markerEnd={markerEnd}
+      />
+      {(hasMergedLabels || edgeData.labelText) && (
         <EdgeLabelRenderer>
-          <div
-            style={{
-              position: "absolute",
-              transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
-              pointerEvents: "all",
-              color: edgeData.labelInk ?? "#334155",
-              backgroundColor: edgeData.labelBg ?? "#ffffff",
-              opacity: edgeData.dimmed ? 0.16 : 0.96,
-              border: "1px solid #e2e8f0",
-              borderRadius: 999,
-              padding: "2px 8px",
-              fontSize: 12,
-              fontWeight: 500,
-              lineHeight: "16px",
-              boxShadow: "0 1px 2px rgba(15, 23, 42, 0.05)",
-              whiteSpace: "nowrap",
-            }}
-            className="nodrag nopan select-none"
-          >
-            {edgeData.labelText}
-          </div>
+          {hasMergedLabels && labelItems ? (
+            <div
+              style={{
+                position: "absolute",
+                transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
+                pointerEvents: "all",
+                backgroundColor: "#ffffff",
+                opacity: edgeData.dimmed ? 0.16 : 0.96,
+                border: "1px solid #e2e8f0",
+                borderRadius: 999,
+                padding: "2px 4px",
+                boxShadow: "0 1px 2px rgba(15, 23, 42, 0.06)",
+                whiteSpace: "nowrap",
+              }}
+              className="nodrag nopan inline-flex items-center gap-1 select-none"
+            >
+              {labelItems.map((item, idx) => (
+                <span key={item.edgeId} className="inline-flex items-center gap-1">
+                  {idx > 0 && (
+                    <span className="text-[10px] text-slate-300" aria-hidden="true">
+                      ·
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      edgeData.onSelectEdge?.(item.edgeId);
+                    }}
+                    style={{
+                      color: item.ink,
+                      backgroundColor: item.bg,
+                      borderRadius: 999,
+                      padding: "1px 6px",
+                      fontSize: 11,
+                      fontWeight: 500,
+                      lineHeight: "15px",
+                    }}
+                    className="cursor-pointer border-0 transition-opacity hover:opacity-80"
+                  >
+                    {edgeData.bidirectional
+                      ? `${item.direction === "reverse" ? "← " : "→ "}${item.text}`
+                      : item.text}
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                edgeData.onSelectEdge?.(labelItems?.[0]?.edgeId ?? id);
+              }}
+              style={{
+                position: "absolute",
+                transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
+                pointerEvents: "all",
+                color: edgeData.labelInk ?? "#334155",
+                backgroundColor: edgeData.labelBg ?? "#ffffff",
+                opacity: edgeData.dimmed ? 0.16 : 0.96,
+                border: "1px solid #e2e8f0",
+                borderRadius: 999,
+                padding: "2px 8px",
+                fontSize: 12,
+                fontWeight: 500,
+                lineHeight: "16px",
+                boxShadow: "0 1px 2px rgba(15, 23, 42, 0.05)",
+                whiteSpace: "nowrap",
+              }}
+              className="nodrag nopan cursor-pointer select-none"
+            >
+              {edgeData.labelText}
+            </button>
+          )}
         </EdgeLabelRenderer>
       )}
     </>

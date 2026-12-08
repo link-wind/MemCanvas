@@ -35,6 +35,7 @@ import { EdgeRelationPopover } from "./EdgeRelationPopover";
 import { ExpandCapsuleDrawer } from "./ExpandCapsuleDrawer";
 import { ImpactRippleBanner } from "./ImpactRippleBanner";
 import { SmartAvoidEdge } from "./SmartAvoidEdge";
+import { bundleCanvasEdges, parseIntraCanvasEdge, undirectedPairKey } from "./edgeBundling";
 import {
   computeArchitecturalZones,
   computeAutoLayout,
@@ -460,9 +461,19 @@ function CanvasBoardInner() {
     return computeArchitecturalZones(boxes);
   }, [flowNodes]);
 
+  const handleSelectEdge = useCallback(
+    (edgeId: string) => {
+      setPendingLink(null);
+      cancelLinkMode();
+      setEditingEdgeId(edgeId);
+    },
+    [cancelLinkMode]
+  );
+
   const flowEdges: Edge[] = useMemo(() => {
     if (!detail) return [];
     const nodeById = new Map(activeNodes.map((n) => [n.id, n]));
+    const validIds = new Set(activeNodes.map((n) => n.id));
     const boxById = new Map<
       string,
       { x: number; y: number; width: number; height: number; cx: number; cy: number }
@@ -482,87 +493,68 @@ function CanvasBoardInner() {
     }
     const impactEdgeIds = new Set(impactResult?.affected_edge_ids ?? []);
     const hasImpact = Boolean(impactResult);
-    const seenEdgeKeys = new Set<string>();
-    const validEdges: Array<{
-      e: (typeof detail.edges)[number];
-      srcId: string;
-      dstId: string;
+    const bundled = bundleCanvasEdges(detail.canvas.id, detail.edges, validIds);
+    const placedBundles: Array<{
+      bundle: (typeof bundled)[number];
       sourceHandle: string;
       targetHandle: string;
       isHorizontal: boolean;
     }> = [];
 
-    for (const e of detail.edges) {
-      if (e.status === "archived") continue;
-      const srcParts = e.src_ref.split(":");
-      const dstParts = e.dst_ref.split(":");
-      const srcCanvas = srcParts[0]?.split("@")[0];
-      const dstCanvas = dstParts[0]?.split("@")[0];
-      const srcId = srcParts[1];
-      const dstId = dstParts[1];
-      const srcNode = nodeById.get(srcId);
-      const dstNode = nodeById.get(dstId);
-      if (
-        srcCanvas === detail.canvas.id &&
-        dstCanvas === detail.canvas.id &&
-        srcId !== dstId &&
-        srcNode &&
-        dstNode
-      ) {
-        const dedupeKey = `${srcId}->${dstId}:${e.relation}`;
-        if (seenEdgeKeys.has(dedupeKey)) continue;
-        seenEdgeKeys.add(dedupeKey);
+    for (const bundle of bundled) {
+      const srcNode = nodeById.get(bundle.source);
+      const dstNode = nodeById.get(bundle.target);
+      if (!srcNode || !dstNode) continue;
 
-        const srcBox = boxById.get(srcId);
-        const dstBox = boxById.get(dstId);
-        let sourceHandle = "bottom-src";
-        let targetHandle = "top-tgt";
-        let isHorizontal = false;
+      const srcBox = boxById.get(bundle.source);
+      const dstBox = boxById.get(bundle.target);
+      let sourceHandle = "bottom-src";
+      let targetHandle = "top-tgt";
+      let isHorizontal = false;
 
-        if (srcBox && dstBox) {
-          const crossZone = isStructuralNode(srcNode) !== isStructuralNode(dstNode);
-          const hGap = Math.max(
-            dstBox.x - (srcBox.x + srcBox.width),
-            srcBox.x - (dstBox.x + dstBox.width)
-          );
-          const sameRow =
-            hGap >= 56 &&
-            Math.abs(dstBox.cy - srcBox.cy) < Math.min(srcBox.height, dstBox.height) * 0.75;
-          isHorizontal = (crossZone && hGap >= 36) || sameRow;
+      if (srcBox && dstBox) {
+        const crossZone = isStructuralNode(srcNode) !== isStructuralNode(dstNode);
+        const hGap = Math.max(
+          dstBox.x - (srcBox.x + srcBox.width),
+          srcBox.x - (dstBox.x + dstBox.width)
+        );
+        const sameRow =
+          hGap >= 56 &&
+          Math.abs(dstBox.cy - srcBox.cy) < Math.min(srcBox.height, dstBox.height) * 0.75;
+        isHorizontal = (crossZone && hGap >= 36) || sameRow;
 
-          if (isHorizontal) {
-            const goingRight = dstBox.cx >= srcBox.cx;
-            sourceHandle = goingRight ? "right-src" : "left-src";
-            targetHandle = goingRight ? "left-tgt" : "right-tgt";
-          } else {
-            const goingUp = srcBox.cy > dstBox.cy + 20;
-            sourceHandle = goingUp ? "top-src" : "bottom-src";
-            targetHandle = goingUp ? "bottom-tgt" : "top-tgt";
-          }
+        if (isHorizontal) {
+          const goingRight = dstBox.cx >= srcBox.cx;
+          sourceHandle = goingRight ? "right-src" : "left-src";
+          targetHandle = goingRight ? "left-tgt" : "right-tgt";
+        } else {
+          const goingUp = srcBox.cy > dstBox.cy + 20;
+          sourceHandle = goingUp ? "top-src" : "bottom-src";
+          targetHandle = goingUp ? "bottom-tgt" : "top-tgt";
         }
-
-        validEdges.push({ e, srcId, dstId, sourceHandle, targetHandle, isHorizontal });
       }
+
+      placedBundles.push({ bundle, sourceHandle, targetHandle, isHorizontal });
     }
 
-    // Group outgoing & incoming edges per (node, handle) so vertical and horizontal lanes stagger cleanly.
+    // Group outgoing & incoming bundled wires per (node, handle) so lanes stagger cleanly.
     const outgoingGroups = new Map<string, Array<{ eId: string; sortCoord: number }>>();
     const incomingGroups = new Map<string, Array<{ eId: string; sortCoord: number }>>();
-    for (const item of validEdges) {
-      const srcBox = boxById.get(item.srcId);
-      const dstBox = boxById.get(item.dstId);
-      const outKey = `${item.srcId}:${item.sourceHandle}`;
+    for (const item of placedBundles) {
+      const srcBox = boxById.get(item.bundle.source);
+      const dstBox = boxById.get(item.bundle.target);
+      const outKey = `${item.bundle.source}:${item.sourceHandle}`;
       const outList = outgoingGroups.get(outKey) ?? [];
       outList.push({
-        eId: item.e.id,
+        eId: item.bundle.id,
         sortCoord: item.isHorizontal ? (dstBox?.cy ?? 0) : (dstBox?.cx ?? 0),
       });
       outgoingGroups.set(outKey, outList);
 
-      const inKey = `${item.dstId}:${item.targetHandle}`;
+      const inKey = `${item.bundle.target}:${item.targetHandle}`;
       const inList = incomingGroups.get(inKey) ?? [];
       inList.push({
-        eId: item.e.id,
+        eId: item.bundle.id,
         sortCoord: item.isHorizontal ? (srcBox?.cy ?? 0) : (srcBox?.cx ?? 0),
       });
       incomingGroups.set(inKey, inList);
@@ -586,39 +578,57 @@ function CanvasBoardInner() {
     }
 
     const result: Edge[] = [];
-    for (const { e, srcId, dstId, sourceHandle, targetHandle } of validEdges) {
-      const cfg = EDGE_STYLE_MAP[e.relation] || EDGE_STYLE_MAP.cites;
-      const isImpactEdge = hasImpact && impactEdgeIds.has(e.id);
+    for (const { bundle, sourceHandle, targetHandle } of placedBundles) {
+      const primaryRel = bundle.primary.relation;
+      const cfg = EDGE_STYLE_MAP[primaryRel] || EDGE_STYLE_MAP.cites;
+      const isImpactEdge =
+        hasImpact && bundle.items.some((item) => impactEdgeIds.has(item.edge.id));
       const dimEdge = hasImpact && !isImpactEdge;
-      const lane = laneMeta.get(e.id) ?? { laneIndex: 0, laneCount: 1 };
+      const lane = laneMeta.get(bundle.id) ?? { laneIndex: 0, laneCount: 1 };
+      const labelItems = bundle.items.map((item) => {
+        const itemCfg = EDGE_STYLE_MAP[item.edge.relation] || EDGE_STYLE_MAP.cites;
+        return {
+          edgeId: item.edge.id,
+          text: t.edgeRelations[item.edge.relation] || item.edge.relation,
+          ink: itemCfg.labelInk,
+          bg: itemCfg.labelBg,
+          direction: item.direction,
+        };
+      });
 
       result.push({
-        id: e.id,
+        id: bundle.id,
         type: "smartAvoid",
-        source: srcId,
-        target: dstId,
+        source: bundle.source,
+        target: bundle.target,
         sourceHandle,
         targetHandle,
         animated: Boolean(cfg.animated) || isImpactEdge,
+        markerStart: bundle.bidirectional
+          ? { type: MarkerType.ArrowClosed, color: cfg.stroke }
+          : undefined,
         markerEnd: { type: MarkerType.ArrowClosed, color: cfg.stroke },
         style: {
           stroke: cfg.stroke,
-          strokeWidth: e.relation === "contradicts" || isImpactEdge ? 2 : 1.5,
+          strokeWidth: primaryRel === "contradicts" || isImpactEdge ? 2 : 1.5,
           strokeDasharray: cfg.dashed ? "5 4" : undefined,
           opacity: dimEdge ? 0.14 : 0.9,
         },
         data: {
-          labelText: t.edgeRelations[e.relation] || e.relation,
+          labelText: labelItems.map((item) => item.text).join(" · "),
           labelInk: cfg.labelInk,
           labelBg: cfg.labelBg,
+          labelItems,
+          bidirectional: bundle.bidirectional,
           dimmed: dimEdge,
           laneIndex: lane.laneIndex,
           laneCount: lane.laneCount,
+          onSelectEdge: handleSelectEdge,
         },
       });
     }
     return result;
-  }, [detail, activeNodes, flowNodes, impactResult, t]);
+  }, [detail, activeNodes, flowNodes, impactResult, t, handleSelectEdge]);
 
   const handleNodesChange = useCallback(
     (changes: NodeChange<Node<CanvasFlowNodeData>>[]) => {
@@ -822,6 +832,23 @@ function CanvasBoardInner() {
         if (!targetEdge) return null;
         const srcId = targetEdge.src_ref.split(":")[1] || targetEdge.src_ref;
         const dstId = targetEdge.dst_ref.split(":")[1] || targetEdge.dst_ref;
+        const validIds = new Set(activeNodes.map((n) => n.id));
+        const targetPair = undirectedPairKey(srcId, dstId);
+        const peerEdges = detail.edges
+          .filter((e) => {
+            const parsed = parseIntraCanvasEdge(detail.canvas.id, e, validIds);
+            return parsed !== null && undirectedPairKey(parsed.srcId, parsed.dstId) === targetPair;
+          })
+          .map((e) => {
+            const parsed = parseIntraCanvasEdge(detail.canvas.id, e, validIds);
+            const reverse = parsed !== null && parsed.srcId !== srcId;
+            const relLabel = t.edgeRelations[e.relation] || e.relation;
+            return {
+              id: e.id,
+              label: reverse ? `← ${relLabel}` : relLabel,
+              isCurrent: e.id === targetEdge.id,
+            };
+          });
         return (
           <EdgeRelationPopover
             key={targetEdge.id}
@@ -830,6 +857,8 @@ function CanvasBoardInner() {
             dstNodeId={nodeTitleById.get(dstId) || dstId}
             initialRelation={targetEdge.relation}
             initialRationale={targetEdge.rationale}
+            peerEdges={peerEdges}
+            onSwitchEdge={(nextId) => setEditingEdgeId(nextId)}
             locale={locale}
             onCancel={() => setEditingEdgeId(null)}
             onSelect={async (relation, rationale) => {
@@ -840,9 +869,10 @@ function CanvasBoardInner() {
               }
             }}
             onDelete={async () => {
+              const nextPeer = peerEdges.find((peer) => peer.id !== targetEdge.id);
               const ok = await deleteEdge(targetEdge.id);
               if (ok) {
-                setEditingEdgeId(null);
+                setEditingEdgeId(nextPeer ? nextPeer.id : null);
               }
             }}
           />
@@ -859,11 +889,7 @@ function CanvasBoardInner() {
         nodesDraggable={!applyingHistory}
         onNodesChange={handleNodesChange}
         onConnect={handleConnect}
-        onEdgeClick={(_, edge) => {
-          setPendingLink(null);
-          cancelLinkMode();
-          setEditingEdgeId(edge.id);
-        }}
+        onEdgeClick={(_, edge) => handleSelectEdge(edge.id)}
         onNodeClick={(_, node) => {
           setEditingEdgeId(null);
           if (linkSourceNodeId) {

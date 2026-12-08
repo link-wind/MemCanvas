@@ -5,6 +5,12 @@ import type { EdgeRelation } from "../../api/types";
 import { cn, IconButton, Input } from "../../components/ui";
 import { TRANSLATIONS, type Locale } from "../../i18n/translations";
 
+interface PeerEdgeOption {
+  id: string;
+  label: string;
+  isCurrent: boolean;
+}
+
 interface EdgeRelationPopoverProps {
   srcNodeId: string;
   dstNodeId: string;
@@ -12,6 +18,8 @@ interface EdgeRelationPopoverProps {
   mode?: "create" | "edit";
   initialRelation?: EdgeRelation;
   initialRationale?: string;
+  peerEdges?: PeerEdgeOption[];
+  onSwitchEdge?: (edgeId: string) => void;
   onSelect: (relation: EdgeRelation, rationale: string) => void;
   onDelete?: () => void;
   onCancel: () => void;
@@ -27,6 +35,8 @@ export function EdgeRelationPopover({
   mode = "create",
   initialRelation,
   initialRationale = "",
+  peerEdges,
+  onSwitchEdge,
   onSelect,
   onDelete,
   onCancel,
@@ -76,6 +86,30 @@ export function EdgeRelationPopover({
           <X size={14} aria-hidden="true" />
         </IconButton>
       </div>
+
+      {mode === "edit" && peerEdges && peerEdges.length > 1 && onSwitchEdge && (
+        <div className="mb-2.5 flex flex-wrap items-center gap-1 rounded-sm border border-border-subtle bg-surface-subtle p-1.5">
+          <span className="mr-1 text-[11px] text-ink-muted">
+            {locale === "zh" ? `合并关系 (${peerEdges.length})` : `Bundled (${peerEdges.length})`}
+          </span>
+          {peerEdges.map((peer) => (
+            <button
+              key={peer.id}
+              type="button"
+              aria-pressed={peer.isCurrent}
+              onClick={() => onSwitchEdge(peer.id)}
+              className={cn(
+                "rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
+                peer.isCurrent
+                  ? "border-accent-primary bg-accent-primary text-white"
+                  : "border-border-default bg-surface text-ink-secondary hover:text-ink-primary"
+              )}
+            >
+              {peer.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       <Input
         value={rationale}
