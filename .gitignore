@@ -10,12 +10,13 @@ dist/
 build/
 *.egg-info/
 
-# Local SQLite & experiment artifacts
+# Local SQLite, paper draft & experiment artifacts
 *.db
 *.db-shm
 *.db-wal
 experiments/runs/
 workspaces/
+paper/
 .cache/
 
 # Node / Tauri

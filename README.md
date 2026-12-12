@@ -1,8 +1,30 @@
+<p align="center">
+  <img src="docs/assets/github-banner.png" alt="MemCanvas — Auditable Contractual Memory & Spatial Workbench for Long-Horizon AI Agents" width="100%" />
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.12+-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.12+" />
+  <img src="https://img.shields.io/badge/React-19-2563EB?style=flat-square&logo=react&logoColor=white" alt="React 19" />
+  <img src="https://img.shields.io/badge/Tauri-v2-0F766E?style=flat-square&logo=tauri&logoColor=white" alt="Tauri v2" />
+  <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-6D28D9?style=flat-square" alt="MCP Protocol" />
+  <img src="https://img.shields.io/badge/SQLite-WAL%20%2B%20FTS5-15803D?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite WAL + FTS5" />
+</p>
+
 # MemCanvas
 
-**MemCanvas** is a local-first **Auditable Contractual Memory & Context Compilation Engine** for long-horizon AI Agents — shipped as a Python core engine, an async streaming FastAPI server, a standard **MCP (Model Context Protocol)** server, and a minimalist light-mode interactive workbench (**React 19 + Tailwind v4 + Zustand + React Flow + Tauri v2**).
+**MemCanvas** is a local-first **Auditable Contractual Memory & Context Compilation Engine** for long-horizon AI Agents — shipped as a Python core engine, an async streaming FastAPI server, a standard **MCP (Model Context Protocol)** server, and a minimalist light-mode spatial workbench (**React 19 + Tailwind v4 + Zustand + React Flow + Tauri v2**).
 
 > **Core problem solved:** Long-horizon coding and research agents silently lose caveats, refutations, and boundary conditions when compressing prior context into summaries or flat vector chunks. MemCanvas turns agent memory into **typed, versioned, lint-checked semantic graphs** with budgeted context compilation, on-demand capsule expansion, and targeted DAG impact invalidation.
+
+---
+
+## Workbench Preview
+
+<p align="center">
+  <img src="docs/assets/workbench-showcase.png" alt="MemCanvas Spatial Workbench — Mineral Index Cards, 4-Zone Blueprint Swimlanes, Versioned Capsules & Node Inspector" width="100%" />
+</p>
+
+<sub>Four-zone architectural blueprint canvas with mineral-coded index cards (<code>module</code>, <code>capsule</code>, <code>artifact</code>, <code>decision</code>, <code>evidence</code>, <code>claim</code>, <code>question</code>, <code>reference</code>), embedded HTML/UI artifact previews, versioned milestone timeline, compact contract diagnostics, and a streaming HITL Agent inspector.</sub>
 
 ---
 
@@ -48,7 +70,7 @@ flowchart TB
 | **Dual-Surface Tool Architecture** | **Plugin surface** (`packages/memcanvas-mcp` — also bundled via `memcanvas-sidecar --mcp`) exposes 9 lean memory, drift-sync, and repo-init primitives so Claude Code / Codex reuse their own search/file tools; **Standalone desktop/web surface** adds repo inspection (`list_repo_files`, `read_repo_file`, `search_repo_code`) and lightweight web/GitHub lookup over the same shared SQLite WAL workspace. |
 | **Targeted DAG Invalidation** | `trace_impact` computes minimal downstream affected nodes & dependent canvases so refuting one claim only wakes impacted subgraphs while unrelated memory stays dormant. |
 | **Hybrid Retrieval & Isolation** | SQLite WAL + FTS5 full-text search fused with cached local BGE dense embeddings (RRF) on `/api/corpus/search`, optimistic concurrency (`expected_rev` → HTTP `409`), and thread-safe transactions. |
-| **Minimalist Light Workbench** | React 19 + Tailwind CSS v4 design tokens ([DESIGN_SYSTEM.md](apps/desktop/DESIGN_SYSTEM.md)), Zustand stores, resilient incremental WebSocket sync, native `<dialog>` modals, live Contract Linter preview, Trace Impact ripple view, and Capsule version diff. |
+| **Minimalist Light Workbench** | React 19 + Tailwind CSS v4 cool-neutral & mineral index-card design system ([DESIGN_SYSTEM.md](apps/desktop/DESIGN_SYSTEM.md)), 4-zone blueprint swimlanes, Zustand stores, resilient incremental WebSocket sync, versioned milestone timeline replay, compact Contract Linter diagnostics, Trace Impact ripple view, and Capsule version diff. |
 | **Rigorous Evaluation Harness** | Multi-backend evaluation suite (`SciCanvas-Bench`, `RealSciCanvas`, `LongMemEval`) with deterministic verifiers, paired ablations, and SQLite atomic budget ledgers (`experiments/`). |
 
 ---
