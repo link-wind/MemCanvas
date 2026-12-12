@@ -30,33 +30,14 @@
 
 ## System Architecture
 
-```mermaid
-flowchart TB
-  subgraph Clients["Clients & Agent Hosts"]
-    UI["Web / Tauri v2 Workbench\n(React 19 · Tailwind v4 · Zustand · React Flow)"]
-    MCPHost["Claude Code / Cursor / Codex\n(MCP stdio JSON-RPC 2.0)"]
-  end
+<p align="center">
+  <img src="docs/assets/system-architecture.png" alt="MemCanvas System Architecture — Dual-Surface Local-First Engine across Clients, Protocol Edge, memcanvas-core, and SQLite WAL Persistence" width="100%" />
+</p>
 
-  subgraph Edge["Protocol & Service Layer"]
-    API["memcanvas-server (FastAPI)\nREST · SSE Stream · WS EventBus · Static Web"]
-    RM["RunManager\nCancel · HITL Approval Gates · Hybrid RRF Search"]
-    MCP["memcanvas-mcp\n9 Lean Memory & Sync Tools · 3 Resources"]
-  end
-
-  subgraph Core["memcanvas-core (Python Engine)"]
-    RT["AsyncAgentRuntime\nSSE Streaming · Parallel Read-Only Tools"]
-    COMP["ContextCompiler & Contract Linter\nBudgeted Working Memory · Zero-LLM Caveat Rescue"]
-    ENG["CanvasEngine & CompositionEngine\nOptimistic Concurrency · Snapshots · trace_impact DAG"]
-    STORE["SQLite WAL + FTS5 + RunRepository\nDurable Runs/Spans · OpenTelemetry OTLP/JSON"]
-  end
-
-  UI <--> API
-  API --> RM --> RT
-  MCPHost <--> MCP
-  RT --> COMP & ENG
-  MCP --> COMP & ENG
-  COMP & ENG & RM --> STORE
-```
+- **01 · Clients & Surfaces:** Interactive React 19 / Tauri v2 workbench (`apps/desktop`) with 256-bit Bearer sidecar watchdog alongside external MCP coding agents (`Claude Code`, `Cursor`, `Codex CLI`).
+- **02 · Protocol Edge:** Dual-surface boundary — `memcanvas-server` (FastAPI REST/SSE/WS + HITL `RunManager` + repo toolset) and `memcanvas-mcp` (9 orthogonal memory/sync tools + 3 resources) operating over the same local workspace.
+- **03 · `memcanvas-core` Engine:** `AsyncAgentRuntime` (streaming SSE + parallel read-only tools), `CanvasEngine` / `CompositionEngine` (`expected_rev` CAS, versioned capsules, `trace_impact` DAG), deterministic zero-LLM `ContextCompiler` & Contract Linter, and AST/hash code drift sync + Hybrid RRF retrieval.
+- **04 · Local-First Persistence & External Boundaries:** Single-file ACID SQLite WAL + FTS5 + `RunRepository` (`agent_runs` / `agent_spans` + OTLP/JSON export), atomic workspace files (`MEMORY.md`, `.mcp.json`, ZIP backups), and pluggable LLM endpoints.
 
 ---
 
