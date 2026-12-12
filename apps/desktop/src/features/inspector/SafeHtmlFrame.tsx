@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import type { MemCanvasApiClient } from "../../api/client";
+import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 
 const STRICT_PREVIEW_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'";
@@ -26,6 +27,7 @@ interface SafeHtmlFrameProps {
  * and renders it inside a network-isolated sandboxed srcDoc iframe.
  */
 export function SafeHtmlFrame({ client, uri, title, className }: SafeHtmlFrameProps) {
+  const locale = useWorkspaceStore((s) => s.locale);
   const [srcDoc, setSrcDoc] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -52,7 +54,10 @@ export function SafeHtmlFrame({ client, uri, title, className }: SafeHtmlFramePr
 
   if (error) {
     return (
-      <div className="flex h-32 items-center justify-center rounded-sm border border-danger-border bg-danger-bg px-3 text-xs text-danger-ink">
+      <div
+        role="alert"
+        className="flex h-32 items-center justify-center rounded-sm border border-danger-border bg-danger-bg px-3 text-xs text-danger-ink"
+      >
         {error}
       </div>
     );
@@ -60,8 +65,11 @@ export function SafeHtmlFrame({ client, uri, title, className }: SafeHtmlFramePr
 
   if (srcDoc === null) {
     return (
-      <div className="flex h-32 items-center justify-center rounded-sm border border-border-subtle bg-surface-subtle text-xs text-ink-muted">
-        Loading preview...
+      <div
+        role="status"
+        className="flex h-32 items-center justify-center rounded-sm border border-border-subtle bg-surface-subtle text-xs text-ink-muted"
+      >
+        {locale === "zh" ? "正在加载预览…" : "Loading preview…"}
       </div>
     );
   }

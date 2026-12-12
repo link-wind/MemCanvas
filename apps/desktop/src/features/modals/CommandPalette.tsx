@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { downloadBlob } from "../../api/client";
 import type { WorkspaceTreeCanvas } from "../../api/types";
-import { Badge, cn, Dialog } from "../../components/ui";
+import { Badge, cn, Dialog, isImeComposing } from "../../components/ui";
 import { TRANSLATIONS } from "../../i18n/translations";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import { useInspectorStore } from "../../stores/useInspectorStore";
@@ -45,6 +45,8 @@ export function CommandPalette() {
 
   const detail = useCanvasStore((s) => s.detail);
   const activeCanvasId = useCanvasStore((s) => s.activeCanvasId);
+  const isReplay = useCanvasStore((s) => s.replaySnapshot !== null || s.loadingReplay);
+  const enterSnapshotReplay = useCanvasStore((s) => s.enterSnapshotReplay);
   const selectCanvas = useCanvasStore((s) => s.selectCanvas);
   const focusCanvasNode = useCanvasStore((s) => s.focusCanvasNode);
   const runTraceImpact = useCanvasStore((s) => s.runTraceImpact);
@@ -90,18 +92,29 @@ export function CommandPalette() {
         group,
         run: () => openSettingsModal(),
       },
-      {
-        id: "act-new-node",
-        label: t.newNode,
-        group: locale === "zh" ? "操作" : "Action",
-        run: () => openQuickAddNodeModal(),
-      },
-      {
-        id: "act-pack",
-        label: t.packModalTitle,
-        group: locale === "zh" ? "胶囊" : "Capsule",
-        run: () => openPackModal(),
-      },
+      ...(isReplay
+        ? [
+            {
+              id: "act-exit-replay",
+              label: locale === "zh" ? "退出只读回放（返回 HEAD）" : "Exit Read-Only Replay (Back to HEAD)",
+              group: locale === "zh" ? "操作" : "Action",
+              run: () => void enterSnapshotReplay(null),
+            },
+          ]
+        : [
+            {
+              id: "act-new-node",
+              label: t.newNode,
+              group: locale === "zh" ? "操作" : "Action",
+              run: () => openQuickAddNodeModal(),
+            },
+            {
+              id: "act-pack",
+              label: t.packModalTitle,
+              group: locale === "zh" ? "胶囊" : "Capsule",
+              run: () => openPackModal(),
+            },
+          ]),
       {
         id: "act-impact",
         label: t.traceImpact,
@@ -173,7 +186,7 @@ export function CommandPalette() {
       }).catch(showError),
     });
 
-    if (activeCanvasId && detail?.canvas.id === activeCanvasId && gitBound) {
+    if (!isReplay && activeCanvasId && detail?.canvas.id === activeCanvasId && gitBound) {
       actions.unshift({
         id: "act-sync-drift",
         label: locale === "zh" ? "同步代码漂移" : "Sync Code Drift",
@@ -220,6 +233,8 @@ export function CommandPalette() {
     canvases,
     detail,
     activeCanvasId,
+    isReplay,
+    enterSnapshotReplay,
     gitBound,
     openQuickAddNodeModal,
     openPackModal,
@@ -291,7 +306,7 @@ export function CommandPalette() {
           }}
           placeholder={t.commandPalettePlaceholder}
           onKeyDown={(e) => {
-            if (!filtered.length || e.nativeEvent.isComposing) return;
+            if (!filtered.length || isImeComposing(e)) return;
             if (e.key === "ArrowDown" || e.key === "ArrowUp") {
               e.preventDefault();
               const step = e.key === "ArrowDown" ? 1 : -1;
@@ -301,7 +316,7 @@ export function CommandPalette() {
               activate(filtered[highlightedIndex]);
             }
           }}
-          className="w-full border-none bg-transparent text-xs text-ink-primary placeholder:text-ink-faint focus:outline-none"
+          className="w-full rounded-sm border-none bg-transparent text-[13.5px] text-ink-primary placeholder:text-ink-placeholder focus-visible:outline-2 focus-visible:outline-accent-link"
         />
       </div>
 

@@ -5,7 +5,7 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { LeftSidebar } from "./components/LeftSidebar";
 import { ToastStack } from "./components/ToastStack";
 import { TopBar } from "./components/TopBar";
-import { Button, EmptyState } from "./components/ui";
+import { Button, EmptyState, hasOpenModalOrMenu, isImeComposing } from "./components/ui";
 import { CanvasBoard } from "./features/canvas/CanvasBoard";
 import { RightInspector } from "./features/inspector/RightInspector";
 import { CapsuleDiffModal } from "./features/modals/CapsuleDiffModal";
@@ -17,7 +17,7 @@ import { SettingsModal } from "./features/modals/SettingsModal";
 import { WorkspaceModal } from "./features/modals/WorkspaceModal";
 import { WorkspaceTreeModal } from "./features/modals/WorkspaceTreeModal";
 import { TRANSLATIONS } from "./i18n/translations";
-import { useCanvasStore } from "./stores/useCanvasStore";
+import { isCanvasReplayReadOnly, useCanvasStore } from "./stores/useCanvasStore";
 import { useModalStore } from "./stores/useModalStore";
 import { useWorkspaceStore } from "./stores/useWorkspaceStore";
 
@@ -49,6 +49,10 @@ export function App() {
 
   const t = TRANSLATIONS[locale];
   const zh = locale === "zh";
+
+  useEffect(() => {
+    document.documentElement.lang = locale === "zh" ? "zh-CN" : "en";
+  }, [locale]);
 
   useEffect(() => {
     void bootstrap();
@@ -100,21 +104,40 @@ export function App() {
         (e.ctrlKey && !e.metaKey && key === "y" && !e.shiftKey);
       if (undo || redo) {
         const focused = document.activeElement;
-        if (e.defaultPrevented || e.altKey || e.isComposing ||
+        if (e.defaultPrevented || e.altKey || isImeComposing(e) ||
           focused?.matches("input, textarea, select") ||
           (focused instanceof HTMLElement && focused.isContentEditable) ||
           document.querySelector("dialog[open]")) return;
         const history = useCanvasStore.getState();
-        if (history.isApplyingHistory || !(undo ? history.canUndo : history.canRedo)) return;
+        if (history.isApplyingHistory || isCanvasReplayReadOnly(history) || !(undo ? history.canUndo : history.canRedo)) return;
         e.preventDefault();
         void (undo ? history.undo() : history.redo());
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         openCommandPalette();
       } else if (e.key === "Escape") {
-        cancelLinkMode();
-        clearImpact();
-        clearExpandedResult();
+        if (
+          e.defaultPrevented ||
+          isImeComposing(e) ||
+          hasOpenModalOrMenu() ||
+          document.querySelector("[data-mc-overlay='true']")
+        ) {
+          return;
+        }
+        const canvas = useCanvasStore.getState();
+        if (canvas.linkSourceNodeId) {
+          e.preventDefault();
+          cancelLinkMode();
+        } else if (canvas.expandedResult) {
+          e.preventDefault();
+          clearExpandedResult();
+        } else if (canvas.impactResult) {
+          e.preventDefault();
+          clearImpact();
+        } else if (canvas.replaySnapshot !== null) {
+          e.preventDefault();
+          void canvas.enterSnapshotReplay(null);
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -128,7 +151,7 @@ export function App() {
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {connectionState === "ready" && <LeftSidebar />}
 
-        <main className="relative min-w-0 flex-1 bg-surface-subtle">
+        <main className="relative min-w-0 flex-1 bg-surface-canvas">
           <ErrorBoundary fallbackTitle="Canvas Error">
             {connectionState === "connecting" || (connectionState === "ready" && loadingCanvas) ? (
               <div role="status" className="flex h-full items-center justify-center gap-2 text-sm text-ink-secondary">

@@ -794,6 +794,23 @@ def build_epistemic_canvas_tools(
                 if "source_ref" in item
                 else (existing.source_ref if existing is not None else None)
             )
+            merged_metadata: dict[str, Any] = (
+                dict(existing.metadata) if existing is not None else {}
+            )
+            if "metadata" in item and isinstance(item["metadata"], dict):
+                merged_metadata.update(item["metadata"])
+            if "zone" in item:
+                raw_zone = item["zone"]
+                if raw_zone in {"entry", "core", "external", "crosscutting"}:
+                    merged_metadata["zone"] = raw_zone
+                else:
+                    merged_metadata.pop("zone", None)
+            if "extension_point" in item:
+                raw_ext = item["extension_point"]
+                if raw_ext:
+                    merged_metadata["extension_point"] = raw_ext
+                else:
+                    merged_metadata.pop("extension_point", None)
             batch_nodes.append(
                 {
                     "node_id": node_id,
@@ -804,9 +821,7 @@ def build_epistemic_canvas_tools(
                     "status": item.get("status", existing.status if existing else "active"),
                     "progress": progress,
                     "attachments": hydrated_atts,
-                    "metadata": item.get("metadata")
-                    if "metadata" in item
-                    else (existing.metadata if existing is not None else {}),
+                    "metadata": merged_metadata,
                 }
             )
 
@@ -990,6 +1005,28 @@ def build_epistemic_canvas_tools(
                                             "blocked",
                                             "stale",
                                         ],
+                                    },
+                                    "zone": {
+                                        "type": "string",
+                                        "enum": [
+                                            "entry",
+                                            "core",
+                                            "external",
+                                            "crosscutting",
+                                        ],
+                                        "description": (
+                                            "Optional architectural spatial zone for blueprint "
+                                            "layout (entry=left, core=center, external=right, "
+                                            "crosscutting=bottom)."
+                                        ),
+                                    },
+                                    "extension_point": {
+                                        "type": ["boolean", "string"],
+                                        "description": (
+                                            "Mark as a designed extension point (true or short "
+                                            "interface/protocol label) so future milestones can "
+                                            "plug into it."
+                                        ),
                                     },
                                     "attachments": {
                                         "type": "array",

@@ -12,6 +12,7 @@ import {
   Image as ImageIcon,
   Maximize2,
   Pin,
+  Plug,
   Plus,
   RefreshCw,
   Trash2,
@@ -25,6 +26,7 @@ import type {
   CodeSymbolsImpactResponse,
   EdgeRelation,
   NodeProgress,
+  NodeZone,
 } from "../../api/types";
 import {
   Badge,
@@ -57,11 +59,11 @@ const EDGE_TONE: Record<EdgeRelation, BadgeTone> = {
 };
 
 const PROGRESS_DOT: Record<NodeProgress, string> = {
-  planned: "bg-ink-faint",
+  planned: "bg-border-interactive",
   building: "bg-module-accent",
-  verified: "bg-artifact-accent",
-  blocked: "bg-question-accent",
-  stale: "bg-danger-ink",
+  verified: "bg-success-accent",
+  blocked: "bg-blocked-accent",
+  stale: "bg-danger-accent",
 };
 
 export function NodeInspectorTab() {
@@ -73,6 +75,8 @@ export function NodeInspectorTab() {
   const pushToast = useWorkspaceStore((s) => s.pushToast);
 
   const detail = useCanvasStore((s) => s.detail);
+  const replaySnapshot = useCanvasStore((s) => s.replaySnapshot);
+  const loadingReplay = useCanvasStore((s) => s.loadingReplay);
   const lintResult = useCanvasStore((s) => s.lintResult);
   const selectedNodeId = useCanvasStore((s) => s.selectedNodeId);
   const focusTitleToken = useCanvasStore((s) => s.focusTitleToken);
@@ -84,6 +88,8 @@ export function NodeInspectorTab() {
   const drillIntoCanvas = useCanvasStore((s) => s.drillIntoCanvas);
   const expandCapsule = useCanvasStore((s) => s.expandCapsule);
   const toggleNodePinToContext = useCanvasStore((s) => s.toggleNodePinToContext);
+  const updateNodeMetadata = useCanvasStore((s) => s.updateNodeMetadata);
+  const enterSnapshotReplay = useCanvasStore((s) => s.enterSnapshotReplay);
 
   const resolveSourceRef = useInspectorStore((s) => s.resolveSourceRef);
   const askAgentAboutNode = useInspectorStore((s) => s.askAgentAboutNode);
@@ -93,9 +99,15 @@ export function NodeInspectorTab() {
 
   const t = TRANSLATIONS[locale];
 
+  const isReplay = replaySnapshot !== null || loadingReplay;
   const activeNodes = useMemo(
-    () => (detail ? detail.nodes.filter((n) => n.status !== "archived") : []),
-    [detail]
+    () =>
+      replaySnapshot
+        ? replaySnapshot.nodes.filter((n) => n.status !== "archived")
+        : detail
+          ? detail.nodes.filter((n) => n.status !== "archived")
+          : [],
+    [replaySnapshot, detail]
   );
 
   const selectedNode = useMemo(
@@ -138,10 +150,11 @@ export function NodeInspectorTab() {
   }, [capsules, selectedCapsule]);
 
   const connectedEdges = useMemo(() => {
-    if (!detail || !selectedNode) return [];
+    const edgeSource = replaySnapshot ? replaySnapshot.edges : detail?.edges;
+    if (!edgeSource || !selectedNode) return [];
     const activeIds = new Set(activeNodes.map((n) => n.id));
     const seen = new Set<string>();
-    return detail.edges.filter((e) => {
+    return edgeSource.filter((e) => {
       if (e.status === "archived") return false;
       const srcId = e.src_ref.split(":")[1];
       const dstId = e.dst_ref.split(":")[1];
@@ -152,13 +165,13 @@ export function NodeInspectorTab() {
       seen.add(key);
       return true;
     });
-  }, [detail, activeNodes, selectedNode]);
+  }, [replaySnapshot, detail, activeNodes, selectedNode]);
 
   const { fields, state: saveState, edit, flush, retry, reload } = useNodeDraft(
-    workspaceDir || null, detail?.canvas.id, detail?.canvas.working_rev ?? 0, selectedNode
+    workspaceDir || null, detail?.canvas.id, detail?.canvas.working_rev ?? 0, selectedNode, isReplay
   );
   const [sourceEditing, setShowSourceField] = useState(false);
-  const showSourceField = sourceEditing || Boolean(fields?.source_ref);
+  const showSourceField = isReplay ? Boolean(selectedNode?.source_ref) : (sourceEditing || Boolean(fields?.source_ref));
 
   // Attachment preview & mount state
   const [codePreviews, setCodePreviews] = useState<Record<string, CodePreviewResponse>>({});
@@ -210,6 +223,22 @@ export function NodeInspectorTab() {
       icon: <span className={cn("h-2 w-2 rounded-full", PROGRESS_DOT[p])} aria-hidden="true" />,
     })),
   ];
+
+  const zoneOptions: Array<{ value: "" | NodeZone; label: string }> = [
+    { value: "", label: locale === "zh" ? "无分区" : "No Zone" },
+    { value: "entry", label: locale === "zh" ? "入口 · Entry" : "Entry" },
+    { value: "core", label: locale === "zh" ? "核心 · Core" : "Core" },
+    { value: "external", label: locale === "zh" ? "外部 · External" : "External" },
+    { value: "crosscutting", label: locale === "zh" ? "横切 · Crosscut" : "Crosscutting" },
+  ];
+  const currentZone: "" | NodeZone =
+    typeof selectedNode.metadata.zone === "string" &&
+    ["entry", "core", "external", "crosscutting"].includes(selectedNode.metadata.zone)
+      ? (selectedNode.metadata.zone as NodeZone)
+      : "";
+  const currentExtRaw = selectedNode.metadata.extension_point;
+  const hasExtensionPoint = Boolean(currentExtRaw);
+  const currentExtLabel = typeof currentExtRaw === "string" ? currentExtRaw : "";
 
   const handlePreviewCode = async (att: AttachmentModel) => {
     if (!client) return;
@@ -291,12 +320,12 @@ export function NodeInspectorTab() {
         </button>
 
         <div className="flex items-center gap-2">
-          {saveState === "saving" && (
-            <span className="text-xs text-ink-faint">
+          {!isReplay && saveState === "saving" && (
+            <span className="text-xs text-ink-muted">
               {locale === "zh" ? "保存中..." : "Saving..."}
             </span>
           )}
-          {saveState === "saved" && (
+          {!isReplay && saveState === "saved" && (
             <span className="inline-flex items-center gap-1 text-xs text-artifact-ink">
               <Check size={13} aria-hidden="true" />
               {locale === "zh" ? "已保存" : "Saved"}
@@ -312,7 +341,7 @@ export function NodeInspectorTab() {
             <span>{locale === "zh" ? "问 Agent" : "Ask Agent"}</span>
           </button>
 
-          {confirmArchive ? (
+          {!isReplay && (confirmArchive ? (
             <button
               type="button"
               onClick={async () => {
@@ -334,12 +363,28 @@ export function NodeInspectorTab() {
             >
               <Trash2 size={14} aria-hidden="true" />
             </button>
-          )}
+          ))}
         </div>
       </div>
 
       {/* Scrollable Body */}
       <div className="flex-1 overflow-y-auto divide-y divide-border-subtle">
+        {isReplay && replaySnapshot && (
+          <div className="flex items-center justify-between gap-2 bg-warning-bg px-4 py-2 text-xs text-warning-ink">
+            <span className="truncate font-medium">
+              {locale === "zh"
+                ? `历史快照只读预览 · v${replaySnapshot.version} (${replaySnapshot.commit_msg})`
+                : `Read-only snapshot preview · v${replaySnapshot.version}`}
+            </span>
+            <button
+              type="button"
+              onClick={() => void enterSnapshotReplay(null)}
+              className="shrink-0 font-semibold text-warning-ink underline hover:opacity-80 cursor-pointer"
+            >
+              {locale === "zh" ? "返回当前版本后编辑" : "Return to HEAD to edit"}
+            </button>
+          </div>
+        )}
         {/* Core Role, Progress, Title & Body */}
         <section className="space-y-3 px-4 py-3.5">
           {selectedNode.kind === "capsule" ? (
@@ -353,8 +398,7 @@ export function NodeInspectorTab() {
                   <div className="flex items-center gap-1.5">
                     <Button
                       variant="secondary"
-                      size="sm"
-                      className="h-7 min-h-7 px-2.5 text-xs"
+                      size="xs"
                       onClick={() => void expandCapsule(selectedCapsule.id, selectedNode.title)}
                     >
                       <Maximize2 size={12} aria-hidden="true" />
@@ -362,8 +406,7 @@ export function NodeInspectorTab() {
                     </Button>
                     <Button
                       variant="primary"
-                      size="sm"
-                      className="h-7 min-h-7 px-2.5 text-xs"
+                      size="xs"
                       onClick={() => void drillIntoCanvas(selectedCapsule.source_canvas_id)}
                     >
                       <ArrowUpRight size={12} aria-hidden="true" />
@@ -373,7 +416,7 @@ export function NodeInspectorTab() {
                 )}
               </div>
 
-              {newerCapsuleAvailable && (
+              {!isReplay && newerCapsuleAvailable && (
                 <div className="flex items-center justify-between gap-2 rounded-sm border border-warning-border bg-warning-bg px-2.5 py-2 text-xs text-warning-ink">
                   <span className="truncate">
                     {locale === "zh"
@@ -406,6 +449,16 @@ export function NodeInspectorTab() {
                     </span>
                   </button>
                 </div>
+              )}
+            </div>
+          ) : isReplay ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge tone={selectedNode.kind}>{t.nodeKinds[selectedNode.kind]}</Badge>
+              {selectedNode.progress && (
+                <Badge tone="neutral">{t.nodeProgress[selectedNode.progress]}</Badge>
+              )}
+              {currentZone && (
+                <Badge tone="neutral">{currentZone.toUpperCase()}</Badge>
               )}
             </div>
           ) : (
@@ -462,7 +515,7 @@ export function NodeInspectorTab() {
             </div>
           )}
 
-          {(saveState === "conflict" || saveState === "error" || saveState === "invalid") && (
+          {!isReplay && (saveState === "conflict" || saveState === "error" || saveState === "invalid") && (
             <div className="space-y-2 rounded-sm border border-warning-border bg-warning-bg p-2.5 text-xs text-warning-ink">
               <p role="alert" className="m-0">
                 {saveState === "conflict"
@@ -480,6 +533,66 @@ export function NodeInspectorTab() {
             </div>
           )}
 
+          {!isReplay && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+              <SelectMenu
+                ariaLabel="Blueprint Zone"
+                value={currentZone}
+                options={zoneOptions}
+                onSelect={(z) => void updateNodeMetadata(selectedNode.id, { zone: z || null })}
+                size="sm"
+                variant="subtle"
+              />
+              <button
+                type="button"
+                onClick={() =>
+                  void updateNodeMetadata(selectedNode.id, {
+                    extension_point: hasExtensionPoint ? null : true,
+                  })
+                }
+                className={cn(
+                  "inline-flex h-7 items-center gap-1 rounded-sm border px-2 text-xs font-medium transition-colors cursor-pointer",
+                  hasExtensionPoint
+                    ? "border-dashed border-warning-border bg-warning-bg text-warning-ink"
+                    : "border-border-subtle bg-surface-subtle text-ink-muted hover:text-ink-primary"
+                )}
+              >
+                <Plug size={12} aria-hidden="true" />
+                <span>
+                  {locale === "zh"
+                    ? hasExtensionPoint
+                      ? "已标扩展点"
+                      : "标为扩展点"
+                    : hasExtensionPoint
+                      ? "Ext Point"
+                      : "Mark Ext Point"}
+                </span>
+              </button>
+            </div>
+          )}
+
+          {!isReplay && hasExtensionPoint && (
+            <Input
+              key={`${selectedNode.id}:ext:${currentExtLabel}`}
+              fieldSize="xs"
+              defaultValue={currentExtLabel}
+              placeholder={
+                locale === "zh"
+                  ? "扩展点接口名（可选，如 PlaybackAdapter）"
+                  : "Extension interface name (optional)"
+              }
+              onBlur={(e) => {
+                const next = e.target.value.trim();
+                if (next !== currentExtLabel) {
+                  void updateNodeMetadata(selectedNode.id, {
+                    extension_point: next || true,
+                  });
+                }
+              }}
+              className="font-mono"
+            />
+          )}
+
           {/* Borderless Inline Editable Title & Description */}
           <div className="space-y-1.5">
             <label htmlFor="node-insp-title" className="sr-only">
@@ -488,8 +601,8 @@ export function NodeInspectorTab() {
             <input
               ref={titleInputRef}
               id="node-insp-title"
-              value={editTitle}
-              readOnly={selectedNode.kind === "capsule"}
+              value={isReplay ? selectedNode.title : editTitle}
+              readOnly={isReplay || selectedNode.kind === "capsule"}
               onChange={(e) => edit("title", e.target.value)}
               onBlur={flush}
               placeholder={t.nodeTitlePlaceholder}
@@ -502,8 +615,8 @@ export function NodeInspectorTab() {
             <textarea
               id="node-insp-content"
               rows={3}
-              value={editContent}
-              readOnly={selectedNode.kind === "capsule"}
+              value={isReplay ? selectedNode.content : editContent}
+              readOnly={isReplay || selectedNode.kind === "capsule"}
               onChange={(e) => edit("content", e.target.value)}
               onBlur={flush}
               placeholder={locale === "zh" ? "补充说明..." : "Add notes..."}
@@ -514,16 +627,22 @@ export function NodeInspectorTab() {
           {selectedNode.kind !== "capsule" && showSourceField && (
             <div className="flex items-center gap-1.5">
               <Input
-                value={editSourceRef}
-                onChange={(e) => edit("source_ref", e.target.value)}
-                onBlur={flush}
+                fieldSize="sm"
+                value={isReplay ? (selectedNode.source_ref ?? "") : editSourceRef}
+                readOnly={isReplay}
+                onChange={(e) => {
+                  if (!isReplay) edit("source_ref", e.target.value);
+                }}
+                onBlur={() => {
+                  if (!isReplay) flush();
+                }}
                 placeholder="doc#chunk / URL"
-                className="h-8 flex-1 font-mono text-xs"
+                className="flex-1 font-mono read-only:cursor-default read-only:bg-surface-subtle"
               />
-              {editSourceRef.trim() && (
+              {(isReplay ? selectedNode.source_ref : editSourceRef)?.trim() && (
                 <button
                   type="button"
-                  onClick={() => void resolveSourceRef(editSourceRef.trim())}
+                  onClick={() => void resolveSourceRef((isReplay ? selectedNode.source_ref ?? "" : editSourceRef).trim())}
                   className="inline-flex h-8 items-center gap-1 rounded-sm border border-border-subtle px-2.5 text-xs font-medium text-accent-link hover:bg-surface-subtle cursor-pointer"
                 >
                   <ExternalLink size={12} aria-hidden="true" />
@@ -531,7 +650,7 @@ export function NodeInspectorTab() {
               )}
             </div>
           )}
-          {gitBound && selectedNode.kind !== "capsule" && (
+          {!isReplay && gitBound && selectedNode.kind !== "capsule" && (
             <Button
               size="sm"
               disabled={agentRunning}
@@ -562,7 +681,7 @@ export function NodeInspectorTab() {
 
         {/* Capsule Contract Details */}
         {selectedCapsule && (
-          <section className="space-y-2 bg-[#fafbff] px-4 py-3.5">
+          <section className="space-y-2 bg-capsule-surface px-4 py-3.5">
             <p className="m-0 text-xs leading-relaxed text-ink-secondary">
               {selectedCapsule.contract.purpose}
             </p>
@@ -617,14 +736,16 @@ export function NodeInspectorTab() {
                         <Maximize2 size={14} aria-hidden="true" />
                       </button>
                     )}
-                    <button
-                      type="button"
-                      aria-label="Detach attachment"
-                      onClick={() => void detachNodeArtifact(selectedNode.id, att.id)}
-                      className="rounded-sm p-1.5 text-ink-faint hover:bg-danger-bg hover:text-danger-ink cursor-pointer"
-                    >
-                      <Trash2 size={14} aria-hidden="true" />
-                    </button>
+                    {!isReplay && (
+                      <button
+                        type="button"
+                        aria-label={locale === "zh" ? "解除挂载附件" : "Detach attachment"}
+                        onClick={() => void detachNodeArtifact(selectedNode.id, att.id)}
+                        className="rounded-sm p-1.5 text-ink-muted hover:bg-danger-bg hover:text-danger-ink cursor-pointer"
+                      >
+                        <Trash2 size={14} aria-hidden="true" />
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -667,8 +788,7 @@ export function NodeInspectorTab() {
                         {gitBound && (
                           <Button
                             variant="ghost"
-                            size="sm"
-                            className="h-7 min-h-7 px-2 text-xs"
+                            size="xs"
                             disabled={loadingSymbolId === att.id}
                             onClick={() => void handleInspectSymbols(att)}
                           >
@@ -681,8 +801,7 @@ export function NodeInspectorTab() {
                         )}
                         <Button
                           variant="secondary"
-                          size="sm"
-                          className="h-7 min-h-7 px-2.5 text-xs"
+                          size="xs"
                           disabled={loadingCodeId === att.id}
                           onClick={() => void handlePreviewCode(att)}
                         >
@@ -764,7 +883,8 @@ export function NodeInspectorTab() {
                                     ? "缺失"
                                     : "Missing"}
                           </Badge>
-                          {(codePrev.drift_status === "stale" ||
+                          {!isReplay &&
+                            (codePrev.drift_status === "stale" ||
                             codePrev.drift_status === "untracked") &&
                             codePrev.sha256 && (
                             <button
@@ -784,18 +904,30 @@ export function NodeInspectorTab() {
                         )}
                       </div>
                     ) : (
-                      att.excerpt && (
-                        <pre
-                          className={cn(
-                            "m-0 max-h-24 overflow-hidden rounded-sm border p-2.5 font-mono text-xs leading-relaxed",
-                            isDriftFinding
-                              ? "border-danger-border bg-danger-bg text-danger-ink"
-                              : "border-border-subtle bg-surface text-ink-secondary"
-                          )}
-                        >
-                          {att.excerpt}
-                        </pre>
-                      )
+                      <div className="space-y-1">
+                        {isReplay && att.sha256 && (
+                          <div className="flex items-center gap-1.5 text-[11px] text-warning-ink">
+                            <Badge tone="warning">
+                              {locale === "zh" ? "快照冻结片段" : "Frozen Snapshot"}
+                            </Badge>
+                            <span className="font-mono opacity-80">
+                              sha256:{att.sha256.slice(0, 10)}
+                            </span>
+                          </div>
+                        )}
+                        {att.excerpt && (
+                          <pre
+                            className={cn(
+                              "m-0 max-h-36 overflow-auto rounded-sm border p-2.5 font-mono text-xs leading-relaxed",
+                              isDriftFinding && !isReplay
+                                ? "border-danger-border bg-danger-bg text-danger-ink"
+                                : "border-border-subtle bg-surface text-ink-secondary"
+                            )}
+                          >
+                            {att.excerpt}
+                          </pre>
+                        )}
+                      </div>
                     )}
                   </div>
                 )}
@@ -831,8 +963,9 @@ export function NodeInspectorTab() {
             );
           })}
 
-          {/* Compact Collapsible Mount Control */}
-          <details className="mc-disclosure rounded-sm border border-border-subtle bg-surface-subtle">
+          {/* Compact Collapsible Mount Control (hidden in Replay mode) */}
+          {!isReplay && (
+            <details className="mc-disclosure rounded-sm border border-border-subtle bg-surface-subtle">
             <summary className="flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium text-ink-secondary hover:text-ink-primary">
               <ChevronRight size={14} className="mc-chevron shrink-0 text-ink-muted" aria-hidden="true" />
               <Plus size={14} className="shrink-0" aria-hidden="true" />
@@ -881,14 +1014,15 @@ export function NodeInspectorTab() {
               ) : (
                 <div className="space-y-2">
                   <Input
+                    fieldSize="xs"
                     value={newAttTitle}
                     onChange={(e) => setNewAttTitle(e.target.value)}
                     placeholder={
                       attachMode === "code" ? "PlaybackController.ts" : "androidx/media3"
                     }
-                    className="h-7 text-xs"
                   />
                   <Input
+                    fieldSize="sm"
                     value={newAttUri}
                     onChange={(e) => setNewAttUri(e.target.value)}
                     placeholder={
@@ -898,25 +1032,27 @@ export function NodeInspectorTab() {
                           : "/path/to/file.ts"
                         : "https://github.com/owner/repo"
                     }
-                    className="h-8 font-mono text-xs"
+                    className="font-mono"
                   />
                   {attachMode === "code" && (
                     <div className="grid grid-cols-2 gap-1.5">
                       <Input
+                        fieldSize="sm"
                         type="number"
                         min={1}
                         value={newLineStart}
                         onChange={(e) => setNewLineStart(e.target.value)}
                         placeholder={locale === "zh" ? "起始行" : "Start"}
-                        className="h-8 font-mono text-xs"
+                        className="font-mono"
                       />
                       <Input
+                        fieldSize="sm"
                         type="number"
                         min={1}
                         value={newLineEnd}
                         onChange={(e) => setNewLineEnd(e.target.value)}
                         placeholder={locale === "zh" ? "结束行" : "End"}
-                        className="h-8 font-mono text-xs"
+                        className="font-mono"
                       />
                     </div>
                   )}
@@ -933,6 +1069,7 @@ export function NodeInspectorTab() {
               )}
             </div>
           </details>
+          )}
         </section>
 
         {/* Connected Relations (Human Titles — ZERO raw node IDs) */}

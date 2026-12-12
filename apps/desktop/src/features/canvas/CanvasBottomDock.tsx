@@ -33,70 +33,100 @@ export function CanvasBottomDock({
   const undoLabel = locale === "zh" ? "撤销" : "Undo";
   const redoLabel = locale === "zh" ? "重做" : "Redo";
 
+  const addLabel = locale === "zh" ? "新建" : "Add";
+  const layoutLabel = locale === "zh" ? "整理" : "Layout";
+  const packLabel = locale === "zh" ? "打包" : "Pack";
+  const impactLabel = locale === "zh" ? "波及" : "Impact";
+
   return (
     <div
       role="toolbar"
-      aria-label="Canvas actions"
-      className="absolute bottom-5 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-full border border-border-default bg-surface p-1.5 shadow-sm"
+      aria-label={locale === "zh" ? "画布操作栏" : "Canvas actions"}
+      className="absolute bottom-5 left-1/2 z-20 flex max-w-[calc(100%-96px)] -translate-x-1/2 items-center gap-1 overflow-x-auto rounded-full border border-border-default bg-surface p-1.5 shadow-sm"
     >
-      <IconButton size="sm" className="rounded-full" aria-label={undoLabel} title={undoLabel}
+      <IconButton size="sm" pill className="shrink-0" aria-label={undoLabel} title={undoLabel}
         disabled={!canUndo || applying} onClick={() => void undo()}>
         <Undo2 size={15} aria-hidden="true" />
       </IconButton>
-      <IconButton size="sm" className="rounded-full" aria-label={redoLabel} title={redoLabel}
+      <IconButton size="sm" pill className="shrink-0" aria-label={redoLabel} title={redoLabel}
         disabled={!canRedo || applying} onClick={() => void redo()}>
         <Redo2 size={15} aria-hidden="true" />
       </IconButton>
-      <div className="mx-0.5 h-4 w-px bg-border-subtle" aria-hidden="true" />
+      <div className="mx-0.5 hidden h-4 w-px shrink-0 bg-border-subtle @[580px]/canvas:block" aria-hidden="true" />
 
-      <Button variant="primary" size="sm" onClick={onAddNode} className="rounded-full px-3.5">
+      <Button
+        variant="primary"
+        size="sm"
+        pill
+        onClick={onAddNode}
+        aria-label={addLabel}
+        title={addLabel}
+        className="shrink-0 px-2.5 @[620px]/canvas:px-3.5"
+      >
         <Plus size={15} aria-hidden="true" />
-        <span>{locale === "zh" ? "新建" : "Add"}</span>
-      </Button>
-
-      <Button variant="ghost" size="sm" disabled={!hasNodes} onClick={onStartLink} className="rounded-full">
-        <Link2 size={15} aria-hidden="true" />
-        <span>{t.linkMode}</span>
+        <span className="hidden @[540px]/canvas:inline">{addLabel}</span>
       </Button>
 
       <Button
         variant="ghost"
         size="sm"
+        pill
+        disabled={!hasNodes}
+        onClick={onStartLink}
+        aria-label={t.linkMode}
+        title={t.linkMode}
+        className="shrink-0 px-2 @[720px]/canvas:px-3"
+      >
+        <Link2 size={15} aria-hidden="true" />
+        <span className="hidden @[720px]/canvas:inline">{t.linkMode}</span>
+      </Button>
+
+      <Button
+        variant="ghost"
+        size="sm"
+        pill
         disabled={!hasNodes}
         onClick={onAutoLayout}
+        aria-label={layoutLabel}
         title={
           locale === "zh"
             ? "按架构层级自动整理（左侧自顶向下排列模块，右侧对齐决策与依据）"
             : "Arrange by architecture layers (modules top-down on the left, decisions & evidence on the right)"
         }
-        className="rounded-full"
+        className="shrink-0 px-2 @[720px]/canvas:px-3"
       >
         <LayoutGrid size={15} aria-hidden="true" />
-        <span className="hidden sm:inline">{locale === "zh" ? "整理" : "Layout"}</span>
+        <span className="hidden @[720px]/canvas:inline">{layoutLabel}</span>
       </Button>
 
-      <div className="mx-0.5 h-4 w-px bg-border-subtle" aria-hidden="true" />
+      <div className="mx-0.5 hidden h-4 w-px shrink-0 bg-border-subtle @[580px]/canvas:block" aria-hidden="true" />
 
       <Button
         variant="ghost"
         size="sm"
+        pill
         disabled={!hasNodes}
         onClick={onOpenPack}
-        className="rounded-full text-capsule-ink hover:bg-capsule-bg hover:text-capsule-ink"
+        aria-label={packLabel}
+        title={packLabel}
+        className="shrink-0 px-2 text-ink-secondary hover:bg-surface-muted hover:text-ink-primary @[720px]/canvas:px-3"
       >
         <PackagePlus size={15} aria-hidden="true" />
-        <span>{locale === "zh" ? "打包" : "Pack"}</span>
+        <span className="hidden @[720px]/canvas:inline">{packLabel}</span>
       </Button>
 
       <Button
         variant="ghost"
         size="sm"
+        pill
         disabled={!hasNodes}
         onClick={onTraceImpact}
-        className="rounded-full text-danger-ink hover:bg-danger-bg hover:text-danger-ink"
+        aria-label={impactLabel}
+        title={impactLabel}
+        className="shrink-0 px-2 text-ink-secondary hover:bg-impact-source-bg hover:text-impact-source-ink @[720px]/canvas:px-3"
       >
         <Zap size={15} aria-hidden="true" />
-        <span>{locale === "zh" ? "波及" : "Impact"}</span>
+        <span className="hidden @[720px]/canvas:inline">{impactLabel}</span>
       </Button>
     </div>
   );

@@ -46,7 +46,13 @@ from memcanvas.domain.errors import (
     RevisionConflictError,
     SnapshotInUseError,
 )
-from memcanvas.domain.models import AttachmentType, NodeRef, NodeViewState, ScopeRole
+from memcanvas.domain.models import (
+    AttachmentType,
+    CanvasSnapshot,
+    NodeRef,
+    NodeViewState,
+    ScopeRole,
+)
 from memcanvas.engine.artifacts import (
     hydrate_code_ref_attachment,
     load_workspace_repo_root,
@@ -89,6 +95,7 @@ from memcanvas_server.schemas import (
     CompileContextRequest,
     ConfigureProviderRequest,
     CreateCanvasRequest,
+    CreateSnapshotRequest,
     ExpandCapsuleRequest,
     ImportCapsuleRequest,
     ImportRepoRequest,
@@ -809,9 +816,134 @@ def create_app(
             saved.append(vs.model_dump(mode="json"))
         return {"saved": len(saved), "view_states": saved}
 
+    def _compute_snapshot_diff(
+        prev_snap: CanvasSnapshot | None,
+        cur_snap: CanvasSnapshot,
+    ) -> dict[str, list[str]]:
+        """Compute active node additions, modifications, and removals between adjacent snapshots."""
+        prev_active = (
+            {n.id: n for n in prev_snap.nodes if n.status != "archived"}
+            if prev_snap is not None
+            else {}
+        )
+        cur_active = {n.id: n for n in cur_snap.nodes if n.status != "archived"}
+
+        def _sig(node: Any) -> tuple[Any, ...]:
+            return (
+                node.kind,
+                node.title,
+                node.content,
+                node.progress,
+                node.source_ref,
+                node.metadata.get("zone"),
+                node.metadata.get("extension_point"),
+                len(node.attachments),
+            )
+
+        added = [nid for nid in cur_active if nid not in prev_active]
+        modified = [
+            nid
+            for nid, node in cur_active.items()
+            if nid in prev_active and _sig(node) != _sig(prev_active[nid])
+        ]
+        removed = [nid for nid in prev_active if nid not in cur_active]
+        return {
+            "added_node_ids": added,
+            "modified_node_ids": modified,
+            "removed_node_ids": removed,
+        }
+
+
     # ------------------------------------------------------------------
     # Composition (Pack / Import / Expand) & Context Compiler
     # ------------------------------------------------------------------
+
+    @app.post("/api/canvases/{canvas_id}/snapshots")
+    def create_canvas_snapshot(canvas_id: str, req: CreateSnapshotRequest) -> dict[str, Any]:
+        """Commit an immutable milestone snapshot without requiring Capsule packing."""
+        ws = state.workspace
+        _ensure_canvas_role(ws, req.actor_id, canvas_id, "write")
+        cvs = ws.store.get_canvas(canvas_id)
+        expected_rev = req.expected_rev if req.expected_rev is not None else cvs.working_rev
+        prev_snaps = ws.store.list_snapshots(canvas_id)
+        prev_snap = prev_snaps[-1] if prev_snaps else None
+        snapshot, new_rev = ws.canvas.commit_snapshot(
+            req.actor_id,
+            canvas_id,
+            expected_rev=expected_rev,
+            commit_msg=req.commit_msg.strip(),
+        )
+        diff = _compute_snapshot_diff(prev_snap, snapshot)
+        return {
+            "snapshot": {
+                "canvas_id": snapshot.canvas_id,
+                "version": snapshot.version,
+                "parent_version": snapshot.parent_version,
+                "commit_msg": snapshot.commit_msg,
+                "created_at": snapshot.created_at.isoformat(),
+                "node_count": sum(1 for n in snapshot.nodes if n.status != "archived"),
+                "edge_count": sum(1 for e in snapshot.edges if e.status == "active"),
+                "diff": diff,
+            },
+            "working_rev": new_rev,
+        }
+
+    @app.get("/api/canvases/{canvas_id}/snapshots")
+    def list_canvas_snapshots(canvas_id: str, actor_id: str = "human") -> list[dict[str, Any]]:
+        """List all immutable milestone snapshots with incremental node diffs."""
+        ws = state.workspace
+        _ensure_canvas_role(ws, actor_id, canvas_id, "read")
+        snaps = ws.store.list_snapshots(canvas_id)
+        items: list[dict[str, Any]] = []
+        prev: CanvasSnapshot | None = None
+        for snap in snaps:
+            items.append(
+                {
+                    "canvas_id": snap.canvas_id,
+                    "version": snap.version,
+                    "parent_version": snap.parent_version,
+                    "commit_msg": snap.commit_msg,
+                    "created_at": snap.created_at.isoformat(),
+                    "node_count": sum(1 for n in snap.nodes if n.status != "archived"),
+                    "edge_count": sum(1 for e in snap.edges if e.status == "active"),
+                    "diff": _compute_snapshot_diff(prev, snap),
+                }
+            )
+            prev = snap
+        return items
+
+    @app.get("/api/canvases/{canvas_id}/snapshots/{version}")
+    def get_canvas_snapshot_detail(
+        canvas_id: str,
+        version: int,
+        actor_id: str = "human",
+    ) -> dict[str, Any]:
+        """Return frozen nodes/edges and incremental diff for read-only Timeline Replay."""
+        ws = state.workspace
+        _ensure_canvas_role(ws, actor_id, canvas_id, "read")
+        snaps = ws.store.list_snapshots(canvas_id)
+        target: CanvasSnapshot | None = None
+        prev: CanvasSnapshot | None = None
+        for snap in snaps:
+            if snap.version == version:
+                target = snap
+                break
+            prev = snap
+        if target is None:
+            raise NotFoundError(
+                f"Snapshot '{canvas_id}@v{version}' not found",
+                details={"canvas_id": canvas_id, "version": version},
+            )
+        return {
+            "canvas_id": target.canvas_id,
+            "version": target.version,
+            "parent_version": target.parent_version,
+            "commit_msg": target.commit_msg,
+            "created_at": target.created_at.isoformat(),
+            "nodes": [n.model_dump(mode="json") for n in target.nodes],
+            "edges": [e.model_dump(mode="json") for e in target.edges],
+            "diff": _compute_snapshot_diff(prev, target),
+        }
 
     @app.post("/api/canvases/{canvas_id}/pack")
     def pack_canvas(canvas_id: str, req: PackCanvasRequest) -> dict[str, Any]:

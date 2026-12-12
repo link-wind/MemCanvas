@@ -5,6 +5,8 @@ import type {
   CanvasDetailResponse,
   CanvasLintResponse,
   CanvasModel,
+  CanvasSnapshotDetail,
+  CanvasSnapshotSummary,
   CapsuleContract,
   DriftImpactSummary,
   EdgeModel,
@@ -38,6 +40,10 @@ export interface NodeEditVersion {
   revision: number;
 }
 type EdgeFields = Pick<EdgeModel, "relation" | "rationale" | "status">;
+
+export function isCanvasReplayReadOnly(state: Pick<CanvasState, "replaySnapshot" | "loadingReplay">): boolean {
+  return state.replaySnapshot !== null || state.loadingReplay;
+}
 
 export function canvasBreadcrumbs(
   canvasId: string,
@@ -172,6 +178,12 @@ interface CanvasState {
   expandedResult: ExpandResult | null;
   impactResult: TraceImpactResult | null;
   lintResult: CanvasLintResponse | null;
+  snapshots: CanvasSnapshotSummary[];
+  replaySnapshot: CanvasSnapshotDetail | null;
+  loadingReplay: boolean;
+  cleanArchitectureMode: boolean;
+  highlightExtensionPoints: boolean;
+  dimPlannedNodes: boolean;
   linkSourceNodeId: string | null;
   lastEventSeq: number;
   canUndo: boolean;
@@ -186,6 +198,16 @@ interface CanvasState {
   navigateBreadcrumb: (canvasId: string) => Promise<void>;
   refreshActiveCanvas: () => Promise<void>;
   refreshLint: () => Promise<void>;
+  loadSnapshots: (canvasId?: string) => Promise<void>;
+  enterSnapshotReplay: (version: number | null) => Promise<void>;
+  createMilestoneSnapshot: (commitMsg: string) => Promise<boolean>;
+  toggleCleanArchitectureMode: () => void;
+  toggleHighlightExtensionPoints: () => void;
+  toggleDimPlannedNodes: () => void;
+  updateNodeMetadata: (
+    nodeId: string,
+    patch: Record<string, unknown | null>
+  ) => Promise<NodeModel | null>;
   setSelectedNodeId: (nodeId: string | null) => void;
   focusCanvasNode: (nodeId: string) => void;
   clearExpandedResult: () => void;
@@ -322,7 +344,7 @@ function createCanvasHistory(set: CanvasStoreApi["setState"], get: CanvasStoreAp
     const from = undo ? undoStack : redoStack;
     const entry = from.at(-1);
     const detail = currentDetail();
-    if (!client || !detail || !entry || get().isApplyingHistory || pendingWrites) return;
+    if (!client || !detail || !entry || get().isApplyingHistory || isCanvasReplayReadOnly(get()) || pendingWrites) return;
     const scope = selectCanvasRequestSeq;
     const { id: canvasId, working_rev: expected_rev } = detail.canvas;
     const missing = locale === "zh" ? "找不到原操作的节点或连线" : "The original node or edge is missing";
@@ -460,6 +482,12 @@ const createCanvasState = (
   expandedResult: null,
   impactResult: null,
   lintResult: null,
+  snapshots: [],
+  replaySnapshot: null,
+  loadingReplay: false,
+  cleanArchitectureMode: false,
+  highlightExtensionPoints: true,
+  dimPlannedNodes: true,
   linkSourceNodeId: null,
   lastEventSeq: 0,
   canUndo: false,
@@ -489,6 +517,9 @@ const createCanvasState = (
         expandedResult: null,
         impactResult: null,
         lintResult: null,
+        snapshots: [],
+        replaySnapshot: null,
+        loadingReplay: false,
         linkSourceNodeId: null,
       });
       void refreshRepoStatus();
@@ -505,17 +536,21 @@ const createCanvasState = (
       expandedResult: null,
       impactResult: null,
       lintResult: null,
+      snapshots: canvasId === state.detail?.canvas.id ? state.snapshots : [],
+      replaySnapshot: null,
+      loadingReplay: false,
       linkSourceNodeId: null,
     }));
     try {
-      const [det, events, lint] = await Promise.all([
+      const [det, events, lint, snapshots] = await Promise.all([
         client.getCanvasDetail(canvasId),
         client.listCanvasEvents(canvasId, 0).catch(() => []),
         client.lintCanvas(canvasId).catch(() => null),
+        client.listSnapshots ? client.listSnapshots(canvasId).catch(() => []) : Promise.resolve([]),
       ]);
       if (reqSeq !== selectCanvasRequestSeq || get().activeCanvasId !== canvasId) return;
       const maxSeq = events.reduce((acc, ev) => Math.max(acc, ev.seq ?? 0), get().lastEventSeq);
-      set({ detail: det, lintResult: lint, loadingCanvas: false, lastEventSeq: maxSeq });
+      set({ detail: det, lintResult: lint, snapshots, loadingCanvas: false, lastEventSeq: maxSeq });
       void refreshRepoStatus(canvasId);
     } catch (err) {
       if (reqSeq !== selectCanvasRequestSeq) return;
@@ -541,14 +576,156 @@ const createCanvasState = (
     const canvasId = get().activeCanvasId;
     if (!client || !canvasId) return;
     const reqSeq = ++refreshCanvasRequestSeq;
-    const [det, lint] = await Promise.all([
+    const [det, lint, snapshots] = await Promise.all([
       client.getCanvasDetail(canvasId),
       client.lintCanvas(canvasId).catch(() => null),
+      client.listSnapshots
+        ? client.listSnapshots(canvasId).catch(() => get().snapshots)
+        : Promise.resolve(get().snapshots),
     ]);
     if (reqSeq !== refreshCanvasRequestSeq || get().activeCanvasId !== canvasId) return;
     if (det.canvas.working_rev < (get().detail?.canvas.working_rev ?? 0)) return;
-    set({ detail: det, lintResult: lint });
+    set({ detail: det, lintResult: lint, snapshots });
   },
+
+  loadSnapshots: async (canvasId) => {
+    const { client } = useWorkspaceStore.getState();
+    const targetId = canvasId ?? get().activeCanvasId;
+    if (!client || !targetId || !client.listSnapshots) return;
+    const snapshots = await client.listSnapshots(targetId).catch(() => null);
+    if (snapshots && get().activeCanvasId === targetId) {
+      set({ snapshots });
+    }
+  },
+
+  enterSnapshotReplay: async (version) => {
+    if (version === null) {
+      set({ replaySnapshot: null, loadingReplay: false });
+      return;
+    }
+    const { client, pushToast } = useWorkspaceStore.getState();
+    const canvasId = get().activeCanvasId;
+    if (!client || !canvasId) return;
+    const scope = selectCanvasRequestSeq;
+    set({ loadingReplay: true, linkSourceNodeId: null, impactResult: null });
+    try {
+      const snap = await client.getSnapshotDetail(canvasId, version);
+      if (scope !== selectCanvasRequestSeq || get().activeCanvasId !== canvasId) return;
+      const activeSnapIds = new Set(
+        snap.nodes.filter((n) => n.status !== "archived").map((n) => n.id)
+      );
+      set((state) => ({
+        replaySnapshot: snap,
+        loadingReplay: false,
+        selectedNodeId:
+          state.selectedNodeId && activeSnapIds.has(state.selectedNodeId)
+            ? state.selectedNodeId
+            : null,
+      }));
+    } catch (err) {
+      if (scope !== selectCanvasRequestSeq) return;
+      set({ loadingReplay: false });
+      pushToast(err instanceof Error ? err.message : String(err), "error");
+    }
+  },
+
+  createMilestoneSnapshot: async (commitMsg) => {
+    const { client, pushToast, locale } = useWorkspaceStore.getState();
+    const detail = get().detail;
+    if (!client || !detail || isCanvasReplayReadOnly(get())) return false;
+    const scope = selectCanvasRequestSeq;
+    try {
+      const res = await client.createSnapshot(
+        detail.canvas.id,
+        commitMsg.trim() || "Milestone snapshot",
+        detail.canvas.working_rev
+      );
+      if (scope !== selectCanvasRequestSeq || get().activeCanvasId !== detail.canvas.id) {
+        return false;
+      }
+      set((state) => {
+        if (!state.detail || state.detail.canvas.id !== detail.canvas.id) return state;
+        const exists = state.snapshots.some((s) => s.version === res.snapshot.version);
+        const nextSnapshots = exists
+          ? state.snapshots.map((s) =>
+              s.version === res.snapshot.version ? res.snapshot : s
+            )
+          : [...state.snapshots, res.snapshot];
+        return {
+          detail: {
+            ...state.detail,
+            canvas: {
+              ...state.detail.canvas,
+              working_rev: res.working_rev,
+              latest_version: Math.max(state.detail.canvas.latest_version, res.snapshot.version),
+            },
+          },
+          snapshots: nextSnapshots,
+        };
+      });
+      pushToast(
+        locale === "zh"
+          ? `已定格里程碑 v${res.snapshot.version} · ${res.snapshot.commit_msg}`
+          : `Saved milestone v${res.snapshot.version} · ${res.snapshot.commit_msg}`,
+        "success"
+      );
+      return true;
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), "error");
+      return false;
+    }
+  },
+
+  toggleCleanArchitectureMode: () =>
+    set((state) => ({ cleanArchitectureMode: !state.cleanArchitectureMode })),
+
+  toggleHighlightExtensionPoints: () =>
+    set((state) => ({ highlightExtensionPoints: !state.highlightExtensionPoints })),
+
+  toggleDimPlannedNodes: () =>
+    set((state) => ({ dimPlannedNodes: !state.dimPlannedNodes })),
+
+  updateNodeMetadata: (nodeId, patch) =>
+    history.write(async () => {
+      const { client, pushToast } = useWorkspaceStore.getState();
+      const detail = history.currentDetail();
+      if (!client || !detail || get().isApplyingHistory || isCanvasReplayReadOnly(get())) return null;
+      const existing = detail.nodes.find((n) => n.id === nodeId);
+      if (!existing) return null;
+      const scope = selectCanvasRequestSeq;
+      const nextMetadata: Record<string, unknown> = { ...existing.metadata };
+      for (const [k, v] of Object.entries(patch)) {
+        if (v === null || v === undefined || v === "") {
+          delete nextMetadata[k];
+        } else {
+          nextMetadata[k] = v;
+        }
+      }
+      try {
+        const result = await client.upsertNode(detail.canvas.id, {
+          expected_rev: detail.canvas.working_rev,
+          node_id: existing.id,
+          kind: existing.kind,
+          title: existing.title,
+          content: existing.content,
+          source_ref: existing.source_ref,
+          status: existing.status,
+          progress: existing.progress,
+          metadata: nextMetadata,
+        });
+        if (history.applyNode(scope, result.node, result.working_rev)) {
+          const before = nodeFields(existing);
+          const after = nodeFields(result.node);
+          if (!sameValue(before, after)) {
+            history.record({ type: "node_update", id: result.node.id, before, after });
+          }
+        }
+        return result.node;
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+        return null;
+      }
+    }),
 
   refreshLint: async () => {
     const { client, workspace } = useWorkspaceStore.getState();
@@ -569,10 +746,14 @@ const createCanvasState = (
   focusCanvasNode: (nodeId) => set({ selectedNodeId: nodeId, nodeFocusRequest: { nodeId } }),
   clearExpandedResult: () => set({ expandedResult: null }),
   clearImpact: () => set({ impactResult: null }),
-  startLinkMode: (linkSourceNodeId) => set({ linkSourceNodeId, impactResult: null }),
+  startLinkMode: (linkSourceNodeId) => {
+    if (isCanvasReplayReadOnly(get())) return;
+    set({ linkSourceNodeId, impactResult: null });
+  },
   cancelLinkMode: () => set({ linkSourceNodeId: null }),
 
   createNodeAt: async (pos, payload) => {
+    if (isCanvasReplayReadOnly(get())) return null;
     const scope = selectCanvasRequestSeq;
     const created = await get().upsertNode({
       kind: payload.kind,
@@ -601,7 +782,7 @@ const createCanvasState = (
   upsertNode: (payload) => history.write(async () => {
     const { client, pushToast } = useWorkspaceStore.getState();
     const detail = history.currentDetail();
-    if (!client || !detail || get().isApplyingHistory) return null;
+    if (!client || !detail || get().isApplyingHistory || isCanvasReplayReadOnly(get())) return null;
     const scope = selectCanvasRequestSeq;
     const previous = detail.nodes.find((node) => node.id === payload.node_id);
     try {
@@ -650,6 +831,9 @@ const createCanvasState = (
   },
 
   saveNodeFields: (target, base, dirty) => history.write(async () => {
+    if (isCanvasReplayReadOnly(get())) {
+      throw new Error("Canvas is in read-only replay mode.");
+    }
     const { client, workspace } = useWorkspaceStore.getState();
     if (!client || (workspace?.workspace_dir ?? null) !== target.workspaceDir) {
       throw new Error("The project is no longer connected.");
@@ -684,7 +868,7 @@ const createCanvasState = (
   archiveNode: async (nodeId) => {
     const { client, pushToast, refreshWorkspaceLists, locale } = useWorkspaceStore.getState();
     const detail = get().detail;
-    if (!client || !detail) return false;
+    if (!client || !detail || isCanvasReplayReadOnly(get())) return false;
     const target = detail.nodes.find((n) => n.id === nodeId);
     if (!target) return false;
     try {
@@ -715,7 +899,7 @@ const createCanvasState = (
   attachNodeArtifact: async (nodeId, attachment) => {
     const { client, pushToast, refreshWorkspaceLists } = useWorkspaceStore.getState();
     const detail = get().detail;
-    if (!client || !detail) return null;
+    if (!client || !detail || isCanvasReplayReadOnly(get())) return null;
     try {
       const res = await client.attachNodeArtifact(
         detail.canvas.id,
@@ -744,7 +928,7 @@ const createCanvasState = (
   detachNodeArtifact: async (nodeId, attachmentId) => {
     const { client, pushToast } = useWorkspaceStore.getState();
     const detail = get().detail;
-    if (!client || !detail) return false;
+    if (!client || !detail || isCanvasReplayReadOnly(get())) return false;
     try {
       const res = await client.detachNodeArtifact(
         detail.canvas.id,
@@ -773,7 +957,7 @@ const createCanvasState = (
   linkEdge: ({ srcNodeId, dstNodeId, relation, rationale }) => history.write(async () => {
     const { client, pushToast } = useWorkspaceStore.getState();
     const detail = history.currentDetail();
-    if (!client || !detail || get().isApplyingHistory) return null;
+    if (!client || !detail || get().isApplyingHistory || isCanvasReplayReadOnly(get())) return null;
     const scope = selectCanvasRequestSeq;
     const canvasId = detail.canvas.id;
     try {
@@ -804,7 +988,7 @@ const createCanvasState = (
   }),
 
   saveViewStates: (requested, opts) => {
-    if (get().isApplyingHistory || !requested.length) return Promise.resolve();
+    if (get().isApplyingHistory || isCanvasReplayReadOnly(get()) || !requested.length) return Promise.resolve();
     const scope = selectCanvasRequestSeq;
     return history.queueLayout(async () => {
       const { client, pushToast } = useWorkspaceStore.getState();
@@ -855,7 +1039,7 @@ const createCanvasState = (
 
   toggleNodePinToContext: async (nodeId) => {
     const detail = get().detail;
-    if (!detail) return;
+    if (!detail || isCanvasReplayReadOnly(get())) return;
     const prev = detail.view_states.find((v) => v.node_id === nodeId);
     const nextPinned = !Boolean(prev?.pinned_to_context);
     await get().saveViewStates([
@@ -872,7 +1056,7 @@ const createCanvasState = (
   packActiveCanvas: async (contract) => {
     const { client, refreshWorkspaceLists, pushToast } = useWorkspaceStore.getState();
     const detail = get().detail;
-    if (!client || !detail) return false;
+    if (!client || !detail || isCanvasReplayReadOnly(get())) return false;
     try {
       await client.packCanvas(detail.canvas.id, detail.canvas.working_rev, contract);
       await Promise.all([refreshWorkspaceLists(), get().refreshActiveCanvas()]);
@@ -886,7 +1070,7 @@ const createCanvasState = (
   compactSubcanvas: async (payload) => {
     const { client, refreshWorkspaceLists, pushToast, locale } = useWorkspaceStore.getState();
     const detail = get().detail;
-    if (!client || !detail) return false;
+    if (!client || !detail || isCanvasReplayReadOnly(get())) return false;
     try {
       const res = await client.compactSubcanvas(detail.canvas.id, {
         ...payload,
@@ -935,7 +1119,7 @@ const createCanvasState = (
     const { client, pushToast } = useWorkspaceStore.getState();
     const detail = history.currentDetail();
     const previous = detail?.edges.find((edge) => edge.id === edgeId);
-    if (!client || !detail || !previous || get().isApplyingHistory) return null;
+    if (!client || !detail || !previous || get().isApplyingHistory || isCanvasReplayReadOnly(get())) return null;
     const scope = selectCanvasRequestSeq;
     try {
       const result = await client.updateEdge(detail.canvas.id, edgeId, {
@@ -961,7 +1145,7 @@ const createCanvasState = (
     const { client, pushToast, locale } = useWorkspaceStore.getState();
     const detail = history.currentDetail();
     const edge = detail?.edges.find((item) => item.id === edgeId && item.status !== "archived");
-    if (!client || !detail || !edge || get().isApplyingHistory) return false;
+    if (!client || !detail || !edge || get().isApplyingHistory || isCanvasReplayReadOnly(get())) return false;
     const scope = selectCanvasRequestSeq;
     try {
       const result = await client.deleteEdge(detail.canvas.id, edgeId, detail.canvas.working_rev);
@@ -980,7 +1164,7 @@ const createCanvasState = (
   importCapsule: async (capsuleId, targetNodeId) => {
     const { client, refreshWorkspaceLists, pushToast } = useWorkspaceStore.getState();
     const detail = get().detail;
-    if (!client || !detail) return false;
+    if (!client || !detail || isCanvasReplayReadOnly(get())) return false;
     try {
       await client.importCapsule(
         detail.canvas.id,
@@ -1140,6 +1324,14 @@ const createCanvasState = (
       isCurrentCanvas
     ) {
       scheduleDebouncedRefresh();
+      return;
+    }
+
+    if (
+      ev.event_type === "canvas.snapshot_committed" &&
+      isCurrentCanvas
+    ) {
+      void get().loadSnapshots(ev.canvas_id ?? undefined);
       return;
     }
 

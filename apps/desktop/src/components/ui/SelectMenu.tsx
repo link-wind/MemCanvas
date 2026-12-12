@@ -101,10 +101,25 @@ export function SelectMenu<T extends string = string>({
     setCoords({ top, left, minWidth: Math.max(rect.width, 168) });
   }, [align, placement, options.length]);
 
+  const focusMenuItem = useCallback(() => {
+    requestAnimationFrame(() => {
+      const container = menuRef.current;
+      if (!container) return;
+      const target =
+        container.querySelector<HTMLButtonElement>("button[aria-checked='true']:not(:disabled)") ??
+        container.querySelector<HTMLButtonElement>("button:not(:disabled)");
+      if (target) {
+        target.scrollIntoView?.({ block: "nearest" });
+        target.focus({ preventScroll: true });
+      }
+    });
+  }, []);
+
   useLayoutEffect(() => {
     if (!open) return;
     reposition();
-  }, [open, reposition]);
+    focusMenuItem();
+  }, [open, reposition, focusMenuItem]);
 
   useEffect(() => {
     if (!open) return;
@@ -116,6 +131,7 @@ export function SelectMenu<T extends string = string>({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
         setOpen(false);
         triggerRef.current?.focus();
       }
@@ -151,7 +167,11 @@ export function SelectMenu<T extends string = string>({
     else if (e.key === "ArrowUp")
       next = current < 0 ? items.length - 1 : (current - 1 + items.length) % items.length;
     e.preventDefault();
-    items[next]?.focus({ preventScroll: true });
+    const nextItem = items[next];
+    if (nextItem) {
+      nextItem.scrollIntoView?.({ block: "nearest" });
+      nextItem.focus({ preventScroll: true });
+    }
   };
 
   return (
@@ -166,15 +186,9 @@ export function SelectMenu<T extends string = string>({
         aria-controls={open ? menuId : undefined}
         onClick={() => setOpen((v) => !v)}
         onKeyDown={(e) => {
-          if (e.key === "ArrowDown" && !open) {
+          if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !open) {
             e.preventDefault();
             setOpen(true);
-            requestAnimationFrame(() => {
-              const first = menuRef.current?.querySelector<HTMLButtonElement>(
-                "button:not(:disabled)"
-              );
-              first?.focus({ preventScroll: true });
-            });
           }
         }}
         className={cn(
@@ -198,7 +212,7 @@ export function SelectMenu<T extends string = string>({
           <ChevronDown
             size={12}
             aria-hidden="true"
-            className={cn("shrink-0 text-ink-faint transition-transform", open && "rotate-180")}
+            className={cn("shrink-0 text-icon-muted transition-transform", open && "rotate-180")}
           />
         )}
       </button>
@@ -250,7 +264,7 @@ export function SelectMenu<T extends string = string>({
                     <span className="min-w-0 flex-1">
                       <span className="block truncate">{opt.label}</span>
                       {opt.description && (
-                        <span className="block truncate text-xs font-normal text-ink-faint">
+                        <span className="block truncate text-[12px] font-normal text-ink-muted">
                           {opt.description}
                         </span>
                       )}

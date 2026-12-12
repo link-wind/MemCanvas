@@ -19,7 +19,7 @@ import "@xyflow/react/dist/style.css";
 import { Upload } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { EdgeRelation } from "../../api/types";
+import type { EdgeRelation, NodeKind, NodeZone } from "../../api/types";
 import { TRANSLATIONS } from "../../i18n/translations";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import { useInspectorStore } from "../../stores/useInspectorStore";
@@ -30,16 +30,20 @@ import {
   CanvasNodeCard,
   type CanvasFlowNodeData,
   type NodeImpactRole,
+  type ReplayDiffStatus,
 } from "./CanvasNodeCard";
+import { CanvasTimelineBar } from "./CanvasTimelineBar";
 import { EdgeRelationPopover } from "./EdgeRelationPopover";
 import { ExpandCapsuleDrawer } from "./ExpandCapsuleDrawer";
 import { ImpactRippleBanner } from "./ImpactRippleBanner";
-import { SmartAvoidEdge } from "./SmartAvoidEdge";
+import { CanvasEdgeRoutingContext, SmartAvoidEdge } from "./SmartAvoidEdge";
 import { bundleCanvasEdges, parseIntraCanvasEdge, undirectedPairKey } from "./edgeBundling";
 import {
   computeArchitecturalZones,
   computeAutoLayout,
+  computeBlueprintZoneFrames,
   estimateNodeDimensions,
+  getNodeZone,
   isOverviewRootNode,
   isStructuralNode,
   type NodeDimensions,
@@ -47,51 +51,143 @@ import {
 
 const EDGE_STYLE_MAP: Record<
   EdgeRelation,
-  { stroke: string; labelInk: string; labelBg: string; dashed?: boolean; animated?: boolean }
+  {
+    stroke: string;
+    labelInk: string;
+    labelBg: string;
+    dasharray?: string;
+    marker?: MarkerType;
+    animated?: boolean;
+  }
 > = {
   contradicts: {
-    stroke: "#ef4444",
-    labelInk: "#dc2626",
-    labelBg: "#fef2f2",
-    dashed: true,
+    stroke: "var(--color-edge-contradicts)",
+    labelInk: "var(--color-danger-ink)",
+    labelBg: "var(--color-danger-bg)",
+    dasharray: "5 3",
+    marker: MarkerType.ArrowClosed,
     animated: true,
   },
   qualifies: {
-    stroke: "#d97706",
-    labelInk: "#b45309",
-    labelBg: "#fffbeb",
-    dashed: true,
+    stroke: "var(--color-edge-qualifies)",
+    labelInk: "var(--color-warning-ink)",
+    labelBg: "var(--color-warning-bg)",
+    dasharray: "6 3",
+    marker: MarkerType.Arrow,
   },
   supports: {
-    stroke: "#10b981",
-    labelInk: "#047857",
-    labelBg: "#ecfdf5",
+    stroke: "var(--color-edge-supports)",
+    labelInk: "var(--color-success-ink)",
+    labelBg: "var(--color-success-bg)",
+    marker: MarkerType.ArrowClosed,
   },
   supersedes: {
-    stroke: "#f59e0b",
-    labelInk: "#b45309",
-    labelBg: "#fffbeb",
-    dashed: true,
+    stroke: "var(--color-edge-supersedes)",
+    labelInk: "var(--color-warning-ink)",
+    labelBg: "var(--color-warning-bg)",
+    dasharray: "8 3 2 3",
+    marker: MarkerType.ArrowClosed,
   },
   depends_on: {
-    stroke: "#6366f1",
-    labelInk: "#4338ca",
-    labelBg: "#eef2ff",
+    stroke: "var(--color-edge-depends)",
+    labelInk: "var(--color-capsule-ink)",
+    labelBg: "var(--color-capsule-bg)",
+    marker: MarkerType.ArrowClosed,
   },
   implements: {
-    stroke: "#10b981",
-    labelInk: "#047857",
-    labelBg: "#ecfdf5",
+    stroke: "var(--color-edge-implements)",
+    labelInk: "var(--color-artifact-ink)",
+    labelBg: "var(--color-artifact-bg)",
+    dasharray: "8 3",
+    marker: MarkerType.ArrowClosed,
   },
   references: {
-    stroke: "#94a3b8",
-    labelInk: "#475569",
-    labelBg: "#f8fafc",
+    stroke: "var(--color-edge-references)",
+    labelInk: "var(--color-ink-secondary)",
+    labelBg: "var(--color-surface-subtle)",
+    dasharray: "4 3",
+    marker: MarkerType.Arrow,
   },
   cites: {
-    stroke: "#94a3b8",
-    labelInk: "#4b5563",
-    labelBg: "#ffffff",
+    stroke: "var(--color-edge-cites)",
+    labelInk: "var(--color-ink-secondary)",
+    labelBg: "var(--color-surface-subtle)",
+    dasharray: "2 3",
+    marker: MarkerType.Arrow,
+  },
+};
+
+const MINIMAP_NODE_COLOR: Record<NodeKind, string> = {
+  capsule: "var(--color-capsule-accent)",
+  module: "var(--color-module-accent)",
+  artifact: "var(--color-artifact-accent)",
+  reference: "var(--color-reference-accent)",
+  evidence: "var(--color-evidence-accent)",
+  claim: "var(--color-claim-accent)",
+  decision: "var(--color-decision-accent)",
+  question: "var(--color-question-accent)",
+};
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+const BLUEPRINT_ZONE_META: Record<
+  NodeZone,
+  {
+    zh: string;
+    zhSub: string;
+    en: string;
+    enSub: string;
+    boxClass: string;
+    inkClass: string;
+    dotClass: string;
+    dividerClass: string;
+    foundation?: boolean;
+  }
+> = {
+  entry: {
+    zh: "入口与交互",
+    zhSub: "界面 · 渠道 · 交互入口",
+    en: "Entry",
+    enSub: "UI · Channels · Endpoints",
+    boxClass: "border-zone-entry-border bg-zone-entry-bg",
+    inkClass: "text-zone-entry-ink",
+    dotClass: "bg-zone-entry-accent",
+    dividerClass: "border-zone-entry-border/80",
+  },
+  core: {
+    zh: "核心架构域",
+    zhSub: "主链路 · 编排 · 子系统胶囊",
+    en: "Core Domain",
+    enSub: "Orchestration · Capsules",
+    boxClass: "border-zone-core-border bg-zone-core-bg",
+    inkClass: "text-zone-core-ink",
+    dotClass: "bg-zone-core-accent",
+    dividerClass: "border-zone-core-border/80",
+  },
+  external: {
+    zh: "外部源与服务",
+    zhSub: "业务系统 · 模型 · 外部存储",
+    en: "External Systems",
+    enSub: "APIs · Models · Storage",
+    boxClass: "border-zone-external-border bg-zone-external-bg",
+    inkClass: "text-zone-external-ink",
+    dotClass: "bg-zone-external-accent",
+    dividerClass: "border-zone-external-border/80",
+  },
+  crosscutting: {
+    zh: "横向工程基座",
+    zhSub: "安全审批 · 观测追踪 · 质量门禁",
+    en: "Cross-Cutting Baseline",
+    enSub: "Security · Observability · Quality Gates",
+    boxClass: "border-zone-cross-border border-t-2 border-t-zone-cross-accent bg-zone-cross-bg",
+    inkClass: "text-zone-cross-ink",
+    dotClass: "bg-zone-cross-accent",
+    dividerClass: "border-zone-cross-border/80",
+    foundation: true,
   },
 };
 
@@ -102,6 +198,7 @@ function CanvasBoardInner() {
   const { screenToFlowPosition, fitView, getInternalNode } = useReactFlow();
 
   const locale = useWorkspaceStore((s) => s.locale);
+  const canvases = useWorkspaceStore((s) => s.canvases);
   const client = useWorkspaceStore((s) => s.client);
   const showMiniMap = useWorkspaceStore((s) => s.showMiniMap);
   const pushToast = useWorkspaceStore((s) => s.pushToast);
@@ -110,6 +207,10 @@ function CanvasBoardInner() {
   const detail = useCanvasStore((s) => s.detail);
   const applyingHistory = useCanvasStore((s) => s.isApplyingHistory);
   const lintResult = useCanvasStore((s) => s.lintResult);
+  const snapshots = useCanvasStore((s) => s.snapshots);
+  const replaySnapshot = useCanvasStore((s) => s.replaySnapshot);
+  const loadingReplay = useCanvasStore((s) => s.loadingReplay);
+  const cleanArchitectureMode = useCanvasStore((s) => s.cleanArchitectureMode);
   const selectedNodeId = useCanvasStore((s) => s.selectedNodeId);
   const nodeFocusRequest = useCanvasStore((s) => s.nodeFocusRequest);
   const expandedResult = useCanvasStore((s) => s.expandedResult);
@@ -130,6 +231,9 @@ function CanvasBoardInner() {
   const linkEdge = useCanvasStore((s) => s.linkEdge);
   const updateEdge = useCanvasStore((s) => s.updateEdge);
   const deleteEdge = useCanvasStore((s) => s.deleteEdge);
+  const enterSnapshotReplay = useCanvasStore((s) => s.enterSnapshotReplay);
+  const createMilestoneSnapshot = useCanvasStore((s) => s.createMilestoneSnapshot);
+  const toggleCleanArchitectureMode = useCanvasStore((s) => s.toggleCleanArchitectureMode);
 
   const resolveSourceRef = useInspectorStore((s) => s.resolveSourceRef);
   const setRightPanelMode = useInspectorStore((s) => s.setRightPanelMode);
@@ -140,10 +244,73 @@ function CanvasBoardInner() {
   const openQuickAddNodeModal = useModalStore((s) => s.openQuickAddNodeModal);
   const openPackModal = useModalStore((s) => s.openPackModal);
 
-  const activeNodes = useMemo(
-    () => (detail ? detail.nodes.filter((n) => n.status !== "archived") : []),
-    [detail]
+  const isReplay = replaySnapshot !== null;
+  const sourceEdges = useMemo(
+    () => (replaySnapshot ? replaySnapshot.edges : detail ? detail.edges : []),
+    [replaySnapshot, detail]
   );
+  const allActiveNodes = useMemo(
+    () =>
+      replaySnapshot
+        ? replaySnapshot.nodes.filter((n) => n.status !== "archived")
+        : detail
+          ? detail.nodes.filter((n) => n.status !== "archived")
+          : [],
+    [replaySnapshot, detail]
+  );
+
+  const canFilterArchitecture = useMemo(() => {
+    let hasAuxiliary = false;
+    let hasPrimary = false;
+    for (const n of allActiveNodes) {
+      if (n.kind === "evidence" || n.kind === "reference") hasAuxiliary = true;
+      else hasPrimary = true;
+      if (hasAuxiliary && hasPrimary) return true;
+    }
+    return false;
+  }, [allActiveNodes]);
+
+  const { activeNodes, hiddenCountsByNodeId } = useMemo(() => {
+    const counts = new Map<string, { evidence: number; caveat: number }>();
+    if (!cleanArchitectureMode) {
+      return { activeNodes: allActiveNodes, hiddenCountsByNodeId: counts };
+    }
+    const nonAuxiliary = allActiveNodes.filter(
+      (n) => n.kind !== "evidence" && n.kind !== "reference"
+    );
+    // Safety: never blank out pure research canvases composed solely of evidence/reference nodes
+    if (nonAuxiliary.length === 0) {
+      return { activeNodes: allActiveNodes, hiddenCountsByNodeId: counts };
+    }
+    const hiddenIds = new Set(
+      allActiveNodes
+        .filter((n) => n.kind === "evidence" || n.kind === "reference")
+        .map((n) => n.id)
+    );
+    const visibleIds = new Set(nonAuxiliary.map((n) => n.id));
+    if (detail) {
+      for (const edge of sourceEdges) {
+        if (edge.status !== "active") continue;
+        const parsed = parseIntraCanvasEdge(detail.canvas.id, edge, new Set(allActiveNodes.map((n) => n.id)));
+        if (!parsed) continue;
+        let visibleId: string | null = null;
+        if (hiddenIds.has(parsed.srcId) && visibleIds.has(parsed.dstId)) {
+          visibleId = parsed.dstId;
+        } else if (hiddenIds.has(parsed.dstId) && visibleIds.has(parsed.srcId)) {
+          visibleId = parsed.srcId;
+        }
+        if (!visibleId) continue;
+        const cur = counts.get(visibleId) ?? { evidence: 0, caveat: 0 };
+        if (edge.relation === "contradicts" || edge.relation === "qualifies") {
+          cur.caveat += 1;
+        } else {
+          cur.evidence += 1;
+        }
+        counts.set(visibleId, cur);
+      }
+    }
+    return { activeNodes: nonAuxiliary, hiddenCountsByNodeId: counts };
+  }, [allActiveNodes, cleanArchitectureMode, detail, sourceEdges]);
 
   const approvalTargetIds = useMemo(() => {
     const ids = new Set<string>();
@@ -207,7 +374,7 @@ function CanvasBoardInner() {
       void fitView({
         nodes: [{ id: nodeFocusRequest.nodeId }],
         maxZoom: 1,
-        duration: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 220,
+        duration: prefersReducedMotion() ? 0 : 220,
       }).then((fitted) => {
         if (!cancelled && fitted) {
           lastNodeFocus.current = nodeFocusRequest;
@@ -229,24 +396,32 @@ function CanvasBoardInner() {
 
   useEffect(() => {
     setEditingEdgeId(null);
+    setPendingLink(null);
     autoPosCacheRef.current.clear();
     dragStartPositions.current.clear();
     lastAutoLaidOutSigRef.current = null;
   }, [detail?.canvas.id]);
 
+  useEffect(() => {
+    if (isReplay) {
+      setPendingLink(null);
+      setEditingEdgeId(null);
+    }
+  }, [isReplay]);
+
   const topologySig = useMemo(() => {
     if (!detail) return "";
     const nodeSig = activeNodes
-      .map((n) => `${n.id}:${n.kind}:${isOverviewRootNode(n) ? 1 : 0}`)
+      .map((n) => `${n.id}:${n.kind}:${getNodeZone(n) ?? ""}:${isOverviewRootNode(n) ? 1 : 0}`)
       .sort()
       .join(",");
-    const edgeSig = detail.edges
+    const edgeSig = sourceEdges
       .filter((e) => e.status !== "archived")
       .map((e) => `${e.src_ref}->${e.dst_ref}:${e.relation}`)
       .sort()
       .join(",");
-    return `${detail.canvas.id}|${nodeSig}|${edgeSig}`;
-  }, [detail, activeNodes]);
+    return `${detail.canvas.id}|${replaySnapshot ? `v${replaySnapshot.version}` : "HEAD"}|${nodeSig}|${edgeSig}`;
+  }, [detail, activeNodes, sourceEdges, replaySnapshot]);
 
   const handleDropFileOnNode = useCallback(
     async (nodeId: string, file: File) => {
@@ -290,7 +465,7 @@ function CanvasBoardInner() {
     const shouldAutoLayout =
       !applyingHistory &&
       activeNodes.length > 0 &&
-      (missingNodes.length > 0 || (topologyChanged && hasUnpinned));
+      (missingNodes.length > 0 || (!isReplay && topologyChanged && hasUnpinned));
 
     if (!shouldAutoLayout && !applyingHistory) {
       lastAutoLaidOutSigRef.current = topologySig;
@@ -300,6 +475,8 @@ function CanvasBoardInner() {
     const impactSources = new Set(impactResult?.source_node_ids ??
       (impactResult?.source_node_id ? [impactResult.source_node_id] : []));
     const staleSet = new Set(lintResult?.stale_artifact_node_ids ?? []);
+    const replayAdded = new Set(replaySnapshot?.diff.added_node_ids ?? []);
+    const replayModified = new Set(replaySnapshot?.diff.modified_node_ids ?? []);
 
     const buildNodes = async () => {
       let autoPos: Record<string, { x: number; y: number }> = {};
@@ -309,7 +486,7 @@ function CanvasBoardInner() {
           autoPos = await computeAutoLayout(
             detail.canvas.id,
             activeNodes,
-            detail.edges,
+            sourceEdges,
             detail.view_states,
             false
           );
@@ -320,7 +497,7 @@ function CanvasBoardInner() {
       }
 
       const { detail: latestDetail, isApplyingHistory } = useCanvasStore.getState();
-      if (shouldAutoLayout && (
+      if (!isReplay && shouldAutoLayout && (
         latestDetail?.canvas.id !== detail.canvas.id ||
         latestDetail.canvas.working_rev !== detail.canvas.working_rev ||
         isApplyingHistory
@@ -329,7 +506,7 @@ function CanvasBoardInner() {
         latestDetail?.canvas.id === detail.canvas.id ? latestDetail.view_states : detail.view_states;
       const latestViewMap = new Map(latestViewStates.map((v) => [v.node_id, v]));
 
-      if (shouldAutoLayout && Object.keys(autoPos).length > 0) {
+      if (!isReplay && shouldAutoLayout && Object.keys(autoPos).length > 0) {
         lastAutoLaidOutSigRef.current = topologySig;
         const toPersist: Array<{
           node_id: string;
@@ -364,20 +541,31 @@ function CanvasBoardInner() {
         const vs = latestViewMap.get(n.id);
         const autoPt = !vs?.pinned_by_user ? autoPos[n.id] : undefined;
         const cached = autoPosCacheRef.current.get(n.id);
-        const pos = autoPt
-          ? autoPt
-          : vs
+        const pos = vs
+          ? isReplay
             ? { x: vs.x, y: vs.y }
-            : cached || { x: 60 + (idx % 3) * 320, y: 60 + Math.floor(idx / 3) * 220 };
+            : autoPt || { x: vs.x, y: vs.y }
+          : autoPt || cached || { x: 60 + (idx % 3) * 320, y: 60 + Math.floor(idx / 3) * 220 };
         const capId =
           typeof n.metadata.capsule_id === "string" ? n.metadata.capsule_id : undefined;
+        const importedCapsule = capId ? detail.imported_capsules[capId] : undefined;
+        const capsuleSourceTitle = importedCapsule
+          ? canvases.find((c) => c.id === importedCapsule.source_canvas_id)?.title
+          : undefined;
 
         let impactRole: NodeImpactRole = "none";
-        if (impactResult && impactResult.source_node_id) {
+        if (!isReplay && impactResult && impactResult.source_node_id) {
           if (impactSources.has(n.id)) impactRole = "source";
           else if (impactHits.has(n.id)) impactRole = "hit";
           else impactRole = "dimmed";
         }
+
+        const replayDiffStatus: ReplayDiffStatus = replayAdded.has(n.id)
+          ? "added"
+          : replayModified.has(n.id)
+            ? "modified"
+            : "existing";
+        const hiddenCounts = hiddenCountsByNodeId.get(n.id);
 
         return {
           id: n.id,
@@ -386,12 +574,19 @@ function CanvasBoardInner() {
           selected: n.id === selectedNodeId,
           data: {
             node: n,
-            capsule: capId ? detail.imported_capsules[capId] : undefined,
-            isApprovalTarget: approvalTargetIds.has(n.id),
+            capsule: importedCapsule,
+            capsuleSourceTitle,
+            isApprovalTarget: !isReplay && approvalTargetIds.has(n.id),
             impactRole,
-            isStale: staleSet.has(n.id),
-            isLinkSource: linkSourceNodeId === n.id,
-            isLinkTarget: Boolean(linkSourceNodeId) && linkSourceNodeId !== n.id,
+            isStale: !isReplay && staleSet.has(n.id),
+            isLinkSource: !isReplay && linkSourceNodeId === n.id,
+            isLinkTarget: !isReplay && Boolean(linkSourceNodeId) && linkSourceNodeId !== n.id,
+            replayMode: isReplay,
+            replayDiffStatus,
+            highlightExtensionPoints: true,
+            dimPlannedNodes: true,
+            hiddenEvidenceCount: hiddenCounts?.evidence ?? 0,
+            hiddenCaveatCount: hiddenCounts?.caveat ?? 0,
             locale,
             resolveArtifactUrl: client ? (uri) => client.artifactRawUrl(uri) : undefined,
             onExpandCapsule: (cid) => void expandCapsule(cid),
@@ -401,7 +596,7 @@ function CanvasBoardInner() {
               setRightPanelMode("auto");
               setRightSidebarOpen(true);
             },
-            onDropFileOnNode: (nid, file) => void handleDropFileOnNode(nid, file),
+            onDropFileOnNode: isReplay ? undefined : (nid, file) => void handleDropFileOnNode(nid, file),
           },
         };
       });
@@ -413,7 +608,7 @@ function CanvasBoardInner() {
           void fitView({
             padding: { top: "64px", right: "48px", bottom: "96px", left: "48px" },
             maxZoom: 1,
-            duration: 180,
+            duration: prefersReducedMotion() ? 0 : 180,
           });
         });
       }
@@ -425,11 +620,16 @@ function CanvasBoardInner() {
   }, [
     detail,
     activeNodes,
+    sourceEdges,
+    replaySnapshot,
+    isReplay,
+    hiddenCountsByNodeId,
     topologySig,
     applyingHistory,
     approvalTargetIds,
     lintResult,
     client,
+    canvases,
     locale,
     selectedNodeId,
     impactResult,
@@ -444,8 +644,24 @@ function CanvasBoardInner() {
     fitView,
   ]);
 
+  const blueprintZones = useMemo(() => {
+    if (flowNodes.length === 0) return [];
+    const boxes = flowNodes.map((fn) => {
+      const node = fn.data.node;
+      const est = estimateNodeDimensions(node);
+      return {
+        zone: getNodeZone(node),
+        x: fn.position.x,
+        y: fn.position.y,
+        width: fn.measured?.width ?? est.width,
+        height: fn.measured?.height ?? est.height,
+      };
+    });
+    return computeBlueprintZoneFrames(boxes);
+  }, [flowNodes]);
+
   const zoneGuide = useMemo(() => {
-    if (flowNodes.length < 2) return null;
+    if (blueprintZones.length > 0 || flowNodes.length < 2) return null;
     const boxes = flowNodes.map((fn) => {
       const node = fn.data.node;
       const est = estimateNodeDimensions(node);
@@ -459,7 +675,7 @@ function CanvasBoardInner() {
       };
     });
     return computeArchitecturalZones(boxes);
-  }, [flowNodes]);
+  }, [blueprintZones.length, flowNodes]);
 
   const handleSelectEdge = useCallback(
     (edgeId: string) => {
@@ -492,8 +708,8 @@ function CanvasBoardInner() {
       });
     }
     const impactEdgeIds = new Set(impactResult?.affected_edge_ids ?? []);
-    const hasImpact = Boolean(impactResult);
-    const bundled = bundleCanvasEdges(detail.canvas.id, detail.edges, validIds);
+    const hasImpact = !isReplay && Boolean(impactResult);
+    const bundled = bundleCanvasEdges(detail.canvas.id, sourceEdges, validIds);
     const placedBundles: Array<{
       bundle: (typeof bundled)[number];
       sourceHandle: string;
@@ -513,7 +729,13 @@ function CanvasBoardInner() {
       let isHorizontal = false;
 
       if (srcBox && dstBox) {
-        const crossZone = isStructuralNode(srcNode) !== isStructuralNode(dstNode);
+        const srcZone = getNodeZone(srcNode);
+        const dstZone = getNodeZone(dstNode);
+        const crossBlueprintCol =
+          Boolean(srcZone && dstZone && srcZone !== dstZone) &&
+          srcZone !== "crosscutting" &&
+          dstZone !== "crosscutting";
+        const crossZone = crossBlueprintCol || isStructuralNode(srcNode) !== isStructuralNode(dstNode);
         const hGap = Math.max(
           dstBox.x - (srcBox.x + srcBox.width),
           srcBox.x - (dstBox.x + dstBox.width)
@@ -578,7 +800,7 @@ function CanvasBoardInner() {
     }
 
     const result: Edge[] = [];
-    for (const { bundle, sourceHandle, targetHandle } of placedBundles) {
+    for (const { bundle, sourceHandle, targetHandle, isHorizontal } of placedBundles) {
       const primaryRel = bundle.primary.relation;
       const cfg = EDGE_STYLE_MAP[primaryRel] || EDGE_STYLE_MAP.cites;
       const isImpactEdge =
@@ -595,6 +817,15 @@ function CanvasBoardInner() {
           direction: item.direction,
         };
       });
+      const showLabel =
+        bundle.items.length > 1 ||
+        primaryRel === "contradicts" ||
+        primaryRel === "qualifies" ||
+        primaryRel === "supersedes";
+
+      const reducedMotion = prefersReducedMotion();
+      const markerType = cfg.marker ?? MarkerType.ArrowClosed;
+      const strokeColor = isImpactEdge ? "var(--color-impact-hit-border)" : cfg.stroke;
 
       result.push({
         id: bundle.id,
@@ -603,16 +834,16 @@ function CanvasBoardInner() {
         target: bundle.target,
         sourceHandle,
         targetHandle,
-        animated: Boolean(cfg.animated) || isImpactEdge,
+        animated: !reducedMotion && (Boolean(cfg.animated) || isImpactEdge),
         markerStart: bundle.bidirectional
-          ? { type: MarkerType.ArrowClosed, color: cfg.stroke }
+          ? { type: markerType, width: 14, height: 14, color: strokeColor }
           : undefined,
-        markerEnd: { type: MarkerType.ArrowClosed, color: cfg.stroke },
+        markerEnd: { type: markerType, width: 14, height: 14, color: strokeColor },
         style: {
-          stroke: cfg.stroke,
-          strokeWidth: primaryRel === "contradicts" || isImpactEdge ? 2 : 1.5,
-          strokeDasharray: cfg.dashed ? "5 4" : undefined,
-          opacity: dimEdge ? 0.14 : 0.9,
+          stroke: strokeColor,
+          strokeWidth: primaryRel === "contradicts" || isImpactEdge ? 1.85 : 1.35,
+          strokeDasharray: cfg.dasharray,
+          opacity: dimEdge ? 0.2 : 0.9,
         },
         data: {
           labelText: labelItems.map((item) => item.text).join(" · "),
@@ -623,12 +854,14 @@ function CanvasBoardInner() {
           dimmed: dimEdge,
           laneIndex: lane.laneIndex,
           laneCount: lane.laneCount,
-          onSelectEdge: handleSelectEdge,
+          curveMode: isHorizontal ? "bezier" : "ortho",
+          showLabel,
+          onSelectEdge: isReplay ? undefined : handleSelectEdge,
         },
       });
     }
     return result;
-  }, [detail, activeNodes, flowNodes, impactResult, t, handleSelectEdge]);
+  }, [detail, activeNodes, sourceEdges, isReplay, flowNodes, impactResult, t, handleSelectEdge]);
 
   const handleNodesChange = useCallback(
     (changes: NodeChange<Node<CanvasFlowNodeData>>[]) => {
@@ -711,7 +944,7 @@ function CanvasBoardInner() {
       void fitView({
         padding: { top: "64px", right: "48px", bottom: "96px", left: "48px" },
         maxZoom: 1,
-        duration: 220,
+        duration: prefersReducedMotion() ? 0 : 220,
       });
     });
   };
@@ -748,14 +981,32 @@ function CanvasBoardInner() {
     }
   };
 
+  const fitViewBottomPadding = expandedResult ? "260px" : impactResult ? "120px" : "96px";
+
+  const edgeRoutingSnapshot = useMemo(() => {
+    let anyDragging = false;
+    const nodeBoxes = flowNodes.map((n) => {
+      if (n.dragging) anyDragging = true;
+      const isCapsule = n.data?.node?.kind === "capsule";
+      return {
+        id: n.id,
+        x: n.position.x,
+        y: n.position.y,
+        width: n.measured?.width ?? (isCapsule ? 316 : 288),
+        height: n.measured?.height ?? 180,
+      };
+    });
+    return { nodeBoxes, anyDragging };
+  }, [flowNodes]);
+
   if (!detail) return null;
 
   const nodeTitleById = new Map(activeNodes.map((n) => [n.id, n.title]));
   return (
     <div
-      className="relative h-full w-full bg-surface-subtle"
+      className="flex h-full w-full flex-col bg-surface-canvas"
       onDragOver={(e) => {
-        if (e.dataTransfer.types.includes("Files")) {
+        if (!isReplay && e.dataTransfer.types.includes("Files")) {
           e.preventDefault();
           setCanvasDragOver(true);
         }
@@ -765,8 +1016,27 @@ function CanvasBoardInner() {
           setCanvasDragOver(false);
         }
       }}
-      onDrop={(e) => void handleCanvasDrop(e)}
+      onDrop={(e) => {
+        if (!isReplay) void handleCanvasDrop(e);
+      }}
     >
+      {/* Integrated Editorial Timeline & View Overlay Header (never overlaps nodes) */}
+      <CanvasTimelineBar
+        locale={locale}
+        canvasTitle={detail.canvas.title}
+        snapshots={snapshots}
+        replaySnapshot={replaySnapshot}
+        loadingReplay={loadingReplay}
+        cleanArchitectureMode={cleanArchitectureMode}
+        canFilterArchitecture={canFilterArchitecture}
+        hasNodes={allActiveNodes.length > 0}
+        onSelectVersion={(version) => void enterSnapshotReplay(version)}
+        onCreateMilestone={(msg) => createMilestoneSnapshot(msg)}
+        onToggleCleanMode={toggleCleanArchitectureMode}
+      />
+
+      {/* Architectural Drafting Paper Viewport (CSS Container Query root) */}
+      <div className="mc-canvas-viewport @container/canvas relative min-h-0 flex-1">
       {/* File Drag-and-Drop Overlay */}
       {canvasDragOver && (
         <div className="pointer-events-none absolute inset-3 z-40 flex items-center justify-center rounded-lg border-2 border-dashed border-accent-link bg-surface-active/55">
@@ -779,10 +1049,10 @@ function CanvasBoardInner() {
         </div>
       )}
 
-      {/* Link Mode Banner (shown ONLY while actively linking) */}
-      {linkSourceNodeId && (
-        <div className="absolute left-1/2 top-3.5 z-30 flex -translate-x-1/2 items-center gap-2.5 rounded-full bg-accent-primary px-3.5 py-1.5 text-xs text-white shadow-sm">
-          <span>
+      {/* Link Mode Banner (hidden when EdgeRelationPopover occupies top-center slot) */}
+      {linkSourceNodeId && !pendingLink && !editingEdgeId && (
+        <div className="absolute left-1/2 top-3.5 z-30 flex max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-2.5 rounded-full bg-accent-primary px-3.5 py-1.5 text-xs text-white shadow-sm">
+          <span className="truncate">
             {locale === "zh"
               ? `选择目标节点，从「${nodeTitleById.get(linkSourceNodeId) || linkSourceNodeId}」建立关系`
               : `Click target node to link from "${nodeTitleById.get(linkSourceNodeId) || linkSourceNodeId}"`}
@@ -793,7 +1063,7 @@ function CanvasBoardInner() {
               cancelLinkMode();
               setPendingLink(null);
             }}
-            className="font-medium text-ink-faint hover:text-white cursor-pointer"
+            className="shrink-0 font-medium text-white/80 hover:text-white cursor-pointer"
           >
             Esc
           </button>
@@ -879,6 +1149,7 @@ function CanvasBoardInner() {
         );
       })()}
 
+      <CanvasEdgeRoutingContext.Provider value={edgeRoutingSnapshot}>
       <ReactFlow
         key={detail.canvas.id}
         nodes={flowNodes}
@@ -886,13 +1157,14 @@ function CanvasBoardInner() {
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         zoomOnDoubleClick={false}
-        nodesDraggable={!applyingHistory}
+        nodesDraggable={!applyingHistory && !isReplay}
+        nodesConnectable={!isReplay}
         onNodesChange={handleNodesChange}
-        onConnect={handleConnect}
-        onEdgeClick={(_, edge) => handleSelectEdge(edge.id)}
+        onConnect={isReplay ? undefined : handleConnect}
+        onEdgeClick={isReplay ? undefined : (_, edge) => handleSelectEdge(edge.id)}
         onNodeClick={(_, node) => {
           setEditingEdgeId(null);
-          if (linkSourceNodeId) {
+          if (!isReplay && linkSourceNodeId) {
             if (linkSourceNodeId !== node.id) {
               setPendingLink({ src: linkSourceNodeId, dst: node.id });
             }
@@ -903,7 +1175,7 @@ function CanvasBoardInner() {
         }}
         onNodeDoubleClick={(_, node) => {
           const nd = node.data as CanvasFlowNodeData;
-          if (nd.node.kind === "capsule" && nd.capsule?.source_canvas_id) {
+          if (!isReplay && nd.node.kind === "capsule" && nd.capsule?.source_canvas_id) {
             void drillIntoCanvas(nd.capsule.source_canvas_id);
           } else {
             setSelectedNodeId(node.id);
@@ -915,7 +1187,7 @@ function CanvasBoardInner() {
           const now = Date.now();
           const prev = lastPaneClickRef.current;
           const dist = Math.hypot(e.clientX - prev.x, e.clientY - prev.y);
-          if (now - prev.time < 320 && dist < 12 && !linkSourceNodeId) {
+          if (!isReplay && now - prev.time < 320 && dist < 12 && !linkSourceNodeId) {
             lastPaneClickRef.current = { time: 0, x: 0, y: 0 };
             const pos = screenToFlowPosition({ x: e.clientX, y: e.clientY });
             void createNodeAt(
@@ -941,14 +1213,71 @@ function CanvasBoardInner() {
         }}
         fitView={!nodeFocusRequest}
         fitViewOptions={{
-          padding: { top: "64px", right: "48px", bottom: "96px", left: "48px" },
+          padding: { top: "64px", right: "48px", bottom: fitViewBottomPadding, left: "48px" },
           maxZoom: 1,
         }}
         minZoom={0.25}
         maxZoom={1.8}
         proOptions={{ hideAttribution: true }}
       >
-        <Background variant={BackgroundVariant.Dots} gap={22} size={1} color="#dce1e8" />
+        <Background variant={BackgroundVariant.Dots} gap={20} size={0.95} color="var(--color-canvas-dots)" />
+        {blueprintZones.length > 0 && (
+          <ViewportPortal>
+            <div className="pointer-events-none select-none">
+              {blueprintZones.map((frame) => {
+                const cfg = BLUEPRINT_ZONE_META[frame.zone];
+                if (cfg.foundation) {
+                  return (
+                    <div
+                      key={frame.zone}
+                      style={{
+                        position: "absolute",
+                        transform: `translate(${frame.minX}px, ${frame.minY}px)`,
+                        width: frame.maxX - frame.minX,
+                        height: frame.maxY - frame.minY,
+                      }}
+                      className={`rounded-lg border ${cfg.boxClass}`}
+                    >
+                      <div className="flex items-baseline justify-between gap-3 px-4 pt-3">
+                        <div className="flex items-center gap-2">
+                          <span className={`h-2 w-2 rounded-[2px] ${cfg.dotClass}`} aria-hidden="true" />
+                          <span className={`text-[12.5px] font-semibold tracking-[-0.01em] ${cfg.inkClass}`}>
+                            {locale === "zh" ? cfg.zh : cfg.en}
+                          </span>
+                          <span className="text-[11.5px] text-ink-muted">
+                            {locale === "zh" ? cfg.zhSub : cfg.enSub}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+                return (
+                  <div
+                    key={frame.zone}
+                    style={{
+                      position: "absolute",
+                      transform: `translate(${frame.minX}px, ${frame.minY}px)`,
+                      width: frame.maxX - frame.minX,
+                      height: frame.maxY - frame.minY,
+                    }}
+                    className={`rounded-lg border ${cfg.boxClass}`}
+                  >
+                    <div className={`flex items-center justify-between gap-2 border-b px-3.5 py-2.5 ${cfg.dividerClass}`}>
+                      <span className={`inline-flex items-center gap-2 text-[12.5px] font-semibold tracking-[-0.01em] ${cfg.inkClass}`}>
+                        <span className={`h-2 w-2 rounded-[2px] ${cfg.dotClass}`} aria-hidden="true" />
+                        <span>{locale === "zh" ? cfg.zh : cfg.en}</span>
+                      </span>
+                      <span className="truncate text-[11px] text-ink-muted">
+                        {locale === "zh" ? cfg.zhSub : cfg.enSub}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </ViewportPortal>
+        )}
         {zoneGuide && (
           <ViewportPortal>
             <div className="pointer-events-none select-none">
@@ -957,8 +1286,9 @@ function CanvasBoardInner() {
                   position: "absolute",
                   transform: `translate(${zoneGuide.backbone.minX}px, ${zoneGuide.backbone.minY - 34}px)`,
                 }}
-                className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-faint"
+                className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold uppercase tracking-[0.05em] text-zone-entry-ink"
               >
+                <span className="h-2 w-2 rounded-[2px] bg-zone-entry-accent" aria-hidden="true" />
                 {locale === "zh" ? "架构层级 · 自顶向下" : "Architecture · Top Down"}
               </div>
               <div
@@ -966,8 +1296,9 @@ function CanvasBoardInner() {
                   position: "absolute",
                   transform: `translate(${zoneGuide.annotations.minX}px, ${zoneGuide.backbone.minY - 34}px)`,
                 }}
-                className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-faint"
+                className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold uppercase tracking-[0.05em] text-decision-ink"
               >
+                <span className="h-2 w-2 rounded-[2px] bg-decision-accent" aria-hidden="true" />
                 {locale === "zh" ? "决策与依据" : "Decisions & Evidence"}
               </div>
               <div
@@ -981,7 +1312,7 @@ function CanvasBoardInner() {
                       44
                   ),
                 }}
-                className="w-px border-l border-dashed border-border-default/80"
+                className="w-px border-l border-dashed border-border-default"
               />
             </div>
           </ViewportPortal>
@@ -994,29 +1325,34 @@ function CanvasBoardInner() {
             position="bottom-right"
             nodeColor={(n) => {
               const k = (n.data as CanvasFlowNodeData)?.node?.kind;
-              if (k === "capsule") return "#818cf8";
-              if (k === "module") return "#3b82f6";
-              if (k === "artifact") return "#10b981";
-              if (k === "reference") return "#64748b";
-              if (k === "evidence") return "#38bdf8";
-              if (k === "decision") return "#a78bfa";
-              return "#94a3b8";
+              return k ? MINIMAP_NODE_COLOR[k] : "var(--color-border-interactive)";
             }}
-            maskColor="rgba(248, 249, 251, 0.72)"
+            maskColor="color-mix(in srgb, var(--color-surface-canvas) 74%, transparent)"
           />
         )}
       </ReactFlow>
+      </CanvasEdgeRoutingContext.Provider>
 
-      {/* Bottom Dock OR Impact Banner OR Expand Drawer */}
-      {expandedResult ? (
+      {/* Bottom Dock OR Impact Banner OR Expand Drawer (hidden in read-only Replay mode) */}
+      {isReplay ? null : expandedResult ? (
         <ExpandCapsuleDrawer
           expandedResult={expandedResult}
+          sourceCanvasTitle={canvases.find((c) => c.id === expandedResult.source_canvas_id)?.title}
           locale={locale}
           onOpenSourceRef={(ref) => void resolveSourceRef(ref)}
           onClose={clearExpandedResult}
         />
       ) : impactResult ? (
-        <ImpactRippleBanner impact={impactResult} locale={locale} onExit={clearImpact} />
+        <ImpactRippleBanner
+          impact={impactResult}
+          sourceTitle={
+            (impactResult.source_node_id &&
+              activeNodes.find((n) => n.id === impactResult.source_node_id)?.title) ||
+            canvases.find((c) => c.id === impactResult.source_canvas_id)?.title
+          }
+          locale={locale}
+          onExit={clearImpact}
+        />
       ) : (
         <CanvasBottomDock
           locale={locale}
@@ -1031,6 +1367,7 @@ function CanvasBoardInner() {
           onTraceImpact={() => void runTraceImpact(selectedNodeId ?? undefined)}
         />
       )}
+      </div>
     </div>
   );
 }

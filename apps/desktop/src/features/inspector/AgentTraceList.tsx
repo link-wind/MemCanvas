@@ -1,9 +1,12 @@
 import {
+  Check,
   CheckCircle2,
   ChevronRight,
+  Copy,
   Loader2,
   XCircle,
 } from "lucide-react";
+import { useState } from "react";
 
 import type { AgentTraceToolCall, NodeKind, NodeModel } from "../../api/types";
 import { cn } from "../../components/ui";
@@ -321,6 +324,18 @@ export function AgentProcessView({
   onFocusTool: (args: Record<string, unknown>, toolName: string) => void;
 }) {
   const nodeTitleById = new Map(nodes.map((n) => [n.id, n.title]));
+  const [expandedCalls, setExpandedCalls] = useState<Record<string, boolean>>({});
+  const [copiedCallKey, setCopiedCallKey] = useState<string | null>(null);
+
+  const handleCopyArgs = async (callKey: string, serialized: string) => {
+    try {
+      await navigator.clipboard.writeText(serialized);
+      setCopiedCallKey(callKey);
+      window.setTimeout(() => setCopiedCallKey((cur) => (cur === callKey ? null : cur)), 1500);
+    } catch {
+      // Clipboard unavailable in restricted context
+    }
+  };
 
   return (
     <div className="space-y-3">
@@ -347,8 +362,12 @@ export function AgentProcessView({
 
               <div className="space-y-1">
                 {st.tool_calls.map((tc, idx) => {
+                  const callKey = `${st.step}:${tc.call_id || tc.name}-${idx}`;
                   const desc = describeToolCall(tc, nodeTitleById, locale);
                   const isRunning = tc.status === "running";
+                  const serializedArgs = JSON.stringify(tc.args, null, 2);
+                  const isTruncated = serializedArgs.length > 1500;
+                  const isExpanded = Boolean(expandedCalls[callKey]);
                   const durationLabel =
                     typeof tc.duration_ms === "number"
                       ? tc.duration_ms >= 1000
@@ -358,7 +377,7 @@ export function AgentProcessView({
 
                   return (
                     <details
-                      key={`${tc.call_id || tc.name}-${idx}`}
+                      key={callKey}
                       className={cn(
                         "mc-disclosure rounded-sm border bg-surface",
                         !isRunning && !tc.ok
@@ -369,7 +388,7 @@ export function AgentProcessView({
                       <summary className="flex items-center gap-2 px-2.5 py-2 text-xs hover:bg-surface-subtle">
                         <ChevronRight
                           size={13}
-                          className="mc-chevron shrink-0 text-ink-faint"
+                          className="mc-chevron shrink-0 text-icon-muted"
                           aria-hidden="true"
                         />
                         {isRunning ? (
@@ -381,7 +400,7 @@ export function AgentProcessView({
                         ) : tc.ok ? (
                           <CheckCircle2
                             size={13}
-                            className="shrink-0 text-artifact-accent"
+                            className="shrink-0 text-success-accent"
                             aria-hidden="true"
                           />
                         ) : (
@@ -398,7 +417,7 @@ export function AgentProcessView({
                           </span>
                         )}
                         {durationLabel && (
-                          <span className="mc-tabular ml-auto shrink-0 font-mono text-ink-faint">
+                          <span className="mc-tabular ml-auto shrink-0 font-mono text-ink-muted">
                             {durationLabel}
                           </span>
                         )}
@@ -410,20 +429,62 @@ export function AgentProcessView({
                             {tc.error}
                           </div>
                         )}
-                        <pre className="m-0 max-h-40 overflow-auto rounded-sm border border-border-subtle bg-surface p-2 font-mono text-xs text-ink-secondary">
-                          {JSON.stringify(tc.args, null, 2).slice(0, 1500)}
-                          {JSON.stringify(tc.args, null, 2).length > 1500 ? "\n… (已截断)" : ""}
+                        <pre className="m-0 max-h-56 overflow-auto rounded-sm border border-border-subtle bg-surface p-2 font-mono text-[12px] leading-[18px] text-ink-secondary">
+                          {isTruncated && !isExpanded
+                            ? `${serializedArgs.slice(0, 1500)}\n…`
+                            : serializedArgs}
                         </pre>
-                        {(typeof tc.args.node_id === "string" ||
-                          typeof tc.args.capsule_id === "string") && (
-                          <button
-                            type="button"
-                            onClick={() => onFocusTool(tc.args, tc.name)}
-                            className="text-xs font-medium text-accent-link hover:underline cursor-pointer"
-                          >
-                            {locale === "zh" ? "在画布中定位 →" : "Locate on canvas →"}
-                          </button>
-                        )}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            {isTruncated && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedCalls((prev) => ({ ...prev, [callKey]: !prev[callKey] }))
+                                }
+                                className="text-xs font-medium text-accent-link hover:underline cursor-pointer"
+                              >
+                                {isExpanded
+                                  ? locale === "zh"
+                                    ? "收起参数"
+                                    : "Collapse JSON"
+                                  : locale === "zh"
+                                    ? `展开完整参数 (${serializedArgs.length} 字符)`
+                                    : `Show full JSON (${serializedArgs.length} chars)`}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyArgs(callKey, serializedArgs)}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-ink-muted hover:text-ink-primary cursor-pointer"
+                            >
+                              {copiedCallKey === callKey ? (
+                                <Check size={12} aria-hidden="true" />
+                              ) : (
+                                <Copy size={12} aria-hidden="true" />
+                              )}
+                              <span>
+                                {copiedCallKey === callKey
+                                  ? locale === "zh"
+                                    ? "已复制"
+                                    : "Copied"
+                                  : locale === "zh"
+                                    ? "复制 JSON"
+                                    : "Copy JSON"}
+                              </span>
+                            </button>
+                          </div>
+                          {(typeof tc.args.node_id === "string" ||
+                            typeof tc.args.capsule_id === "string") && (
+                            <button
+                              type="button"
+                              onClick={() => onFocusTool(tc.args, tc.name)}
+                              className="text-xs font-medium text-accent-link hover:underline cursor-pointer"
+                            >
+                              {locale === "zh" ? "在画布中定位 →" : "Locate on canvas →"}
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </details>
                   );

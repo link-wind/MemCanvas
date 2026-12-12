@@ -1,12 +1,20 @@
-import { memo } from "react";
+import { createContext, memo, useContext, useState } from "react";
 import {
   BaseEdge,
   EdgeLabelRenderer,
+  getBezierPath,
   getSmoothStepPath,
   Position,
   useNodes,
   type EdgeProps,
 } from "@xyflow/react";
+
+export interface EdgeRoutingSnapshot {
+  nodeBoxes: NodeBox[];
+  anyDragging: boolean;
+}
+
+export const CanvasEdgeRoutingContext = createContext<EdgeRoutingSnapshot | null>(null);
 
 export interface NodeBox {
   id: string;
@@ -38,6 +46,8 @@ export interface SmartAvoidEdgeData extends Record<string, unknown> {
   dimmed?: boolean;
   laneIndex?: number;
   laneCount?: number;
+  curveMode?: "bezier" | "ortho";
+  showLabel?: boolean;
   onSelectEdge?: (edgeId: string) => void;
 }
 
@@ -481,20 +491,36 @@ export const SmartAvoidEdge = memo(function SmartAvoidEdge({
   targetY,
   sourcePosition,
   targetPosition,
+  selected,
   style,
   markerStart,
   markerEnd,
   data,
 }: EdgeProps) {
-  const nodes = useNodes();
+  const routingCtx = useContext(CanvasEdgeRoutingContext);
+  const fallbackNodes = useNodes();
+  const [hovered, setHovered] = useState(false);
   const edgeData = (data ?? {}) as SmartAvoidEdgeData;
-  const anyDragging = nodes.some((n) => n.dragging);
+  const anyDragging = routingCtx ? routingCtx.anyDragging : fallbackNodes.some((n) => n.dragging);
 
   let edgePath: string;
   let labelX: number;
   let labelY: number;
 
-  if (anyDragging) {
+  if (edgeData.curveMode === "bezier") {
+    const [bPath, bx, by] = getBezierPath({
+      sourceX,
+      sourceY,
+      sourcePosition,
+      targetX,
+      targetY,
+      targetPosition,
+      curvature: 0.32,
+    });
+    edgePath = bPath;
+    labelX = bx;
+    labelY = by;
+  } else if (anyDragging) {
     const [fastPath, fastLx, fastLy] = getSmoothStepPath({
       sourceX,
       sourceY,
@@ -508,18 +534,20 @@ export const SmartAvoidEdge = memo(function SmartAvoidEdge({
     labelX = fastLx;
     labelY = fastLy;
   } else {
-    const nodeBoxes: NodeBox[] = nodes.map((n) => {
-      const isCapsule = (n.data?.node as { kind?: string } | undefined)?.kind === "capsule";
-      const width = n.measured?.width ?? (isCapsule ? 316 : 288);
-      const height = n.measured?.height ?? 180;
-      return {
-        id: n.id,
-        x: n.position.x,
-        y: n.position.y,
-        width,
-        height,
-      };
-    });
+    const nodeBoxes: NodeBox[] = routingCtx
+      ? routingCtx.nodeBoxes
+      : fallbackNodes.map((n) => {
+          const isCapsule = (n.data?.node as { kind?: string } | undefined)?.kind === "capsule";
+          const width = n.measured?.width ?? (isCapsule ? 316 : 288);
+          const height = n.measured?.height ?? 180;
+          return {
+            id: n.id,
+            x: n.position.x,
+            y: n.position.y,
+            width,
+            height,
+          };
+        });
 
     const routed = computeObstacleAvoidRoute({
       sourceId: source,
@@ -541,38 +569,55 @@ export const SmartAvoidEdge = memo(function SmartAvoidEdge({
 
   const labelItems = edgeData.labelItems;
   const hasMergedLabels = Boolean(labelItems && labelItems.length > 1);
+  const revealedByInteraction = Boolean(hovered || selected);
+  const shouldRenderLabel =
+    (edgeData.showLabel !== false || revealedByInteraction) &&
+    (hasMergedLabels || Boolean(edgeData.labelText));
 
   return (
-    <>
+    <g
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+    >
       <BaseEdge
         id={id}
         path={edgePath}
-        style={style}
+        style={
+          selected || hovered
+            ? {
+                ...style,
+                strokeWidth: Math.max(Number(style?.strokeWidth ?? 1.5), 2),
+                opacity: edgeData.dimmed ? 0.55 : 1,
+              }
+            : style
+        }
+        interactionWidth={18}
         markerStart={markerStart}
         markerEnd={markerEnd}
       />
-      {(hasMergedLabels || edgeData.labelText) && (
+      {shouldRenderLabel && (
         <EdgeLabelRenderer>
           {hasMergedLabels && labelItems ? (
             <div
+              onMouseEnter={() => setHovered(true)}
+              onMouseLeave={() => setHovered(false)}
               style={{
                 position: "absolute",
                 transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
                 pointerEvents: "all",
-                backgroundColor: "#ffffff",
-                opacity: edgeData.dimmed ? 0.16 : 0.96,
-                border: "1px solid #e2e8f0",
-                borderRadius: 999,
+                backgroundColor: "var(--color-surface)",
+                opacity: edgeData.dimmed && !revealedByInteraction ? 0.32 : 1,
+                border: "1px solid var(--color-border-default)",
+                borderRadius: 5,
                 padding: "2px 4px",
-                boxShadow: "0 1px 2px rgba(15, 23, 42, 0.06)",
                 whiteSpace: "nowrap",
               }}
-              className="nodrag nopan inline-flex items-center gap-1 select-none"
+              className="nodrag nopan inline-flex items-center gap-1 shadow-xs select-none"
             >
               {labelItems.map((item, idx) => (
                 <span key={item.edgeId} className="inline-flex items-center gap-1">
                   {idx > 0 && (
-                    <span className="text-[10px] text-slate-300" aria-hidden="true">
+                    <span className="text-[10px] text-ink-muted" aria-hidden="true">
                       ·
                     </span>
                   )}
@@ -584,16 +629,16 @@ export const SmartAvoidEdge = memo(function SmartAvoidEdge({
                     }}
                     style={{
                       color: item.ink,
-                      backgroundColor: item.bg,
-                      borderRadius: 999,
-                      padding: "1px 6px",
+                      backgroundColor: item.bg || "var(--color-surface-subtle)",
+                      borderRadius: 3,
+                      padding: "1px 5px",
                       fontSize: 11,
                       fontWeight: 500,
                       lineHeight: "15px",
                     }}
-                    className="cursor-pointer border-0 transition-opacity hover:opacity-80"
+                    className="cursor-pointer border-0 transition-colors hover:brightness-95"
                   >
-                    {edgeData.bidirectional
+                    {edgeData.bidirectional || revealedByInteraction
                       ? `${item.direction === "reverse" ? "← " : "→ "}${item.text}`
                       : item.text}
                   </button>
@@ -603,6 +648,8 @@ export const SmartAvoidEdge = memo(function SmartAvoidEdge({
           ) : (
             <button
               type="button"
+              onMouseEnter={() => setHovered(true)}
+              onMouseLeave={() => setHovered(false)}
               onClick={(e) => {
                 e.stopPropagation();
                 edgeData.onSelectEdge?.(labelItems?.[0]?.edgeId ?? id);
@@ -611,25 +658,26 @@ export const SmartAvoidEdge = memo(function SmartAvoidEdge({
                 position: "absolute",
                 transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
                 pointerEvents: "all",
-                color: edgeData.labelInk ?? "#334155",
-                backgroundColor: edgeData.labelBg ?? "#ffffff",
-                opacity: edgeData.dimmed ? 0.16 : 0.96,
-                border: "1px solid #e2e8f0",
-                borderRadius: 999,
-                padding: "2px 8px",
-                fontSize: 12,
+                color: edgeData.labelInk ?? "var(--color-ink-secondary)",
+                backgroundColor: edgeData.labelBg ?? "var(--color-surface-subtle)",
+                opacity: edgeData.dimmed && !revealedByInteraction ? 0.32 : 1,
+                border: "1px solid var(--color-border-default)",
+                borderRadius: 4,
+                padding: "1px 6px",
+                fontSize: 11,
                 fontWeight: 500,
                 lineHeight: "16px",
-                boxShadow: "0 1px 2px rgba(15, 23, 42, 0.05)",
                 whiteSpace: "nowrap",
               }}
-              className="nodrag nopan cursor-pointer select-none"
+              className="nodrag nopan cursor-pointer shadow-xs select-none transition-colors hover:brightness-95"
             >
-              {edgeData.labelText}
+              {revealedByInteraction && labelItems?.[0]
+                ? `${labelItems[0].direction === "reverse" ? "← " : "→ "}${edgeData.labelText}`
+                : edgeData.labelText}
             </button>
           )}
         </EdgeLabelRenderer>
       )}
-    </>
+    </g>
   );
 });

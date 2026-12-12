@@ -99,6 +99,12 @@ class CreateCanvasRequest(BaseModel):
     actor_id: str = "human"
 
 
+class CreateSnapshotRequest(BaseModel):
+    expected_rev: int | None = None
+    commit_msg: str = Field(default="Milestone snapshot", min_length=1)
+    actor_id: str = "human"
+
+
 class UpsertNodeRequest(BaseModel):
     expected_rev: int
     node_id: str | None = None

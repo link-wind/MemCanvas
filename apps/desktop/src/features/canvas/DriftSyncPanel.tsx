@@ -115,6 +115,7 @@ export function DriftSyncPanel({ canvasId, onClose }: { canvasId: string; onClos
     <section
       id={driftSyncPanelId}
       role="dialog"
+      data-mc-overlay="true"
       aria-labelledby={`${driftSyncPanelId}-title`}
       className="fixed right-3 top-12 z-40 flex max-h-[calc(100dvh-60px)] w-[min(440px,calc(100vw-24px))] flex-col overflow-hidden rounded-md border border-border-default bg-surface shadow-md"
     >

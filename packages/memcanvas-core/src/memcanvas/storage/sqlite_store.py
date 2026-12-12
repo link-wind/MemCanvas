@@ -842,6 +842,18 @@ class SQLiteStore:
             edges=[self._row_to_edge(r) for r in edge_rows],
         )
 
+    def list_snapshots(self, canvas_id: str) -> list[CanvasSnapshot]:
+        """Return all immutable snapshots for a canvas ordered from v1 to latest."""
+        rows = self._conn.execute(
+            """
+            SELECT version FROM snapshots
+             WHERE canvas_id = ?
+             ORDER BY version ASC
+            """,
+            (canvas_id,),
+        ).fetchall()
+        return [self.get_snapshot(canvas_id, int(r["version"])) for r in rows]
+
     def get_snapshot_node(self, canvas_id: str, version: int, node_id: str) -> Node:
         row = self._conn.execute(
             """

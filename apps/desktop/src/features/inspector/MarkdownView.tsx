@@ -64,7 +64,7 @@ function CodeBlock({ children, className }: { children: ReactNode; className?: s
           <span>{copied ? "已复制" : "复制"}</span>
         </button>
       </div>
-      <pre className="m-0 max-h-72 overflow-x-auto p-3 font-mono text-xs leading-relaxed text-ink-primary">
+      <pre className="m-0 max-h-72 overflow-x-auto p-3 font-mono text-[12.5px] leading-[19px] text-ink-primary">
         <code>{raw}</code>
       </pre>
     </div>
@@ -84,37 +84,37 @@ export function MarkdownView({
   const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
 
   return (
-    <div className={cn("mc-markdown text-sm leading-relaxed text-ink-primary", className)}>
+    <div className={cn("mc-markdown text-[14px] leading-[22px] text-ink-primary [overflow-wrap:anywhere]", className)}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{
           h1: ({ children }) => (
-            <h1 className="mb-2 mt-3.5 text-base font-semibold tracking-tight text-ink-primary first:mt-0">
+            <h1 className="mb-2 mt-4 text-[18px] leading-[26px] font-semibold tracking-tight text-ink-primary first:mt-0">
               {children}
             </h1>
           ),
           h2: ({ children }) => (
-            <h2 className="mb-2 mt-3.5 border-b border-border-subtle pb-1 text-[15px] font-semibold tracking-tight text-ink-primary first:mt-0">
+            <h2 className="mb-2 mt-3.5 border-b border-border-subtle pb-1 text-[16px] leading-[24px] font-semibold tracking-tight text-ink-primary first:mt-0">
               {children}
             </h2>
           ),
           h3: ({ children }) => (
-            <h3 className="mb-1.5 mt-3 text-sm font-semibold text-ink-primary first:mt-0">
+            <h3 className="mb-1.5 mt-3 text-[14px] leading-[20px] font-semibold text-ink-primary first:mt-0">
               {children}
             </h3>
           ),
-          p: ({ children }) => <p className="my-2 leading-relaxed first:mt-0 last:mb-0">{children}</p>,
+          p: ({ children }) => <p className="my-2 leading-[22px] [overflow-wrap:anywhere] first:mt-0 last:mb-0">{children}</p>,
           ul: ({ children }) => (
-            <ul className="my-2 list-disc space-y-1.5 pl-5 text-sm leading-relaxed">{children}</ul>
+            <ul className="my-2 list-disc space-y-1.5 pl-5 text-[14px] leading-[22px]">{children}</ul>
           ),
           ol: ({ children }) => (
-            <ol className="my-2 list-decimal space-y-1.5 pl-5 text-sm leading-relaxed">
+            <ol className="my-2 list-decimal space-y-1.5 pl-5 text-[14px] leading-[22px]">
               {children}
             </ol>
           ),
-          li: ({ children }) => <li className="text-ink-primary">{children}</li>,
+          li: ({ children }) => <li className="text-ink-primary [overflow-wrap:anywhere]">{children}</li>,
           blockquote: ({ children }) => (
-            <blockquote className="my-2.5 border-l-2 border-accent-link/50 bg-surface-subtle/80 py-1.5 pl-3 pr-2 text-[13.5px] text-ink-secondary">
+            <blockquote className="my-2.5 border-l-2 border-accent-link/50 bg-surface-subtle py-1.5 pl-3 pr-2 text-[13.5px] leading-[21px] text-ink-secondary">
               {children}
             </blockquote>
           ),
@@ -160,7 +160,7 @@ export function MarkdownView({
               );
             }
             return (
-              <code className="rounded-sm border border-border-subtle bg-surface px-1.5 py-0.5 font-mono text-xs text-ink-primary">
+              <code className="rounded-sm border border-border-subtle bg-surface px-1.5 py-0.5 font-mono text-[12.5px] text-ink-primary [overflow-wrap:anywhere]">
                 {children}
               </code>
             );

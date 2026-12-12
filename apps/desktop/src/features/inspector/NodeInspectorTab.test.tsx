@@ -27,7 +27,7 @@ const api = {
 beforeEach(() => {
   vi.clearAllMocks();
   useWorkspaceStore.setState({ client: api as unknown as MemCanvasApiClient, locale: "en" });
-  useCanvasStore.setState({ activeCanvasId: detail.canvas.id, detail, selectedNodeId: "A" });
+  useCanvasStore.setState({ activeCanvasId: detail.canvas.id, detail, selectedNodeId: "A", replaySnapshot: null, loadingReplay: false });
 });
 afterEach(() => cleanup());
 
@@ -82,4 +82,55 @@ it("keeps a conflicted draft across remount and retries only its dirty fields on
   })));
   expect(await screen.findByText("Saved")).toBeVisible();
   expect(screen.getByLabelText("Title")).toHaveValue("External title");
+});
+
+it("keeps snapshot replay strictly read-only with zero write API calls", async () => {
+  const detachNodeArtifact = vi.fn();
+  useWorkspaceStore.setState({
+    client: { ...api, detachNodeArtifact, artifactRawUrl: vi.fn((uri: string) => uri) } as unknown as MemCanvasApiClient,
+    locale: "en",
+  });
+  const snapNode: NodeModel = {
+    ...detail.nodes[0],
+    title: "Historical A",
+    source_ref: "doc#v1",
+    attachments: [{ id: "att1", type: "url", title: "Spec", uri: "https://example.com" }],
+  };
+  useCanvasStore.setState({
+    activeCanvasId: detail.canvas.id,
+    detail,
+    selectedNodeId: "A",
+    replaySnapshot: {
+      canvas_id: detail.canvas.id,
+      version: 1,
+      parent_version: null,
+      commit_msg: "M0",
+      created_at: "",
+      nodes: [snapNode],
+      edges: [],
+      diff: { added_node_ids: [], modified_node_ids: [], removed_node_ids: [] },
+    },
+  });
+
+  const view = render(<NodeInspectorTab />);
+  expect(screen.getByLabelText("Title")).toHaveAttribute("readonly");
+  expect(screen.getByDisplayValue("doc#v1")).toHaveAttribute("readonly");
+  expect(screen.queryByRole("button", { name: /detach attachment/i })).toBeNull();
+  expect(screen.getByRole("button", { name: /return to head to edit/i })).toBeVisible();
+
+  // Attempt direct store mutations during replay — all must no-op cleanly
+  await expect(useCanvasStore.getState().upsertNode({ kind: "module", title: "Blocked", content: "" })).resolves.toBeNull();
+  await expect(useCanvasStore.getState().detachNodeArtifact("A", "att1")).resolves.toBe(false);
+  await expect(useCanvasStore.getState().archiveNode("A")).resolves.toBe(false);
+  await expect(
+    useCanvasStore.getState().saveNodeFields(
+      { workspaceDir: null, canvasId: detail.canvas.id, nodeId: "A" },
+      { node: snapNode, revision: 3 },
+      { title: "Mutated" }
+    )
+  ).rejects.toThrow(/read-only/i);
+
+  view.unmount();
+  expect(api.upsertNode).not.toHaveBeenCalled();
+  expect(detachNodeArtifact).not.toHaveBeenCalled();
 });

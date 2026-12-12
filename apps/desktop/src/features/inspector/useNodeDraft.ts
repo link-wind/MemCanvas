@@ -96,16 +96,28 @@ export function useNodeDraft(
   workspaceDir: string | null,
   canvasId: string | undefined,
   revision: number,
-  node: NodeModel | null
+  node: NodeModel | null,
+  readOnly = false
 ) {
   const nodeId = node?.id;
   const session = useMemo(() => {
-    if (!canvasId || !nodeId) return null;
+    if (readOnly || !canvasId || !nodeId) return null;
     const key = JSON.stringify([workspaceDir, canvasId, nodeId]);
     return pendingDrafts.get(key) ?? createSession(key, { workspaceDir, canvasId, nodeId });
-  }, [workspaceDir, canvasId, nodeId]);
+  }, [readOnly, workspaceDir, canvasId, nodeId]);
   const draft = useSyncExternalStore(session?.subscribe ?? noSubscription, session?.read ?? readEmptyDraft);
   useEffect(() => () => { void session?.flush(); }, [session]);
+
+  if (readOnly) {
+    return {
+      fields: node,
+      state: "idle" as const,
+      edit<K extends keyof NodeDraftFields>(_field: K, _value: NodeDraftFields[K], _immediate = false) {},
+      flush: () => {},
+      retry: () => {},
+      reload: () => {},
+    };
+  }
 
   return {
     fields: node ? { ...node, ...draft.dirty } : null,

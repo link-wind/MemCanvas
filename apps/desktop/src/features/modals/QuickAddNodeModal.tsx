@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { NodeKindPicker } from "../../components/NodeKindPicker";
 import type { NodeKind, NodeProgress } from "../../api/types";
@@ -6,6 +6,7 @@ import {
   Button,
   Dialog,
   Input,
+  isImeComposing,
   SelectMenu,
   Textarea,
 } from "../../components/ui";
@@ -28,10 +29,16 @@ export function QuickAddNodeModal() {
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) setError(null);
+  }, [open]);
 
   const handleSubmit = async () => {
-    if (!title.trim()) return;
+    if (!title.trim() || submitting) return;
     setSubmitting(true);
+    setError(null);
     const created = await upsertNode({
       kind,
       progress,
@@ -46,6 +53,12 @@ export function QuickAddNodeModal() {
       setTitle("");
       setContent("");
       close();
+    } else {
+      setError(
+        locale === "zh"
+          ? "添加节点失败（画布可能处于只读或版本冲突），你的输入已保留，请重试。"
+          : "Failed to add node. Your input is preserved — please retry."
+      );
     }
   };
 
@@ -72,6 +85,14 @@ export function QuickAddNodeModal() {
       }
     >
       <div className="space-y-3.5 p-5">
+        {error && (
+          <p
+            role="alert"
+            className="m-0 rounded-sm border border-danger-border bg-danger-bg px-3 py-2 text-xs text-danger-ink"
+          >
+            {error}
+          </p>
+        )}
         <NodeKindPicker locale={locale} kind={kind} onChange={setKind} />
         <div>
           <SelectMenu
@@ -92,10 +113,13 @@ export function QuickAddNodeModal() {
           id="quick-node-title"
           autoFocus
           value={title}
-          onChange={(e) => setTitle(e.target.value)}
+          onChange={(e) => {
+            setTitle(e.target.value);
+            if (error) setError(null);
+          }}
           placeholder={t.nodeTitlePlaceholder}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && title.trim()) {
+            if (e.key === "Enter" && !e.shiftKey && !isImeComposing(e) && !submitting && title.trim()) {
               e.preventDefault();
               void handleSubmit();
             }

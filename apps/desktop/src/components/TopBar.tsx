@@ -1,6 +1,4 @@
 import {
-  AlertTriangle,
-  Box,
   Check,
   ChevronRight,
   FolderOpen,
@@ -12,11 +10,14 @@ import {
   PanelRight,
   Search,
   Settings,
+  ShieldAlert,
+  ShieldCheck,
   WifiOff,
 } from "lucide-react";
 
 import { useEffect, useRef, useState } from "react";
 
+import type { CanvasLintFinding } from "../api/types";
 import { DriftSyncPanel, driftSyncPanelId } from "../features/canvas/DriftSyncPanel";
 import { TRANSLATIONS } from "../i18n/translations";
 import { useCanvasStore } from "../stores/useCanvasStore";
@@ -24,7 +25,45 @@ import { useInspectorStore } from "../stores/useInspectorStore";
 import { useModalStore } from "../stores/useModalStore";
 import { useWorkspaceStore } from "../stores/useWorkspaceStore";
 import { buildCanvasHierarchyTree } from "./canvasHierarchy";
-import { Badge, Button, IconButton, SelectMenu, type SelectMenuOption } from "./ui";
+import { Badge, Button, cn, hasOpenModalOrMenu, IconButton, isImeComposing, SelectMenu, type SelectMenuOption } from "./ui";
+
+const CRITICAL_LINT_CODES = new Set([
+  "STALE_CODE_REF",
+  "MISSING_CODE_REF",
+  "DEPENDENCY_CYCLE",
+  "DANGLING_EDGE",
+  "STALE_CAPSULE_IMPORT",
+  "UNREPORTED_CONTRADICTION",
+]);
+
+const LINT_CODE_LABELS: Record<string, { zh: string; en: string }> = {
+  STALE_CODE_REF: { zh: "源码指纹漂移", en: "Code drift" },
+  MISSING_CODE_REF: { zh: "源码文件缺失", en: "Missing code file" },
+  DEPENDENCY_CYCLE: { zh: "循环依赖", en: "Dependency cycle" },
+  DANGLING_EDGE: { zh: "悬空连线", en: "Dangling edge" },
+  STALE_CAPSULE_IMPORT: { zh: "胶囊版本过期", en: "Outdated capsule" },
+  UNREPORTED_CONTRADICTION: { zh: "未披露冲突", en: "Unreported conflict" },
+  DUPLICATE_EDGE: { zh: "重复连线", en: "Duplicate edge" },
+  SELF_LOOP_EDGE: { zh: "自环连线", en: "Self-loop edge" },
+  SEMANTIC_RELATION_MISMATCH: { zh: "关系类型建议", en: "Relation mismatch" },
+  ISOLATED_NODE: { zh: "孤立节点", en: "Isolated node" },
+  STALE_NODE_CITATION: { zh: "节点引用过期", en: "Stale citation" },
+  OVERLOADED_MODULE: { zh: "模块信息偏密", en: "Dense module" },
+  UNGROUNDED_EVIDENCE: { zh: "证据缺少出处", en: "Ungrounded evidence" },
+  UNSUPPORTED_CLAIM: { zh: "主张缺少支撑", en: "Unsupported claim" },
+  NO_CAVEAT_OR_COUNTEREVIDENCE: { zh: "缺少边界或反例", en: "Missing caveat" },
+  CANVAS_NEEDS_COMPACT: { zh: "建议折叠为胶囊", en: "Consider compacting" },
+  UNREPORTED_QUALIFIER: { zh: "未披露限定条件", en: "Unreported qualifier" },
+  SUPERSEDED_NODE_EXPORTED: { zh: "导出了已替代节点", en: "Superseded export" },
+};
+
+function isCriticalFinding(f: CanvasLintFinding): boolean {
+  return f.severity === "error" || CRITICAL_LINT_CODES.has(f.code);
+}
+
+function formatLintLabel(code: string, locale: "zh" | "en"): string {
+  return LINT_CODE_LABELS[code]?.[locale] ?? code;
+}
 
 export function TopBar() {
   const locale = useWorkspaceStore((s) => s.locale);
@@ -47,7 +86,7 @@ export function TopBar() {
   const breadcrumbs = useCanvasStore((s) => s.breadcrumbs);
   const lintResult = useCanvasStore((s) => s.lintResult);
   const selectCanvas = useCanvasStore((s) => s.selectCanvas);
-  const setSelectedNodeId = useCanvasStore((s) => s.setSelectedNodeId);
+  const focusCanvasNode = useCanvasStore((s) => s.focusCanvasNode);
   const navigateBreadcrumb = useCanvasStore((s) => s.navigateBreadcrumb);
   const setRightSidebarOpen = useWorkspaceStore((s) => s.setRightSidebarOpen);
   const setRightPanelMode = useInspectorStore((s) => s.setRightPanelMode);
@@ -66,9 +105,20 @@ export function TopBar() {
   const lintPopoverRef = useRef<HTMLDivElement | null>(null);
   const driftRef = useRef<HTMLDivElement>(null);
   const lintFindings = lintResult?.findings ?? [];
+  const criticalFindings = lintFindings.filter(isCriticalFinding);
+  const hintFindings = lintFindings.filter((f) => !isCriticalFinding(f));
   const warningFindings = lintFindings.filter(
     (f) => f.severity === "warning" || f.severity === "error"
   );
+  const lintBadgeCount = lintFindings.length > 99 ? "99+" : String(lintFindings.length);
+  const lintSummaryLabel =
+    locale === "zh"
+      ? criticalFindings.length > 0
+        ? `画布诊断：${criticalFindings.length} 项风险，${hintFindings.length} 条建议`
+        : `画布诊断：${lintFindings.length} 条结构建议`
+      : criticalFindings.length > 0
+        ? `Canvas diagnostics: ${criticalFindings.length} risks, ${hintFindings.length} hints`
+        : `Canvas diagnostics: ${lintFindings.length} hints`;
   const driftCanvasId = detail?.canvas.id === activeCanvasId && repoStatus?.bound && repoStatus.is_git_repo !== false
     ? activeCanvasId
     : null;
@@ -87,16 +137,24 @@ export function TopBar() {
       if (!driftRef.current?.contains(event.target as Node)) closeDriftSyncPanel();
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || !driftRef.current?.contains(document.activeElement)) return;
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        isImeComposing(event) ||
+        hasOpenModalOrMenu()
+      ) {
+        return;
+      }
+      event.preventDefault();
       event.stopPropagation();
       closeDriftSyncPanel();
       driftRef.current?.querySelector("button")?.focus();
     };
     document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("keydown", onKeyDown, true);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("keydown", onKeyDown, true);
     };
   }, [driftOpen, closeDriftSyncPanel]);
 
@@ -107,8 +165,26 @@ export function TopBar() {
         setLintOpen(false);
       }
     };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        isImeComposing(event) ||
+        hasOpenModalOrMenu()
+      ) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      setLintOpen(false);
+      lintPopoverRef.current?.querySelector("button")?.focus();
+    };
     document.addEventListener("mousedown", onDocClick);
-    return () => document.removeEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
   }, [lintOpen]);
 
   const knownWorkspaces = workspace?.known_workspaces ?? [];
@@ -178,7 +254,7 @@ export function TopBar() {
       {/* Left: sidebar toggle + workspace menu + interactive drill-down breadcrumbs */}
       <div className="flex min-w-0 items-center gap-1.5">
         <IconButton
-          aria-label="Toggle left sidebar"
+          aria-label={locale === "zh" ? "切换左侧边栏" : "Toggle left sidebar"}
           size="sm"
           active={leftSidebarOpen}
           onClick={toggleLeftSidebar}
@@ -187,7 +263,7 @@ export function TopBar() {
         </IconButton>
 
         <SelectMenu
-          ariaLabel="Workspace menu"
+          ariaLabel={locale === "zh" ? "工作区菜单" : "Workspace menu"}
           options={workspaceMenuOptions}
           onSelect={handleWorkspaceAction}
           showCheckmark={false}
@@ -197,9 +273,12 @@ export function TopBar() {
           menuClassName="w-64"
           triggerLabel={
             <span className="inline-flex min-w-0 items-center gap-2" title={workspace?.workspace_dir}>
-              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] bg-accent-primary text-white">
-                <Box size={13} aria-hidden="true" />
-              </span>
+              <img
+                src="/favicon.png"
+                alt=""
+                aria-hidden="true"
+                className="h-6 w-6 shrink-0 rounded-[6px]"
+              />
               <span className="hidden text-xs font-medium text-ink-muted sm:inline">
                 MemCanvas
               </span>
@@ -211,8 +290,11 @@ export function TopBar() {
         />
 
         {detail && (
-          <nav aria-label="Canvas breadcrumb" className="flex min-w-0 items-center gap-1">
-            <ChevronRight size={14} className="shrink-0 text-ink-faint" aria-hidden="true" />
+          <nav
+            aria-label={locale === "zh" ? "画布层级导航" : "Canvas breadcrumb"}
+            className="flex min-w-0 items-center gap-1"
+          >
+            <ChevronRight size={14} className="shrink-0 text-icon-muted" aria-hidden="true" />
             {breadcrumbs.map((crumb) => (
               <span key={crumb.id} className="flex min-w-0 items-center gap-1">
                 <button
@@ -222,7 +304,7 @@ export function TopBar() {
                 >
                   {crumb.title}
                 </button>
-                <ChevronRight size={14} className="shrink-0 text-ink-faint" aria-hidden="true" />
+                <ChevronRight size={14} className="shrink-0 text-icon-muted" aria-hidden="true" />
               </span>
             ))}
             <span aria-current="page" className="truncate px-1 text-[13.5px] font-semibold text-ink-primary">
@@ -238,81 +320,132 @@ export function TopBar() {
           <div ref={lintPopoverRef} className="relative">
             <button
               type="button"
-              onClick={() => setLintOpen((o) => !o)}
-              className={
-                warningFindings.length > 0
-                  ? "inline-flex h-8 items-center gap-1.5 rounded-sm border border-warning-border bg-warning-bg px-2.5 text-[13px] font-medium text-warning-ink transition-colors hover:border-warning-ink cursor-pointer"
-                  : "inline-flex h-8 items-center gap-1.5 rounded-sm border border-border-subtle bg-surface-subtle px-2.5 text-[13px] font-medium text-ink-secondary transition-colors hover:border-border-default hover:text-ink-primary cursor-pointer"
-              }
-              title={
-                locale === "zh"
-                  ? "查看当前画布结构与语义体检诊断"
-                  : "Inspect canvas structural & semantic diagnostics"
-              }
+              onClick={() => {
+                if (!lintOpen && driftOpen) closeDriftSyncPanel();
+                setLintOpen((o) => !o);
+              }}
+              aria-label={lintSummaryLabel}
+              aria-haspopup="dialog"
+              aria-expanded={lintOpen}
+              title={lintSummaryLabel}
+              className={cn(
+                "relative inline-flex h-8 w-8 items-center justify-center rounded-sm border transition-colors cursor-pointer",
+                lintOpen
+                  ? "border-border-strong bg-surface-muted text-ink-primary"
+                  : "border-border-subtle bg-surface-subtle text-ink-secondary hover:border-border-default hover:text-ink-primary"
+              )}
             >
-              <AlertTriangle size={14} aria-hidden="true" />
-              <span>
-                {warningFindings.length > 0
-                  ? locale === "zh"
-                    ? `体检警告 (${warningFindings.length})`
-                    : `Lint (${warningFindings.length})`
-                  : locale === "zh"
-                    ? `建议 (${lintFindings.length})`
-                    : `Hints (${lintFindings.length})`}
+              {criticalFindings.length > 0 ? (
+                <ShieldAlert size={15} className="text-danger-ink" aria-hidden="true" />
+              ) : (
+                <ShieldCheck size={15} aria-hidden="true" />
+              )}
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "mc-tabular absolute -right-1 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold leading-none text-white ring-2 ring-surface",
+                  criticalFindings.length > 0
+                    ? "bg-danger-accent"
+                    : warningFindings.length > 0
+                      ? "bg-warning-accent"
+                      : "bg-ink-muted"
+                )}
+              >
+                {lintBadgeCount}
               </span>
             </button>
 
             {lintOpen && (
-              <div className="absolute right-0 top-10 z-40 w-[390px] max-w-[90vw] rounded-md border border-border-default bg-surface p-3 shadow-lg">
-                <div className="mb-2 flex items-center justify-between gap-2 border-b border-border-subtle pb-2">
+              <div
+                role="dialog"
+                data-mc-overlay="true"
+                aria-label={locale === "zh" ? "画布结构与语义诊断" : "Canvas Diagnostics"}
+                className="absolute right-0 top-10 z-40 w-[396px] max-w-[90vw] rounded-md border border-border-default bg-surface p-3 shadow-md"
+              >
+                <div className="mb-2.5 flex items-center justify-between gap-2 border-b border-border-subtle pb-2">
                   <span className="text-[13px] font-semibold text-ink-primary">
-                    {locale === "zh" ? "画布结构与语义体检" : "Canvas Lint Diagnostics"}
+                    {locale === "zh" ? "画布诊断" : "Canvas Diagnostics"}
                   </span>
                   <div className="flex items-center gap-1.5">
-                    <Badge tone={warningFindings.length > 0 ? "warning" : "neutral"}>
-                      {lintFindings.length}
-                    </Badge>
+                    {criticalFindings.length > 0 && (
+                      <Badge tone="danger">
+                        {locale === "zh"
+                          ? `${criticalFindings.length} 风险`
+                          : `${criticalFindings.length} risks`}
+                      </Badge>
+                    )}
+                    {hintFindings.length > 0 && (
+                      <Badge tone="neutral">
+                        {locale === "zh"
+                          ? `${hintFindings.length} 建议`
+                          : `${hintFindings.length} hints`}
+                      </Badge>
+                    )}
                   </div>
                 </div>
 
-                <ul className="m-0 max-h-72 list-none space-y-1.5 overflow-y-auto p-0">
-                  {lintFindings.map((f, idx) => (
-                    <li
-                      key={`${f.code}-${f.node_id ?? idx}-${idx}`}
-                      className="rounded-sm border border-border-subtle bg-surface-subtle p-2 text-xs"
-                    >
-                      <div className="mb-1 flex items-center justify-between gap-2">
-                        <Badge
-                          tone={
-                            f.severity === "error"
-                              ? "danger"
-                              : f.severity === "warning"
-                                ? "warning"
-                                : "neutral"
-                          }
-                          className="font-mono text-[11px]"
-                        >
-                          {f.code}
-                        </Badge>
-                        {f.node_id && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedNodeId(f.node_id);
-                              setRightPanelMode("auto");
-                              setRightSidebarOpen(true);
-                              setLintOpen(false);
-                            }}
-                            className="font-medium text-accent-link hover:underline cursor-pointer"
-                          >
-                            {locale === "zh" ? "定位节点 →" : "Focus →"}
-                          </button>
+                <div className="max-h-72 space-y-3 overflow-y-auto pr-0.5">
+                  {[
+                    {
+                      key: "critical",
+                      title: locale === "zh" ? "需关注风险" : "Action Required",
+                      items: criticalFindings,
+                    },
+                    {
+                      key: "hints",
+                      title: locale === "zh" ? "结构建议" : "Structure Hints",
+                      items: hintFindings,
+                    },
+                  ]
+                    .filter((group) => group.items.length > 0)
+                    .map((group) => (
+                      <div key={group.key} className="space-y-1.5">
+                        {criticalFindings.length > 0 && hintFindings.length > 0 && (
+                          <div className="px-0.5 text-[11px] font-semibold text-ink-muted">
+                            {group.title}
+                          </div>
                         )}
+                        <ul className="m-0 list-none space-y-1.5 p-0">
+                          {group.items.map((f, idx) => (
+                            <li
+                              key={`${f.code}-${f.node_id ?? idx}-${idx}`}
+                              className="rounded-sm border border-border-subtle bg-surface-subtle p-2.5 text-xs"
+                            >
+                              <div className="mb-1 flex items-center justify-between gap-2">
+                                <Badge
+                                  tone={
+                                    isCriticalFinding(f)
+                                      ? "danger"
+                                      : f.severity === "warning"
+                                        ? "warning"
+                                        : "neutral"
+                                  }
+                                  title={f.code}
+                                >
+                                  {formatLintLabel(f.code, locale)}
+                                </Badge>
+                                {f.node_id && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (f.node_id) focusCanvasNode(f.node_id);
+                                      setRightPanelMode("auto");
+                                      setRightSidebarOpen(true);
+                                      setLintOpen(false);
+                                    }}
+                                    className="font-medium text-accent-link hover:underline cursor-pointer"
+                                  >
+                                    {locale === "zh" ? "定位节点 →" : "Focus →"}
+                                  </button>
+                                )}
+                              </div>
+                              <p className="m-0 leading-relaxed text-ink-secondary">{f.message}</p>
+                            </li>
+                          ))}
+                        </ul>
                       </div>
-                      <p className="m-0 leading-relaxed text-ink-secondary">{f.message}</p>
-                    </li>
-                  ))}
-                </ul>
+                    ))}
+                </div>
               </div>
             )}
           </div>
@@ -392,7 +525,7 @@ export function TopBar() {
         </IconButton>
 
         <IconButton
-          aria-label="Toggle right panel"
+          aria-label={locale === "zh" ? "切换右侧面板" : "Toggle right panel"}
           size="sm"
           active={rightSidebarOpen}
           onClick={toggleRightSidebar}

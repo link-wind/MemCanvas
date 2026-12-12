@@ -14,7 +14,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 
 import type { NodeKind, NodeModel, PendingApprovalItem } from "../../api/types";
-import { Badge, Button, cn, Dialog, Input, SegmentedControl } from "../../components/ui";
+import { Badge, Button, cn, Dialog, Input, isImeComposing, SegmentedControl } from "../../components/ui";
 import { TRANSLATIONS, type Locale } from "../../i18n/translations";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import { injectStrictPreviewCsp } from "./SafeHtmlFrame";
@@ -54,6 +54,7 @@ export function ApprovalReviewCard({
   const t = TRANSLATIONS[locale];
   const canvases = useWorkspaceStore((s) => s.canvases);
   const [showJson, setShowJson] = useState(false);
+  const [expandedReview, setExpandedReview] = useState(false);
   const [artifactTab, setArtifactTab] = useState<"preview" | "source">("source");
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [expandedRow, setExpandedRow] = useState<number | null>(null);
@@ -63,6 +64,7 @@ export function ApprovalReviewCard({
 
   useEffect(() => {
     setShowJson(false);
+    setExpandedReview(false);
     setArtifactTab("source");
     setLightboxOpen(false);
     setExpandedRow(null);
@@ -579,7 +581,7 @@ export function ApprovalReviewCard({
     <div
       role="region"
       aria-label={locale === "zh" ? "写入审批确认" : "Write approval review"}
-      className="shrink-0 border-t border-warning-border bg-[#fffcf5]"
+      className="shrink-0 border-t border-warning-border bg-warning-bg-soft"
     >
       {/* Fixed Header */}
       <div className="flex items-center justify-between gap-2 border-b border-warning-border/60 px-4 py-2.5">
@@ -594,38 +596,51 @@ export function ApprovalReviewCard({
             )}
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowJson((v) => !v)}
-          className={cn(
-            "shrink-0 rounded-sm border px-2 py-0.5 font-mono text-xs transition-colors cursor-pointer",
-            showJson
-              ? "border-border-strong bg-surface text-ink-primary"
-              : "border-transparent text-ink-muted hover:border-border-subtle hover:bg-surface hover:text-ink-primary"
-          )}
-        >
-          JSON
-        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setExpandedReview(true)}
+            title={locale === "zh" ? "在宽窗口中展开审阅" : "Expand review dialog"}
+            aria-label={locale === "zh" ? "展开审阅" : "Expand review"}
+            className="inline-flex items-center gap-1 rounded-sm border border-transparent px-1.5 py-0.5 text-xs text-ink-muted transition-colors hover:border-border-subtle hover:bg-surface hover:text-ink-primary cursor-pointer"
+          >
+            <Maximize2 size={12} aria-hidden="true" />
+            <span>{locale === "zh" ? "展开" : "Expand"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowJson((v) => !v)}
+            className={cn(
+              "shrink-0 rounded-sm border px-2 py-0.5 font-mono text-xs transition-colors cursor-pointer",
+              showJson
+                ? "border-border-strong bg-surface text-ink-primary"
+                : "border-transparent text-ink-muted hover:border-border-subtle hover:bg-surface hover:text-ink-primary"
+            )}
+          >
+            JSON
+          </button>
+        </div>
       </div>
 
       {/* Bounded Scrollable Preview Area */}
-      <div className="max-h-[230px] overflow-y-auto px-4 py-2.5">{renderStructuredBody()}</div>
+      <div className="max-h-[min(36dvh,230px)] overflow-y-auto px-4 py-2.5">{renderStructuredBody()}</div>
 
       {/* Optional inline reject reason box */}
       {rejectOpen && (
         <div className="flex items-center gap-1.5 border-t border-warning-border/50 bg-surface px-4 py-2">
           <Input
             autoFocus
+            fieldSize="sm"
             value={rejectReason}
             onChange={(e) => setRejectReason(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") {
+              if (e.key === "Enter" && !isImeComposing(e) && !submitting) {
                 e.preventDefault();
                 void handleAction(false);
               }
             }}
             placeholder={locale === "zh" ? "可选：告诉 Agent 怎么调整..." : "Optional feedback for Agent..."}
-            className="h-8 flex-1 text-xs"
+            className="flex-1"
           />
           <Button
             variant="danger"
@@ -678,6 +693,54 @@ export function ApprovalReviewCard({
           {locale === "zh" ? "拒绝" : "Reject"}
         </Button>
       </div>
+
+      <Dialog
+        open={expandedReview}
+        onClose={() => setExpandedReview(false)}
+        title={headerInfo.title}
+        description={headerInfo.subtitle}
+        size="lg"
+        footer={
+          <>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setShowJson((v) => !v)}
+            >
+              {showJson
+                ? locale === "zh"
+                  ? "结构化视图"
+                  : "Structured View"
+                : "JSON"}
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              disabled={submitting}
+              onClick={() => {
+                setExpandedReview(false);
+                setRejectOpen(true);
+              }}
+            >
+              {locale === "zh" ? "拒绝" : "Reject"}
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={submitting}
+              onClick={() => {
+                setExpandedReview(false);
+                void handleAction(true, false);
+              }}
+            >
+              <Check size={13} aria-hidden="true" />
+              {locale === "zh" ? "批准" : "Approve"}
+            </Button>
+          </>
+        }
+      >
+        <div className="p-5">{renderStructuredBody()}</div>
+      </Dialog>
     </div>
   );
 }

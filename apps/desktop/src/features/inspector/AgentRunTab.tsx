@@ -1,4 +1,5 @@
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowUp,
   Check,
@@ -13,12 +14,13 @@ import {
   Shield,
   Sparkles,
   Square,
+  XCircle,
   Zap,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import type { NodeModel } from "../../api/types";
-import { Button, cn, IconButton, SegmentedControl, SelectMenu } from "../../components/ui";
+import { Button, cn, IconButton, isImeComposing, SegmentedControl, SelectMenu } from "../../components/ui";
 import { TRANSLATIONS } from "../../i18n/translations";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import {
@@ -53,6 +55,7 @@ export function AgentRunTab() {
   const activeCanvasId = useCanvasStore((s) => s.activeCanvasId);
   const selectCanvas = useCanvasStore((s) => s.selectCanvas);
   const detail = useCanvasStore((s) => s.detail);
+  const isReplay = useCanvasStore((s) => s.replaySnapshot !== null || s.loadingReplay);
   const selectedNodeId = useCanvasStore((s) => s.selectedNodeId);
   const setSelectedNodeId = useCanvasStore((s) => s.setSelectedNodeId);
   const expandCapsule = useCanvasStore((s) => s.expandCapsule);
@@ -408,11 +411,13 @@ export function AgentRunTab() {
     </>
   );
 
+  const hasInteractiveSlot = Boolean(pendingQuestion || pendingApproval);
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {header}
 
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3.5">
+      <div className="min-h-[140px] flex-1 space-y-3 overflow-y-auto px-4 py-3.5">
         {agentRunning && runScope && runScope.canvasId !== activeCanvasId && (
           <div className="flex items-center justify-between gap-2 rounded-md border border-border-subtle bg-surface-subtle px-3 py-2">
             <p role="status" className="m-0 min-w-0 truncate text-xs text-ink-secondary" title={runScope.canvasTitle}>
@@ -443,19 +448,31 @@ export function AgentRunTab() {
                 <span className="flex min-w-0 items-center gap-2">
                   <ChevronRight
                     size={13}
-                    className="mc-chevron shrink-0 text-ink-faint"
+                    className="mc-chevron shrink-0 text-icon-muted"
                     aria-hidden="true"
                   />
-                  {agentRunning ? (
+                  {agentRunning || activeRecord?.status === "running" ? (
                     <Loader2
                       size={13}
                       className="shrink-0 animate-spin text-accent-link"
                       aria-hidden="true"
                     />
+                  ) : activeRecord?.status === "failed" ? (
+                    <XCircle
+                      size={13}
+                      className="shrink-0 text-danger-ink"
+                      aria-hidden="true"
+                    />
+                  ) : activeRecord?.status === "cancelled" || activeRecord?.status === "interrupted" ? (
+                    <AlertCircle
+                      size={13}
+                      className="shrink-0 text-warning-ink"
+                      aria-hidden="true"
+                    />
                   ) : (
                     <CheckCircle2
                       size={13}
-                      className="shrink-0 text-artifact-accent"
+                      className="shrink-0 text-success-accent"
                       aria-hidden="true"
                     />
                   )}
@@ -568,22 +585,24 @@ export function AgentRunTab() {
                             : "Copy"}
                       </span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const created = await upsertNode({
-                          kind: "decision",
-                          progress: "verified",
-                          title: activeRecord.prompt.slice(0, 48),
-                          content: activeAnswerText.slice(0, 800),
-                        });
-                        if (created) pushToast(created.title, "success");
-                      }}
-                      className="inline-flex items-center gap-1 rounded-sm px-2 py-1 text-xs font-medium text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink-primary cursor-pointer"
-                    >
-                      <Plus size={12} aria-hidden="true" />
-                      <span>{locale === "zh" ? "存为节点" : "Save"}</span>
-                    </button>
+                    {!isReplay && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const created = await upsertNode({
+                            kind: "decision",
+                            progress: "verified",
+                            title: activeRecord.prompt.slice(0, 48),
+                            content: activeAnswerText.slice(0, 800),
+                          });
+                          if (created) pushToast(created.title, "success");
+                        }}
+                        className="inline-flex items-center gap-1 rounded-sm px-2 py-1 text-xs font-medium text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink-primary cursor-pointer"
+                      >
+                        <Plus size={12} aria-hidden="true" />
+                        <span>{locale === "zh" ? "存为节点" : "Save"}</span>
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -642,7 +661,7 @@ export function AgentRunTab() {
                 onClick={() => setAgentPrompt(act.prompt)}
                 className="flex items-center gap-2.5 rounded-md border border-border-subtle bg-surface-subtle px-3.5 py-2.5 text-left text-[13.5px] font-medium text-ink-secondary transition-colors hover:border-border-default hover:bg-surface hover:text-ink-primary cursor-pointer"
               >
-                <Sparkles size={15} className="shrink-0 text-ink-faint" aria-hidden="true" />
+                <Sparkles size={15} className="shrink-0 text-icon-muted" aria-hidden="true" />
                 <span className="truncate">{act.label}</span>
               </button>
             ))}
@@ -669,15 +688,25 @@ export function AgentRunTab() {
         />
       ) : null}
 
-      {/* Unified Zero-Native-Select Composer */}
-      <div className="shrink-0 border-t border-border-subtle bg-surface p-3.5">
-        <div className="rounded-md border border-border-default bg-surface-subtle p-2.5 transition-colors focus-within:border-accent-primary focus-within:bg-surface">
+      {/* Unified Zero-Native-Select Composer (compacts automatically while approval/question card is docked) */}
+      <div
+        className={cn(
+          "shrink-0 border-t border-border-subtle bg-surface",
+          hasInteractiveSlot ? "px-3.5 py-2" : "p-3.5"
+        )}
+      >
+        <div
+          className={cn(
+            "rounded-md border border-border-default bg-surface-subtle transition-colors focus-within:border-accent-primary focus-within:bg-surface",
+            hasInteractiveSlot ? "p-2" : "p-2.5"
+          )}
+        >
           <label htmlFor="agent-prompt-input" className="sr-only">
             {promptLabel}
           </label>
           <textarea
             id="agent-prompt-input"
-            rows={2}
+            rows={hasInteractiveSlot ? 1 : 2}
             value={agentPrompt}
             onChange={(e) => setAgentPrompt(e.target.value)}
             placeholder={
@@ -686,15 +715,15 @@ export function AgentRunTab() {
                 : (zh ? "输入指令，⌘Enter 发送..." : "Ask Agent, ⌘Enter to send...")
             }
             onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !e.nativeEvent.isComposing && canRun) {
+              if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !isImeComposing(e) && canRun) {
                 e.preventDefault();
                 void runAgent();
               }
             }}
-            className="w-full resize-none border-none bg-transparent text-sm leading-relaxed text-ink-primary placeholder:text-ink-faint focus:outline-none"
+            className="w-full resize-none border-none bg-transparent text-[14px] leading-relaxed text-ink-primary placeholder:text-ink-placeholder focus:outline-none"
           />
 
-          {!isCode && (
+          {!isCode && !hasInteractiveSlot && (
             <details className="mb-2 text-xs text-ink-secondary">
               <summary className="w-fit cursor-pointer rounded-sm px-1 py-1">
                 {zh ? "模型选项" : "Model options"}

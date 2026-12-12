@@ -704,14 +704,14 @@ def seed_media_app_demo(
         commit_msg="pack unified playback engine v1",
     )
 
-    # 2. Top-level Project Architecture Canvas
+    # 2. Top-level Project Architecture Canvas (with progressive milestones v1 -> v2 -> HEAD)
     c_arch = ws.canvas.create_canvas(
         actor_id,
         "视频 + 听歌 App 总架构",
         canvas_id="media_app_arch",
         description="渐进式工程架构总览：顶层模块、UI 原型缩略图、交互原型、源码与子系统胶囊。",
     )
-    _, r_a = ws.composition.import_capsule(
+    cap_node, r_a = ws.composition.import_capsule(
         actor_id,
         c_arch.id,
         cap_eng.id,
@@ -722,11 +722,56 @@ def seed_media_app_demo(
         actor_id,
         c_arch.id,
         expected_rev=r_a,
+        node_id="cap_playback",
+        kind="capsule",
+        title=cap_node.title,
+        content=cap_node.content,
+        progress="verified",
+        metadata={**cap_node.metadata, "zone": "core", "extension_point": "PlaybackAdapter"},
+    )
+    _, r_a = ws.canvas.upsert_node(
+        actor_id,
+        c_arch.id,
+        expected_rev=r_a,
+        node_id="m_ui_layer",
+        kind="module",
+        title="前端交互层（视频流 + 音乐页）",
+        content="统一导航容器、自适应全屏播放器与全局底部悬浮迷你音乐栏（初始骨架）。",
+        progress="planned",
+        metadata={"zone": "entry"},
+    )
+    _, r_a = ws.canvas.link_nodes_batch(
+        actor_id,
+        c_arch.id,
+        expected_rev=r_a,
+        links=[
+            {
+                "src_ref": "media_app_arch@HEAD:m_ui_layer",
+                "dst_ref": "media_app_arch@HEAD:cap_playback",
+                "relation": "depends_on",
+                "rationale": "UI 层订阅播放内核状态机与进度流",
+            },
+        ],
+    )
+    # Milestone v1: M0 Core Skeleton
+    _, r_a = ws.canvas.commit_snapshot(
+        actor_id,
+        c_arch.id,
+        expected_rev=r_a,
+        commit_msg="M0 核心播放骨架",
+    )
+
+    # Milestone v2: Upgrade UI layer to building & attach visual/interactive prototypes
+    _, r_a = ws.canvas.upsert_node(
+        actor_id,
+        c_arch.id,
+        expected_rev=r_a,
         node_id="m_ui_layer",
         kind="module",
         title="前端交互层（视频流 + 音乐页）",
         content="统一导航容器、自适应全屏播放器与全局底部悬浮迷你音乐栏。",
         progress="building",
+        metadata={"zone": "entry"},
     )
     _, r_a = ws.canvas.upsert_node(
         actor_id,
@@ -737,6 +782,7 @@ def seed_media_app_demo(
         title="界面原型：全屏播放页 + 迷你音乐栏",
         content="主播放器视觉布局与底部全局音频接管条设计稿。",
         progress="verified",
+        metadata={"zone": "entry"},
         attachments=[
             Attachment(
                 id="att_player_svg",
@@ -757,6 +803,7 @@ def seed_media_app_demo(
         title="可交互原型：悬浮播控栏 HTML",
         content="点击右侧预览可直接测试暂停/恢复与模拟切后台纯音频续播交互。",
         progress="verified",
+        metadata={"zone": "entry"},
         attachments=[
             Attachment(
                 id="att_mini_html",
@@ -769,27 +816,11 @@ def seed_media_app_demo(
             )
         ],
     )
-    _, r_a = ws.canvas.upsert_node(
-        actor_id,
-        c_arch.id,
-        expected_rev=r_a,
-        node_id="m_cache_sync",
-        kind="module",
-        title="离线缓存与媒体源网关",
-        content="支持 HLS 分片预加载、音频离线加密存储与播放进度云同步。",
-        progress="planned",
-    )
     _, r_a = ws.canvas.link_nodes_batch(
         actor_id,
         c_arch.id,
         expected_rev=r_a,
         links=[
-            {
-                "src_ref": "media_app_arch@HEAD:m_ui_layer",
-                "dst_ref": "media_app_arch@HEAD:cap_playback",
-                "relation": "depends_on",
-                "rationale": "UI 层订阅播放内核状态机与进度流",
-            },
             {
                 "src_ref": "media_app_arch@HEAD:art_player_ui",
                 "dst_ref": "media_app_arch@HEAD:m_ui_layer",
@@ -802,21 +833,66 @@ def seed_media_app_demo(
                 "relation": "implements",
                 "rationale": "可点击交互验证的迷你播控栏原型",
             },
+        ],
+    )
+    # Milestone v2: M1 Interactive Prototype
+    _, r_a = ws.canvas.commit_snapshot(
+        actor_id,
+        c_arch.id,
+        expected_rev=r_a,
+        commit_msg="M1 交互原型闭环",
+    )
+
+    # Current HEAD: External cache gateway (planned) + Cross-cutting engineering baseline
+    _, r_a = ws.canvas.upsert_node(
+        actor_id,
+        c_arch.id,
+        expected_rev=r_a,
+        node_id="m_cache_sync",
+        kind="module",
+        title="离线缓存与媒体源网关",
+        content="支持 HLS 分片预加载、音频离线加密存储与播放进度云同步。",
+        progress="planned",
+        metadata={"zone": "external", "extension_point": "MediaSourcePlugin"},
+    )
+    _, r_a = ws.canvas.upsert_node(
+        actor_id,
+        c_arch.id,
+        expected_rev=r_a,
+        node_id="m_crosscut_spec",
+        kind="decision",
+        title="横切工程基座：埋点、错误码与灰度门禁",
+        content="统一播放质量监控指标、错误码分级文案与 A/B 开关规范，保障渐进式上线稳定性。",
+        progress="verified",
+        metadata={"zone": "crosscutting"},
+    )
+    _, r_a = ws.canvas.link_nodes_batch(
+        actor_id,
+        c_arch.id,
+        expected_rev=r_a,
+        links=[
             {
                 "src_ref": "media_app_arch@HEAD:cap_playback",
                 "dst_ref": "media_app_arch@HEAD:m_cache_sync",
                 "relation": "depends_on",
                 "rationale": "播放内核从本地缓存/媒体源拉取 HLS 与音频流",
             },
+            {
+                "src_ref": "media_app_arch@HEAD:m_crosscut_spec",
+                "dst_ref": "media_app_arch@HEAD:cap_playback",
+                "relation": "qualifies",
+                "rationale": "限定播放内核的埋点 Schema 与错误降级边界",
+            },
         ],
     )
 
     for vs in [
-        NodeViewState(canvas_id="media_app_arch", node_id="art_player_ui", x=20, y=20),
-        NodeViewState(canvas_id="media_app_arch", node_id="art_mini_html", x=390, y=50),
-        NodeViewState(canvas_id="media_app_arch", node_id="m_ui_layer", x=210, y=365),
-        NodeViewState(canvas_id="media_app_arch", node_id="cap_playback", x=40, y=560),
-        NodeViewState(canvas_id="media_app_arch", node_id="m_cache_sync", x=415, y=615),
+        NodeViewState(canvas_id="media_app_arch", node_id="m_ui_layer", x=40, y=50),
+        NodeViewState(canvas_id="media_app_arch", node_id="art_player_ui", x=40, y=240),
+        NodeViewState(canvas_id="media_app_arch", node_id="art_mini_html", x=40, y=540),
+        NodeViewState(canvas_id="media_app_arch", node_id="cap_playback", x=450, y=140),
+        NodeViewState(canvas_id="media_app_arch", node_id="m_cache_sync", x=860, y=140),
+        NodeViewState(canvas_id="media_app_arch", node_id="m_crosscut_spec", x=450, y=560),
         NodeViewState(canvas_id="media_playback_engine", node_id="n_ref_media3", x=20, y=30),
         NodeViewState(canvas_id="media_playback_engine", node_id="n_ref_just_audio", x=360, y=30),
         NodeViewState(canvas_id="media_playback_engine", node_id="n_ev_ios_bg", x=700, y=30),

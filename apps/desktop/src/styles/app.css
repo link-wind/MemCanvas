@@ -1,85 +1,196 @@
 @import "tailwindcss";
 
 @theme {
-  /* Surfaces */
+  /* Surfaces — Unified Crisp Cool Neutral Chrome + Mineral Index Cards */
   --color-surface: #ffffff;
+  --color-surface-canvas: #f6f8fa;
+  --color-canvas-dots: #d8dee6;
   --color-surface-subtle: #f8f9fb;
   --color-surface-muted: #f1f3f5;
-  --color-surface-active: #eef2ff;
+  --color-surface-active: #e8f1fc;
 
-  /* Borders (2 primary tiers + hover strong) */
+  /* Borders (crisp cool hairline dividers + functional interactive boundary >= 3.8:1) */
   --color-border-subtle: #ebedf0;
   --color-border-default: #dcdfe6;
   --color-border-strong: #b4bcc8;
+  --color-border-interactive: #6f7b8e;
 
-  /* Ink */
+  /* Ink (WCAG AA >= 5.0:1 across white, warm canvas, subtle, muted & tinted cards) */
   --color-ink-primary: #111827;
   --color-ink-secondary: #4b5563;
-  --color-ink-muted: #6b7280;
+  --color-ink-muted: #5c6573;
+  --color-ink-placeholder: #5c6573;
   --color-ink-faint: #9ca3af;
+  --color-icon-muted: #6f7b8e;
 
   /* Brand & Interactive */
   --color-accent-primary: #111827;
   --color-accent-primary-hover: #1f2937;
-  --color-accent-link: #2563eb;
-  --color-accent-link-hover: #1d4ed8;
+  --color-accent-link: #1e56a0;
+  --color-accent-link-hover: #174480;
 
-  /* Node Kind Semantics (refined quiet pastel tints) */
-  --color-module-bg: #eff6ff;
-  --color-module-ink: #1d4ed8;
-  --color-module-accent: #3b82f6;
+  /* 8 Distinct Mineral Index-Card Node Kind Semantics (full 360° hue wheel, zero duplicates) */
+  /* 1. Module — Slate Blue */
+  --color-module-card: #f5f9fe;
+  --color-module-bg: #e4eefb;
+  --color-module-border: #bbd0ec;
+  --color-module-ink: #1e4e8c;
+  --color-module-accent: #2b6cb0;
 
-  --color-artifact-bg: #ecfdf5;
-  --color-artifact-ink: #047857;
-  --color-artifact-accent: #10b981;
+  /* 2. Artifact — Sage Green */
+  --color-artifact-card: #f3f9f5;
+  --color-artifact-bg: #e0f0e7;
+  --color-artifact-border: #b0d6c1;
+  --color-artifact-ink: #1c6447;
+  --color-artifact-accent: #24805b;
 
-  --color-reference-bg: #f3f4f6;
-  --color-reference-ink: #374151;
-  --color-reference-accent: #6b7280;
+  /* 3. Reference — Sand Clay */
+  --color-reference-card: #faf5f1;
+  --color-reference-bg: #f2e5da;
+  --color-reference-border: #dcbfa9;
+  --color-reference-ink: #85451e;
+  --color-reference-accent: #b06132;
 
-  --color-evidence-bg: #f0f9ff;
-  --color-evidence-ink: #0369a1;
-  --color-evidence-accent: #0ea5e9;
+  /* 4. Evidence — Seafoam Teal */
+  --color-evidence-card: #f2f9f9;
+  --color-evidence-bg: #ddf0f0;
+  --color-evidence-border: #aad3d5;
+  --color-evidence-ink: #14626a;
+  --color-evidence-accent: #1c808a;
 
-  --color-claim-bg: #ecfdf5;
-  --color-claim-ink: #047857;
-  --color-claim-accent: #10b981;
+  /* 5. Claim — Olive Moss */
+  --color-claim-card: #f7f8f0;
+  --color-claim-bg: #eaf0d8;
+  --color-claim-border: #c6d49c;
+  --color-claim-ink: #4a6114;
+  --color-claim-accent: #64821d;
 
-  --color-decision-bg: #f5f3ff;
-  --color-decision-ink: #6d28d9;
-  --color-decision-accent: #8b5cf6;
+  /* 6. Decision — Dusty Rose */
+  --color-decision-card: #fcf4f6;
+  --color-decision-bg: #f7e4ea;
+  --color-decision-border: #e4b9c6;
+  --color-decision-ink: #9b264b;
+  --color-decision-accent: #be3460;
 
-  --color-question-bg: #fffbeb;
-  --color-question-ink: #b45309;
-  --color-question-accent: #f59e0b;
+  /* 7. Question — Honey Ochre */
+  --color-question-card: #fdf8ee;
+  --color-question-bg: #f8eacc;
+  --color-question-border: #e6c785;
+  --color-question-ink: #8f4f08;
+  --color-question-accent: #c47313;
 
-  --color-capsule-bg: #eef2ff;
-  --color-capsule-ink: #4338ca;
-  --color-capsule-accent: #6366f1;
-  --color-capsule-border: #d8dffb;
+  /* 8. Capsule — Soft Lilac */
+  --color-capsule-card: #f7f5fd;
+  --color-capsule-bg: #eae4fa;
+  --color-capsule-surface: #f7f5fd;
+  --color-capsule-border: #cbc2ea;
+  --color-capsule-ink: #4e3796;
+  --color-capsule-accent: #6448b5;
 
-  /* Status Semantics */
-  --color-danger-bg: #fef2f2;
-  --color-danger-ink: #dc2626;
-  --color-danger-border: #fecaca;
+  /* 4 Architectural Blueprint Swimlane Zones (3–5% atmospheric tints) */
+  --color-zone-entry-bg: #eef3f8;
+  --color-zone-entry-border: #d2dfec;
+  --color-zone-entry-ink: #1e4e8c;
+  --color-zone-entry-accent: #2b5d9e;
 
-  --color-warning-bg: #fffbeb;
-  --color-warning-ink: #b45309;
-  --color-warning-border: #fde68a;
+  --color-zone-core-bg: #f2f0f8;
+  --color-zone-core-border: #d8d2ec;
+  --color-zone-core-ink: #4e3796;
+  --color-zone-core-accent: #5b42a0;
 
-  --color-success-bg: #ecfdf5;
-  --color-success-ink: #047857;
-  --color-success-border: #a7f3d0;
+  --color-zone-external-bg: #f7f1eb;
+  --color-zone-external-border: #e5d4c5;
+  --color-zone-external-ink: #85451e;
+  --color-zone-external-accent: #9c5528;
+
+  --color-zone-cross-bg: #eef4f2;
+  --color-zone-cross-border: #cbe0da;
+  --color-zone-cross-ink: #14626a;
+  --color-zone-cross-accent: #1f6d66;
+
+  /* Status & Risk Semantics (AA >= 5.9:1; Blocked decoupled from Drift/Danger) */
+  --color-danger-bg: #fdeceb;
+  --color-danger-bg-hover: #fadad8;
+  --color-danger-ink: #9b2226;
+  --color-danger-accent: #c1292e;
+  --color-danger-border: #e8b0ac;
+
+  --color-blocked-bg: #fbe8ee;
+  --color-blocked-ink: #9b264b;
+  --color-blocked-accent: #be3460;
+  --color-blocked-border: #e5aec0;
+
+  --color-warning-bg: #fdf6e4;
+  --color-warning-bg-soft: #fefaf0;
+  --color-warning-ink: #8f4f08;
+  --color-warning-accent: #c47313;
+  --color-warning-border: #e6c785;
+
+  --color-success-bg: #e4f3ec;
+  --color-success-ink: #1c6447;
+  --color-success-accent: #24805b;
+  --color-success-border: #94ceb4;
+
+  --color-info-bg: #e8f1fc;
+  --color-info-surface-soft: #f5f9fe;
+  --color-info-divider: #cfe0f6;
+  --color-info-ink: #1e4e8c;
+  --color-info-border: #bbd0ec;
+
+  /* Diff Semantics (consistent across Timeline Replay & Capsule Diff) */
+  --color-diff-added-bg: #e4f3ec;
+  --color-diff-added-ink: #1c6447;
+  --color-diff-added-border: #24805b;
+
+  --color-diff-modified-bg: #fdf6e4;
+  --color-diff-modified-ink: #8f4f08;
+  --color-diff-modified-border: #c47313;
+
+  --color-diff-removed-bg: #fdeceb;
+  --color-diff-removed-ink: #9b2226;
+  --color-diff-removed-border: #c1292e;
+
+  /* Impact Analysis Semantics (decoupled from error red & warning amber) */
+  --color-impact-source-bg: #e8f1fc;
+  --color-impact-source-ink: #1e4e8c;
+  --color-impact-source-border: #2b6cb0;
+
+  --color-impact-hit-bg: #f1ecfc;
+  --color-impact-hit-ink: #4e3796;
+  --color-impact-hit-border: #6448b5;
+
+  /* Canvas Edge Relation Strokes (mineral hues, >= 3.8:1 contrast on #f4f3ee) */
+  --color-edge-default: #5c6878;
+  --color-edge-supports: #1c6447;
+  --color-edge-implements: #14626a;
+  --color-edge-qualifies: #8f4f08;
+  --color-edge-supersedes: #85451e;
+  --color-edge-contradicts: #9b2226;
+  --color-edge-depends: #4e3796;
+  --color-edge-references: #5c6878;
+  --color-edge-cites: #475569;
+
+  /* Scrollbar */
+  --color-scrollbar-thumb: #d8dee6;
+  --color-scrollbar-thumb-hover: #b8c2cf;
 
   /* Locked Radii (3 tiers) */
   --radius-sm: 6px;
   --radius-md: 10px;
   --radius-lg: 12px;
 
-  /* Locked Shadows (Linear/Figma multi-layered hairline elevation) */
+  /* Locked Shadows (Linear/Figma multi-layered hairline elevation + state rings) */
   --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04), 0 0 0 0.5px rgba(15, 23, 42, 0.03);
   --shadow-sm: 0 4px 14px rgba(15, 23, 42, 0.07), 0 1px 3px rgba(15, 23, 42, 0.04);
   --shadow-md: 0 14px 36px rgba(15, 23, 42, 0.12), 0 2px 8px rgba(15, 23, 42, 0.05);
+  --shadow-ring-focus: 0 0 0 2.5px rgba(43, 108, 176, 0.14);
+  --shadow-ring-drag: 0 0 0 3px rgba(30, 86, 160, 0.2);
+  --shadow-ring-warning: 0 0 0 3px rgba(196, 115, 19, 0.2);
+  --shadow-ring-link: 0 0 0 3px rgba(17, 24, 39, 0.14);
+  --shadow-ring-diff-added: 0 0 0 3px rgba(36, 128, 91, 0.16);
+  --shadow-ring-diff-modified: 0 0 0 3px rgba(196, 115, 19, 0.16);
+  --shadow-ring-impact-source: 0 0 0 3px rgba(43, 108, 176, 0.2);
+  --shadow-ring-impact-hit: 0 0 0 3px rgba(100, 72, 181, 0.2);
 
   /* Typography */
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Text", sans-serif;
@@ -154,11 +265,11 @@ dialog.mc-dialog::backdrop {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #e2e6ec;
+  background: var(--color-scrollbar-thumb);
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #cbd2dc;
+  background: var(--color-scrollbar-thumb-hover);
 }
 
 /* Light-mode React Flow overrides (zero backdrop blur for 60fps WKWebView) */
@@ -193,17 +304,68 @@ dialog.mc-dialog::backdrop {
   overflow: hidden !important;
 }
 
+/* Keep ViewportPortal architectural swimlane backdrops strictly behind edges and nodes */
+.react-flow__viewport-portal {
+  z-index: -1 !important;
+  pointer-events: none;
+}
+
 .mc-flow-handle {
   width: 8px !important;
   height: 8px !important;
   background: var(--color-surface) !important;
-  border: 1.5px solid var(--color-border-strong) !important;
+  border: 1.5px solid var(--color-border-interactive) !important;
   transition: transform 120ms ease, border-color 120ms ease;
 }
 
 .mc-flow-handle:hover {
   border-color: var(--color-ink-primary) !important;
   transform: scale(1.25);
+}
+
+/* Dedicated visual channel for node selection & keyboard focus (immune to utility class order) */
+.mc-node[data-selected="true"] {
+  outline: 2px solid var(--color-accent-link);
+  outline-offset: 3px;
+  box-shadow: 0 0 0 5px rgba(30, 86, 160, 0.16), var(--shadow-sm);
+}
+
+.react-flow__node.selectable:focus-visible .mc-node,
+.react-flow__node:focus-visible .mc-node {
+  outline: 2px solid var(--color-accent-link);
+  outline-offset: 4px;
+}
+
+.react-flow__edge:focus-visible .react-flow__edge-path {
+  stroke: var(--color-accent-link) !important;
+  stroke-width: 2.5px !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .react-flow__edge.animated path {
+    animation: none !important;
+  }
+}
+
+/* Container-responsive canvas viewport & overlay space governance */
+.mc-canvas-viewport {
+  container-type: inline-size;
+  container-name: canvas;
+}
+
+@container canvas (max-width: 899px) {
+  .react-flow__minimap {
+    width: 148px !important;
+    height: 108px !important;
+    top: 12px !important;
+    bottom: auto !important;
+  }
+}
+
+@container canvas (max-width: 580px) {
+  .react-flow__minimap {
+    display: none !important;
+  }
 }
 
 .mc-tabular {

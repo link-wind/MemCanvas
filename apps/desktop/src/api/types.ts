@@ -8,6 +8,7 @@ export type NodeKind =
   | "claim"
   | "question";
 export type NodeProgress = "planned" | "building" | "verified" | "blocked" | "stale";
+export type NodeZone = "entry" | "core" | "external" | "crosscutting";
 export type AttachmentType = "image" | "html" | "code_ref" | "repo" | "url" | "doc";
 export type EdgeRelation =
   | "depends_on"
@@ -328,6 +329,34 @@ export interface CanvasModel {
   owner_scope: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface SnapshotDiff {
+  added_node_ids: string[];
+  modified_node_ids: string[];
+  removed_node_ids: string[];
+}
+
+export interface CanvasSnapshotSummary {
+  canvas_id: string;
+  version: number;
+  parent_version: number | null;
+  commit_msg: string;
+  created_at: string;
+  node_count: number;
+  edge_count: number;
+  diff: SnapshotDiff;
+}
+
+export interface CanvasSnapshotDetail {
+  canvas_id: string;
+  version: number;
+  parent_version: number | null;
+  commit_msg: string;
+  created_at: string;
+  nodes: NodeModel[];
+  edges: EdgeModel[];
+  diff: SnapshotDiff;
 }
 
 export interface NodeModel {

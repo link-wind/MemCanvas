@@ -5,6 +5,7 @@ import { AgentRunTab } from "./AgentRunTab";
 import { NodeInspectorTab } from "./NodeInspectorTab";
 
 export function RightInspector() {
+  const locale = useWorkspaceStore((s) => s.locale);
   const rightSidebarOpen = useWorkspaceStore((s) => s.rightSidebarOpen);
   const selectedNodeId = useCanvasStore((s) => s.selectedNodeId);
   const detail = useCanvasStore((s) => s.detail);
@@ -14,10 +15,18 @@ export function RightInspector() {
   if (!rightSidebarOpen || (!detail && !agentRunning)) return null;
 
   const showNodeDetails = Boolean(selectedNodeId) && rightPanelMode === "auto";
+  const panelLabel =
+    locale === "zh"
+      ? showNodeDetails
+        ? "节点详情"
+        : "Agent 助手"
+      : showNodeDetails
+        ? "Node details"
+        : "Agent copilot";
 
   return (
     <aside
-      aria-label={showNodeDetails ? "Node details" : "Agent copilot"}
+      aria-label={panelLabel}
       className="flex w-[396px] shrink-0 flex-col border-l border-border-subtle bg-surface"
     >
       {showNodeDetails ? <NodeInspectorTab /> : <AgentRunTab />}

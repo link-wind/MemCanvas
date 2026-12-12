@@ -2,7 +2,7 @@ import { Check, CheckSquare, Circle, HelpCircle, Square } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import type { AgentQuestionItem, PendingQuestionItem } from "../../api/types";
-import { Badge, Button, cn, Input } from "../../components/ui";
+import { Badge, Button, cn, Input, isImeComposing } from "../../components/ui";
 import type { Locale } from "../../i18n/translations";
 
 interface QuestionOptionCardProps {
@@ -139,10 +139,10 @@ export function QuestionOptionCard({ pending, locale, onSubmit }: QuestionOption
     <div
       role="region"
       aria-label={locale === "zh" ? "Agent 选项确认" : "Agent question options"}
-      className="shrink-0 border-t border-[#bfdbfe] bg-[#f8fbff]"
+      className="shrink-0 border-t border-info-border bg-info-surface-soft"
     >
       {/* Fixed Header */}
-      <div className="flex items-center justify-between gap-2 border-b border-[#dbeafe] px-4 py-2.5">
+      <div className="flex items-center justify-between gap-2 border-b border-info-divider px-4 py-2.5">
         <div className="flex min-w-0 items-center gap-2">
           <HelpCircle size={15} className="shrink-0 text-accent-link" aria-hidden="true" />
           <span className="truncate text-[13.5px] font-semibold text-ink-primary">
@@ -158,7 +158,7 @@ export function QuestionOptionCard({ pending, locale, onSubmit }: QuestionOption
       </div>
 
       {/* Scrollable Option Cards (bounded height so footer is ALWAYS visible) */}
-      <div className="max-h-[290px] space-y-4 overflow-y-auto px-4 py-3">
+      <div className="max-h-[min(40dvh,280px)] space-y-4 overflow-y-auto px-4 py-3">
         {questions.map((q, qIdx) => {
           const sel = selections[qIdx] ?? { selected: [], useOther: false, otherText: "" };
           const multi = Boolean(q.multi_select);
@@ -185,6 +185,7 @@ export function QuestionOptionCard({ pending, locale, onSubmit }: QuestionOption
                     <button
                       key={oIdx}
                       type="button"
+                      aria-pressed={isChecked}
                       onClick={() => toggleOption(qIdx, opt.label, multi)}
                       className={cn(
                         "flex w-full items-start gap-2.5 rounded-md border px-3 py-2 text-left transition-colors cursor-pointer",
@@ -198,14 +199,14 @@ export function QuestionOptionCard({ pending, locale, onSubmit }: QuestionOption
                           isChecked ? (
                             <CheckSquare size={15} />
                           ) : (
-                            <Square size={15} className="text-ink-faint" />
+                            <Square size={15} className="text-icon-muted" />
                           )
                         ) : isChecked ? (
                           <span className="flex h-4 w-4 items-center justify-center rounded-full bg-accent-link text-white">
                             <Check size={11} strokeWidth={3} />
                           </span>
                         ) : (
-                          <Circle size={15} className="text-ink-faint" />
+                          <Circle size={15} className="text-icon-muted" />
                         )}
                       </span>
                       <span className="min-w-0 flex-1">
@@ -240,6 +241,7 @@ export function QuestionOptionCard({ pending, locale, onSubmit }: QuestionOption
                 >
                   <button
                     type="button"
+                    aria-pressed={sel.useOther}
                     onClick={() => toggleOther(qIdx, multi)}
                     className="flex w-full items-center gap-2.5 text-left text-[13px] font-medium text-ink-secondary hover:text-ink-primary cursor-pointer"
                   >
@@ -249,7 +251,7 @@ export function QuestionOptionCard({ pending, locale, onSubmit }: QuestionOption
                           <Check size={11} strokeWidth={3} />
                         </span>
                       ) : (
-                        <Circle size={15} className="text-ink-faint" />
+                        <Circle size={15} className="text-icon-muted" />
                       )}
                     </span>
                     <span>{locale === "zh" ? "其他（自定义补充）" : "Other (custom input)"}</span>
@@ -257,6 +259,7 @@ export function QuestionOptionCard({ pending, locale, onSubmit }: QuestionOption
                   {sel.useOther && (
                     <Input
                       autoFocus
+                      fieldSize="sm"
                       value={sel.otherText}
                       onChange={(e) =>
                         setSelections((prev) => ({
@@ -269,13 +272,13 @@ export function QuestionOptionCard({ pending, locale, onSubmit }: QuestionOption
                         }))
                       }
                       onKeyDown={(e) => {
-                        if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                        if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !isImeComposing(e)) {
                           e.preventDefault();
                           void handleSubmit();
                         }
                       }}
                       placeholder={locale === "zh" ? "输入你的偏好或要求..." : "Type your preference..."}
-                      className="mt-2 h-8 text-[13px]"
+                      className="mt-2"
                     />
                   )}
                 </div>
@@ -286,7 +289,7 @@ export function QuestionOptionCard({ pending, locale, onSubmit }: QuestionOption
       </div>
 
       {/* Fixed Action Footer */}
-      <div className="flex items-center justify-between gap-2 border-t border-[#dbeafe] bg-surface px-4 py-2.5">
+      <div className="flex items-center justify-between gap-2 border-t border-info-divider bg-surface px-4 py-2.5">
         <Button
           variant="ghost"
           size="sm"

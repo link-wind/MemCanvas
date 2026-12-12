@@ -6,6 +6,8 @@ import type {
   CanvasDetailResponse,
   CanvasLintResponse,
   CanvasModel,
+  CanvasSnapshotDetail,
+  CanvasSnapshotSummary,
   CanvasMarkdownExport,
   CapsuleContract,
   CapsuleModel,
@@ -367,6 +369,30 @@ export class MemCanvasApiClient {
 
   listCapsules(): Promise<CapsuleModel[]> {
     return this.request("/api/capsules");
+  }
+
+  listSnapshots(canvasId: string): Promise<CanvasSnapshotSummary[]> {
+    return this.request(`/api/canvases/${encodeURIComponent(canvasId)}/snapshots`);
+  }
+
+  getSnapshotDetail(canvasId: string, version: number): Promise<CanvasSnapshotDetail> {
+    return this.request(
+      `/api/canvases/${encodeURIComponent(canvasId)}/snapshots/${encodeURIComponent(String(version))}`
+    );
+  }
+
+  createSnapshot(
+    canvasId: string,
+    commitMsg: string,
+    expectedRev?: number
+  ): Promise<{ snapshot: CanvasSnapshotSummary; working_rev: number }> {
+    return this.request(`/api/canvases/${encodeURIComponent(canvasId)}/snapshots`, {
+      method: "POST",
+      body: JSON.stringify({
+        commit_msg: commitMsg,
+        ...(expectedRev !== undefined ? { expected_rev: expectedRev } : {}),
+      }),
+    });
   }
 
   getCapsule(capsuleId: string): Promise<{

@@ -135,7 +135,7 @@ export function LeftSidebar() {
                         {row.depth > 0 && (
                           <CornerDownRight
                             size={12}
-                            className="shrink-0 text-ink-faint"
+                            className="shrink-0 text-icon-muted"
                             aria-hidden="true"
                           />
                         )}
@@ -172,7 +172,7 @@ export function LeftSidebar() {
                           e.stopPropagation();
                           setDeleteTarget(c);
                         }}
-                        className="absolute right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-sm text-ink-faint opacity-0 transition-opacity group-hover/canvas:opacity-100 focus-visible:opacity-100 hover:bg-danger-bg hover:text-danger-ink cursor-pointer"
+                        className="absolute right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-sm text-icon-muted opacity-0 transition-opacity group-hover/canvas:opacity-100 focus-visible:opacity-100 hover:bg-danger-bg hover:text-danger-ink cursor-pointer"
                       >
                         <Trash2 size={13} aria-hidden="true" />
                       </button>
@@ -188,7 +188,7 @@ export function LeftSidebar() {
             <section className="border-t border-border-subtle p-3">
               <div className="mb-2 flex items-center justify-between px-1.5">
                 <span className="text-xs font-medium text-ink-muted">{t.capsuleLibrary}</span>
-                <span className="mc-tabular text-xs text-ink-faint">
+                <span className="mc-tabular text-xs text-ink-muted">
                   {groupedCapsules.length}
                 </span>
               </div>
@@ -245,7 +245,7 @@ export function LeftSidebar() {
                               {caveatCount}
                             </span>
                           )}
-                          <span className="mc-tabular font-mono text-xs text-ink-faint">
+                          <span className="mc-tabular font-mono text-xs text-ink-muted">
                             v{latest.source_version}
                           </span>
                         </span>

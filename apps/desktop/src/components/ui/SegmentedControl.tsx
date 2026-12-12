@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type KeyboardEvent, type ReactNode, useRef } from "react";
 
 import { cn } from "./cn";
 
@@ -13,6 +13,7 @@ export interface SegmentedControlProps<T extends string = string> {
   options: Array<SegmentedOption<T>>;
   onChange: (value: T) => void;
   ariaLabel: string;
+  mode?: "tabs" | "radio";
   size?: "xs" | "sm";
   fullWidth?: boolean;
   className?: string;
@@ -23,13 +24,39 @@ export function SegmentedControl<T extends string = string>({
   options,
   onChange,
   ariaLabel,
+  mode = "tabs",
   size = "sm",
   fullWidth = false,
   className,
 }: SegmentedControlProps<T>) {
+  const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const activeIdx = options.findIndex((o) => o.value === value);
+  const isRadio = mode === "radio";
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    if (!options.length) return;
+    let nextIdx: number | null = null;
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+      nextIdx = (idx + 1) % options.length;
+    } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+      nextIdx = (idx - 1 + options.length) % options.length;
+    } else if (e.key === "Home") {
+      nextIdx = 0;
+    } else if (e.key === "End") {
+      nextIdx = options.length - 1;
+    }
+    if (nextIdx === null) return;
+    e.preventDefault();
+    const targetOpt = options[nextIdx];
+    if (targetOpt) {
+      onChange(targetOpt.value);
+      buttonRefs.current[nextIdx]?.focus();
+    }
+  };
+
   return (
     <div
-      role="tablist"
+      role={isRadio ? "radiogroup" : "tablist"}
       aria-label={ariaLabel}
       className={cn(
         "inline-flex items-center gap-0.5 rounded-sm bg-surface-muted p-0.5",
@@ -37,15 +64,22 @@ export function SegmentedControl<T extends string = string>({
         className
       )}
     >
-      {options.map((opt) => {
+      {options.map((opt, idx) => {
         const active = opt.value === value;
+        const tabIndex = active || (activeIdx === -1 && idx === 0) ? 0 : -1;
         return (
           <button
             key={opt.value}
+            ref={(el) => {
+              buttonRefs.current[idx] = el;
+            }}
             type="button"
-            role="tab"
-            aria-selected={active}
+            role={isRadio ? "radio" : "tab"}
+            aria-selected={isRadio ? undefined : active}
+            aria-checked={isRadio ? active : undefined}
+            tabIndex={tabIndex}
             onClick={() => onChange(opt.value)}
+            onKeyDown={(e) => handleKeyDown(e, idx)}
             className={cn(
               "inline-flex items-center justify-center gap-1 rounded-[4px] font-medium transition-all select-none cursor-pointer",
               fullWidth && "flex-1",

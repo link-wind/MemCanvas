@@ -1,8 +1,8 @@
 import { Trash2, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import type { EdgeRelation } from "../../api/types";
-import { cn, IconButton, Input } from "../../components/ui";
+import { cn, hasOpenModalOrMenu, IconButton, Input, isImeComposing } from "../../components/ui";
 import { TRANSLATIONS, type Locale } from "../../i18n/translations";
 
 interface PeerEdgeOption {
@@ -44,6 +44,19 @@ export function EdgeRelationPopover({
   const t = TRANSLATIONS[locale];
   const [rationale, setRationale] = useState(initialRationale);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || isImeComposing(e) || hasOpenModalOrMenu()) {
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      onCancel();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [onCancel]);
+
   const renderRelations = (relations: EdgeRelation[]) => (
     <div className="grid grid-cols-2 gap-1.5">
       {relations.map((rel) => (
@@ -66,8 +79,9 @@ export function EdgeRelationPopover({
   return (
     <div
       role="region"
+      data-mc-overlay="true"
       aria-label={mode === "edit" ? (locale === "zh" ? "编辑连线关系" : "Edit edge") : t.edgePickerTitle}
-      className="absolute left-1/2 top-16 z-30 w-[308px] -translate-x-1/2 rounded-md border border-border-default bg-surface p-3 shadow-md"
+      className="absolute left-1/2 top-4 z-30 max-h-[calc(100%-32px)] w-[min(308px,calc(100%-24px))] -translate-x-1/2 overflow-y-auto rounded-md border border-border-default bg-surface p-3 shadow-md"
     >
       <div className="mb-2 flex items-center justify-between gap-2">
         <div className="min-w-0">
@@ -112,10 +126,11 @@ export function EdgeRelationPopover({
       )}
 
       <Input
+        fieldSize="xs"
         value={rationale}
         onChange={(e) => setRationale(e.target.value)}
         placeholder={t.edgeRationalePlaceholder}
-        className="mb-2.5 h-7"
+        className="mb-2.5"
       />
 
       {renderRelations(primaryRelations)}

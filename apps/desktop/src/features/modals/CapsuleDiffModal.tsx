@@ -96,6 +96,7 @@ export function CapsuleDiffModal() {
                       return (
                         <Badge
                           key={id}
+                          wrap
                           tone={changed ? changeTone : "neutral"}
                         >
                           {changed && `${changeLabel} · `}
@@ -124,7 +125,7 @@ export function CapsuleDiffModal() {
                     {cap.system_caveat_refs.map((ref) => {
                       const changed = !otherCaveats.has(caveatKey(ref));
                       return (
-                        <Badge key={ref} tone={changed ? changeTone : "neutral"}>
+                        <Badge key={ref} wrap tone={changed ? changeTone : "neutral"}>
                           {changed && `${changeLabel} · `}
                           {caveat_titles?.[ref] ?? unknownNode}
                         </Badge>

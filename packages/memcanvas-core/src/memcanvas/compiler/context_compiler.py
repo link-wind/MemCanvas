@@ -270,6 +270,36 @@ class ContextCompiler:
             text = "\n\n".join(part for part in [*sections, *blocks] if part)
             return estimate_tokens(text) + reserve <= token_budget
 
+        in_scope = [
+            f"{n.title} [{n.id}]" for n in nodes if n.progress == "building"
+        ]
+        out_of_scope = [
+            f"{n.title} [{n.id}]" for n in nodes if n.progress == "planned"
+        ]
+        ext_points = [
+            (
+                f"{n.title} [{n.id}] ({n.metadata['extension_point'].strip()})"
+                if isinstance(n.metadata.get("extension_point"), str)
+                and n.metadata["extension_point"].strip()
+                else f"{n.title} [{n.id}]"
+            )
+            for n in nodes
+            if bool(n.metadata.get("extension_point"))
+        ]
+        scope_lines: list[str] = []
+        if in_scope:
+            scope_lines.append("IN_SCOPE (building): " + ", ".join(in_scope[:8]))
+        if out_of_scope:
+            scope_lines.append(
+                "OUT_OF_SCOPE (planned — do not modify unless asked): "
+                + ", ".join(out_of_scope[:8])
+            )
+        if ext_points:
+            scope_lines.append("EXTENSION_POINTS (preferred hooks): " + ", ".join(ext_points[:6]))
+        scope_block = section("## Scope Mask", scope_lines)
+        if scope_block and fits(scope_block):
+            sections.append(scope_block)
+
         included_refs: list[str] = []
         included_node_ids: set[str] = set()
         omitted_refs: list[str] = []

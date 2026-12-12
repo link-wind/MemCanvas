@@ -29,6 +29,7 @@ export function PackCapsuleModal() {
   const [caveatNodeIds, setCaveatNodeIds] = useState<string[]>([]);
   const [openQuestionsText, setOpenQuestionsText] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const activeNodes = useMemo(
     () => (detail ? detail.nodes.filter((n) => n.status !== "archived") : []),
@@ -95,13 +96,20 @@ export function PackCapsuleModal() {
   };
 
   const handleSubmit = async () => {
-    if (!purpose.trim()) return;
+    if (!purpose.trim() || submitting) return;
     setSubmitting(true);
+    setSubmitError(null);
     const ok = await packActiveCanvas(contract);
     setSubmitting(false);
     if (ok) {
-      pushToast(`${t.packSubmitBtn}: ${detail?.canvas.id}`, "success");
+      pushToast(`${t.packSubmitBtn}: ${detail?.canvas.title || detail?.canvas.id}`, "success");
       close();
+    } else {
+      setSubmitError(
+        locale === "zh"
+          ? "打包胶囊失败，请检查画布状态或契约配置后重试。"
+          : "Failed to pack capsule. Please check canvas status and retry."
+      );
     }
   };
 
@@ -130,6 +138,14 @@ export function PackCapsuleModal() {
         </>
       }
     >
+      {submitError && (
+        <p
+          role="alert"
+          className="mx-5 mt-4 mb-0 rounded-sm border border-danger-border bg-danger-bg px-3 py-2 text-xs text-danger-ink"
+        >
+          {submitError}
+        </p>
+      )}
       {suggestion && (
         <div className="mx-5 mt-4 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-capsule-border bg-capsule-bg px-3 py-2">
           <p className="m-0 text-xs text-capsule-ink">

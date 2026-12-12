@@ -1,0 +1,318 @@
+import {
+  ChevronLeft,
+  ChevronRight,
+  Flag,
+  History,
+  Plus,
+  X,
+} from "lucide-react";
+import { useEffect, useState } from "react";
+
+import type { CanvasSnapshotDetail, CanvasSnapshotSummary } from "../../api/types";
+import { cn, hasOpenModalOrMenu, isEditableTarget, isImeComposing, SegmentedControl } from "../../components/ui";
+import type { Locale } from "../../i18n/translations";
+
+interface CanvasTimelineBarProps {
+  locale: Locale;
+  canvasTitle?: string;
+  snapshots: CanvasSnapshotSummary[];
+  replaySnapshot: CanvasSnapshotDetail | null;
+  loadingReplay: boolean;
+  cleanArchitectureMode: boolean;
+  canFilterArchitecture?: boolean;
+  hasNodes: boolean;
+  onSelectVersion: (version: number | null) => void;
+  onCreateMilestone: (commitMsg: string) => Promise<boolean>;
+  onToggleCleanMode: () => void;
+}
+
+export function CanvasTimelineBar({
+  locale,
+  snapshots,
+  replaySnapshot,
+  loadingReplay,
+  cleanArchitectureMode,
+  canFilterArchitecture = false,
+  hasNodes,
+  onSelectVersion,
+  onCreateMilestone,
+  onToggleCleanMode,
+}: CanvasTimelineBarProps) {
+  const [creating, setCreating] = useState(false);
+  const [commitMsg, setCommitMsg] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  const isReplay = replaySnapshot !== null;
+  const currentIdx = isReplay
+    ? snapshots.findIndex((s) => s.version === replaySnapshot.version)
+    : snapshots.length;
+
+  const canStepPrev = snapshots.length > 0 && currentIdx > 0;
+  const canStepNext = isReplay && currentIdx >= 0 && currentIdx < snapshots.length;
+
+  const stepPrev = () => {
+    if (!canStepPrev) return;
+    const prev = snapshots[currentIdx - 1];
+    if (prev) onSelectVersion(prev.version);
+  };
+
+  const stepNext = () => {
+    if (!canStepNext) return;
+    if (currentIdx + 1 >= snapshots.length) {
+      onSelectVersion(null);
+    } else {
+      const next = snapshots[currentIdx + 1];
+      if (next) onSelectVersion(next.version);
+    }
+  };
+
+  useEffect(() => {
+    if (!isReplay) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.defaultPrevented ||
+        isImeComposing(e) ||
+        isEditableTarget(e.target) ||
+        hasOpenModalOrMenu() ||
+        document.querySelector("[data-mc-overlay='true']")
+      ) {
+        return;
+      }
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        if (canStepPrev) {
+          const prev = snapshots[currentIdx - 1];
+          if (prev) onSelectVersion(prev.version);
+        }
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        if (canStepNext) {
+          if (currentIdx + 1 >= snapshots.length) {
+            onSelectVersion(null);
+          } else {
+            const next = snapshots[currentIdx + 1];
+            if (next) onSelectVersion(next.version);
+          }
+        }
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        onSelectVersion(null);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isReplay, canStepPrev, canStepNext, currentIdx, snapshots, onSelectVersion]);
+
+  const handleSubmitMilestone = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const label =
+      commitMsg.trim() ||
+      `M${snapshots.length} ${locale === "zh" ? "里程碑快照" : "Milestone"}`;
+    setSubmitting(true);
+    const ok = await onCreateMilestone(label);
+    setSubmitting(false);
+    if (ok) {
+      setCommitMsg("");
+      setCreating(false);
+    }
+  };
+
+  const addedCount = replaySnapshot?.diff.added_node_ids.length ?? 0;
+  const modifiedCount = replaySnapshot?.diff.modified_node_ids.length ?? 0;
+  const removedCount = replaySnapshot?.diff.removed_node_ids.length ?? 0;
+
+  return (
+    <div className="shrink-0 border-b border-border-subtle bg-surface">
+      {/* Primary Single-Row Bar (matches TopBar / Sidebar cool-neutral palette & 6px radii) */}
+      <div className="flex min-h-10 flex-wrap items-center justify-between gap-x-4 gap-y-1.5 px-4 py-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span className="inline-flex items-center gap-1 text-xs font-medium text-ink-muted">
+            <History size={13} aria-hidden="true" />
+            <span>{locale === "zh" ? "版本" : "Version"}</span>
+          </span>
+
+          {snapshots.length > 0 && (
+            <div className="inline-flex items-center gap-1">
+              <button
+                type="button"
+                disabled={!canStepPrev || loadingReplay}
+                onClick={stepPrev}
+                title={locale === "zh" ? "上一版本 (←)" : "Previous version (←)"}
+                className="inline-flex h-6 w-6 items-center justify-center rounded-sm border border-border-subtle bg-surface-subtle text-ink-muted transition-colors hover:border-border-default hover:text-ink-primary disabled:opacity-35 cursor-pointer"
+              >
+                <ChevronLeft size={13} aria-hidden="true" />
+              </button>
+
+              <div className="flex items-center gap-1 overflow-x-auto">
+                {snapshots.map((snap) => {
+                  const active = isReplay && replaySnapshot.version === snap.version;
+                  return (
+                    <button
+                      key={snap.version}
+                      type="button"
+                      disabled={loadingReplay}
+                      onClick={() => onSelectVersion(snap.version)}
+                      title={`v${snap.version} · ${snap.commit_msg}`}
+                      className={cn(
+                        "mc-tabular inline-flex min-h-6 shrink-0 items-center justify-center rounded-sm border px-2 font-mono text-xs font-medium transition-colors cursor-pointer",
+                        active
+                          ? "border-warning-border bg-warning-bg text-warning-ink font-semibold"
+                          : "border-border-subtle bg-surface-subtle text-ink-secondary hover:border-border-default hover:bg-surface hover:text-ink-primary"
+                      )}
+                    >
+                      v{snap.version}
+                    </button>
+                  );
+                })}
+
+                <button
+                  type="button"
+                  disabled={loadingReplay}
+                  onClick={() => onSelectVersion(null)}
+                  className={cn(
+                    "inline-flex min-h-6 shrink-0 items-center justify-center rounded-sm border px-2 font-mono text-xs font-semibold transition-colors cursor-pointer",
+                    !isReplay
+                      ? "border-accent-primary bg-accent-primary text-white"
+                      : "border-border-subtle bg-surface-subtle text-ink-secondary hover:border-border-default hover:bg-surface hover:text-ink-primary"
+                  )}
+                >
+                  HEAD
+                </button>
+              </div>
+
+              <button
+                type="button"
+                disabled={!canStepNext || loadingReplay}
+                onClick={stepNext}
+                title={locale === "zh" ? "下一版本 (→)" : "Next version (→)"}
+                className="inline-flex h-6 w-6 items-center justify-center rounded-sm border border-border-subtle bg-surface-subtle text-ink-muted transition-colors hover:border-border-default hover:text-ink-primary disabled:opacity-35 cursor-pointer"
+              >
+                <ChevronRight size={13} aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
+          {isReplay && replaySnapshot && (
+            <span className="ml-1 text-xs font-semibold text-ink-primary">
+              {replaySnapshot.commit_msg}
+            </span>
+          )}
+
+          {!isReplay && hasNodes && !creating && (
+            <button
+              type="button"
+              onClick={() => setCreating(true)}
+              title={
+                locale === "zh"
+                  ? "冻结当前架构为一个里程碑快照（无需打包胶囊）"
+                  : "Commit an immutable milestone checkpoint"
+              }
+              className="ml-1 inline-flex min-h-6 items-center gap-1 rounded-sm border border-border-default bg-surface px-2 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink-primary cursor-pointer"
+            >
+              <Plus size={12} aria-hidden="true" />
+              <span>{locale === "zh" ? "定格里程碑" : "Milestone"}</span>
+            </button>
+          )}
+
+          {!isReplay && creating && (
+            <form
+              onSubmit={(e) => void handleSubmitMilestone(e)}
+              className="ml-1 flex items-center gap-1"
+            >
+              <input
+                type="text"
+                value={commitMsg}
+                onChange={(e) => setCommitMsg(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && isImeComposing(e)) {
+                    e.preventDefault();
+                  }
+                }}
+                autoFocus
+                placeholder={
+                  locale === "zh"
+                    ? `M${snapshots.length} 里程碑名称...`
+                    : `M${snapshots.length} label...`
+                }
+                className="h-6 w-40 rounded-sm border border-border-default bg-surface px-2 text-xs text-ink-primary focus:border-accent-link focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={submitting}
+                className="inline-flex h-6 items-center gap-1 rounded-sm bg-accent-primary px-2 text-xs font-medium text-white hover:bg-accent-primary-hover disabled:opacity-50 cursor-pointer"
+              >
+                <Flag size={11} aria-hidden="true" />
+                <span>{locale === "zh" ? "保存" : "Save"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCreating(false);
+                  setCommitMsg("");
+                }}
+                aria-label={locale === "zh" ? "取消" : "Cancel"}
+                className="inline-flex h-6 w-6 items-center justify-center rounded-sm text-ink-muted hover:bg-surface-muted hover:text-ink-primary cursor-pointer"
+              >
+                <X size={12} aria-hidden="true" />
+              </button>
+            </form>
+          )}
+        </div>
+
+        {/* Right: Minimal All / Core switch (shown ONLY when auxiliary evidence/reference nodes exist) */}
+        {(canFilterArchitecture || cleanArchitectureMode) && (
+          <SegmentedControl
+            ariaLabel={locale === "zh" ? "视图范围" : "View scope"}
+            mode="radio"
+            size="xs"
+            value={cleanArchitectureMode ? "core" : "all"}
+            onChange={(next) => {
+              if ((next === "core") !== cleanArchitectureMode) {
+                onToggleCleanMode();
+              }
+            }}
+            options={[
+              { value: "all", label: locale === "zh" ? "全部" : "All" },
+              { value: "core", label: locale === "zh" ? "仅架构" : "Core" },
+            ]}
+          />
+        )}
+      </div>
+
+      {/* Contextual Replay Diff Strip (shown ONLY when replaying a historical snapshot) */}
+      {isReplay && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-warning-border bg-warning-bg/70 px-4 py-1.5 text-xs text-warning-ink">
+          <div className="flex flex-wrap items-center gap-3.5">
+            <span className="inline-flex items-center gap-1.5 text-ink-secondary">
+              <span className="inline-block h-2.5 w-4 rounded-[2px] border border-border-strong bg-surface" />
+              <span>{locale === "zh" ? "已有" : "Existing"}</span>
+            </span>
+            <span className="inline-flex items-center gap-1.5 font-medium text-diff-added-ink">
+              <span className="inline-block h-2.5 w-4 rounded-[2px] border-2 border-diff-added-border bg-diff-added-bg" />
+              <span>{locale === "zh" ? `+ 新增 ${addedCount}` : `+${addedCount} added`}</span>
+            </span>
+            <span className="inline-flex items-center gap-1.5 font-medium text-diff-modified-ink">
+              <span className="inline-block h-2.5 w-4 rounded-[2px] border-2 border-dashed border-diff-modified-border bg-diff-modified-bg" />
+              <span>{locale === "zh" ? `~ 改动 ${modifiedCount}` : `~${modifiedCount} changed`}</span>
+            </span>
+            {removedCount > 0 && (
+              <span className="inline-flex items-center gap-1 font-medium text-diff-removed-ink">
+                <span>{locale === "zh" ? `− 归档 ${removedCount}` : `−${removedCount} archived`}</span>
+              </span>
+            )}
+            <span className="hidden text-ink-muted sm:inline">
+              {locale === "zh" ? "只读回放 · ← → 翻步 · Esc 退出" : "Read-only · ← → step · Esc exit"}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onSelectVersion(null)}
+            className="inline-flex items-center rounded-sm bg-accent-primary px-2.5 py-0.5 text-xs font-medium text-white hover:bg-accent-primary-hover cursor-pointer"
+          >
+            {locale === "zh" ? "返回 HEAD" : "Back to HEAD"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

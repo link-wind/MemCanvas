@@ -1,4 +1,4 @@
-import type { EdgeModel, NodeModel, ViewStateModel } from "../../api/types";
+import type { EdgeModel, NodeModel, NodeZone, ViewStateModel } from "../../api/types";
 
 type ElkInstance = {
   layout: (graph: Record<string, unknown>) => Promise<{
@@ -31,6 +31,24 @@ export interface ArchitecturalZoneGuide {
   backbone: { minX: number; minY: number; maxX: number; maxY: number };
   annotations: { minX: number; minY: number; maxX: number; maxY: number };
   dividerX: number;
+}
+
+export interface BlueprintZoneFrame {
+  zone: NodeZone;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  count: number;
+}
+
+const VALID_NODE_ZONES = new Set<NodeZone>(["entry", "core", "external", "crosscutting"]);
+
+export function getNodeZone(node: Pick<NodeModel, "metadata">): NodeZone | null {
+  const raw = node.metadata?.zone;
+  return typeof raw === "string" && VALID_NODE_ZONES.has(raw as NodeZone)
+    ? (raw as NodeZone)
+    : null;
 }
 
 export const STRUCTURAL_NODE_KINDS = new Set<NodeModel["kind"]>([
@@ -131,19 +149,19 @@ export function estimateNodeDimensions(node: NodeModel): NodeDimensions {
   const hasImage = Boolean(node.attachments?.some((a) => a.type === "image"));
   const attCount = node.attachments?.length ?? 0;
   const isCapsule = node.kind === "capsule";
-  const hasSourceRef = Boolean(node.source_ref);
+  const hasExt = Boolean(node.metadata?.extension_point);
 
-  const width = isCapsule || hasImage ? 316 : 288;
-  let height = 162;
+  const width = isCapsule || hasImage ? 292 : 264;
+  let height = 118;
   if (hasImage) {
-    height = 356;
+    height = 292;
   } else if (isCapsule) {
-    height = 258;
+    height = 178;
   } else {
-    if (attCount > 0) height += 36 + Math.min(attCount - 1, 2) * 14;
-    if (hasSourceRef) height += 24;
-    if ((node.content?.length ?? 0) > 65) height += 18;
+    if (attCount > 0) height += 28;
+    if ((node.content?.length ?? 0) > 52) height += 14;
   }
+  if (hasExt) height += 26;
   return { width, height };
 }
 
@@ -369,6 +387,17 @@ export async function computeAutoLayout(
   const allNodeIds = new Set(nodes.map((n) => n.id));
   const dimsById = new Map(nodes.map((n) => [n.id, resolveDims(n, measuredDims)]));
   const parsedEdges = parseCanvasEdges(canvasId, edges, allNodeIds);
+
+  if (nodes.some((n) => getNodeZone(n) !== null)) {
+    return computeZoneAwareLayout(
+      canvasId,
+      nodes,
+      parsedEdges,
+      dimsById,
+      existingMap,
+      forceAll
+    );
+  }
 
   const structuralNodes = nodes.filter((n) => isStructuralNode(n));
   const annotationNodes = nodes.filter((n) => !isStructuralNode(n));
@@ -793,4 +822,239 @@ export function computeArchitecturalZones(
     annotations: aBounds,
     dividerX: Math.round((bBounds.maxX + aBounds.minX) / 2),
   };
+}
+
+const ZONE_COLUMN_GAP = 108;
+const ZONE_NODE_VGAP = 28;
+const ZONE_NODE_HGAP = 28;
+const ZONE_BOTTOM_GAP = 92;
+
+function sortZoneNodes(nodes: NodeModel[]): NodeModel[] {
+  const kindRank: Record<NodeModel["kind"], number> = {
+    module: 0,
+    capsule: 1,
+    decision: 2,
+    artifact: 3,
+    claim: 4,
+    question: 5,
+    evidence: 6,
+    reference: 7,
+  };
+  return [...nodes].sort((a, b) => {
+    const kr = kindRank[a.kind] - kindRank[b.kind];
+    if (kr !== 0) return kr;
+    return a.title.localeCompare(b.title) || a.id.localeCompare(b.id);
+  });
+}
+
+function stackZoneColumn(
+  nodes: NodeModel[],
+  startX: number,
+  startY: number,
+  dimsById: Map<string, NodeDimensions>
+): { positions: Map<string, PositionedPoint>; maxX: number; maxY: number } {
+  const positions = new Map<string, PositionedPoint>();
+  let cursorY = startY;
+  let maxX = startX;
+  for (const node of sortZoneNodes(nodes)) {
+    const dim = dimsById.get(node.id) ?? estimateNodeDimensions(node);
+    positions.set(node.id, { x: Math.round(startX), y: Math.round(cursorY) });
+    maxX = Math.max(maxX, startX + dim.width);
+    cursorY += dim.height + ZONE_NODE_VGAP;
+  }
+  const maxY = nodes.length > 0 ? cursorY - ZONE_NODE_VGAP : startY;
+  return { positions, maxX, maxY };
+}
+
+/**
+ * Zone-Aware Progressive Blueprint Layout:
+ * Arranges nodes carrying `metadata.zone` into 4 calm spatial regions:
+ *   - Left:   `entry` (Entry / UI / API)
+ *   - Center: `core` (Core Domain / Capsules / Unzoned Structural)
+ *   - Right:  `external` (External Services / Storage / Unzoned Annotations)
+ *   - Bottom: `crosscutting` (Observability / Specs / Governance Baseline)
+ * Keeps all nodes top-level in global coordinates (no React Flow parentId locking).
+ */
+async function computeZoneAwareLayout(
+  canvasId: string,
+  nodes: NodeModel[],
+  parsedEdges: ParsedCanvasEdge[],
+  dimsById: Map<string, NodeDimensions>,
+  existingMap: Map<string, ViewStateModel>,
+  forceAll: boolean
+): Promise<Record<string, PositionedPoint>> {
+  const entryNodes: NodeModel[] = [];
+  const coreNodes: NodeModel[] = [];
+  const externalNodes: NodeModel[] = [];
+  const crosscuttingNodes: NodeModel[] = [];
+
+  for (const node of nodes) {
+    const zone = getNodeZone(node);
+    if (zone === "entry") entryNodes.push(node);
+    else if (zone === "core") coreNodes.push(node);
+    else if (zone === "external") externalNodes.push(node);
+    else if (zone === "crosscutting") crosscuttingNodes.push(node);
+    else if (isStructuralNode(node)) coreNodes.push(node);
+    else externalNodes.push(node);
+  }
+
+  const computed = new Map<string, PositionedPoint>();
+  const topY = 64;
+  let cursorX = 48;
+  let upperMaxY = topY + 180;
+
+  if (entryNodes.length > 0) {
+    const col = stackZoneColumn(entryNodes, cursorX, topY, dimsById);
+    for (const [id, pt] of col.positions) computed.set(id, pt);
+    upperMaxY = Math.max(upperMaxY, col.maxY);
+    cursorX = col.maxX + ZONE_COLUMN_GAP;
+  }
+
+  if (coreNodes.length > 0) {
+    if (coreNodes.length <= 2) {
+      const col = stackZoneColumn(coreNodes, cursorX, topY, dimsById);
+      for (const [id, pt] of col.positions) computed.set(id, pt);
+      upperMaxY = Math.max(upperMaxY, col.maxY);
+      cursorX = col.maxX + ZONE_COLUMN_GAP;
+    } else {
+      const coreIds = new Set(coreNodes.map((n) => n.id));
+      const elkEdges: Array<{ id: string; sources: string[]; targets: string[] }> = [];
+      const seen = new Set<string>();
+      const adj = new Map<string, Set<string>>();
+      for (const e of parsedEdges) {
+        if (!coreIds.has(e.srcId) || !coreIds.has(e.dstId)) continue;
+        const flip = SUPPORT_ATTACHMENT_RELATIONS.has(e.relation);
+        const u = flip ? e.dstId : e.srcId;
+        const v = flip ? e.srcId : e.dstId;
+        const key = `${u}->${v}`;
+        if (seen.has(key) || hasLayoutPath(adj, v, u)) continue;
+        seen.add(key);
+        elkEdges.push({ id: e.id, sources: [u], targets: [v] });
+        const s = adj.get(u) ?? new Set<string>();
+        s.add(v);
+        adj.set(u, s);
+      }
+      const coreRaw = await runElkLayered(
+        `${canvasId}:zone-core`,
+        sortZoneNodes(coreNodes),
+        elkEdges,
+        dimsById,
+        new Set()
+      );
+      const minRawX = Math.min(...[...coreRaw.values()].map((p) => p.x));
+      const minRawY = Math.min(...[...coreRaw.values()].map((p) => p.y));
+      let coreMaxX = cursorX;
+      for (const n of coreNodes) {
+        const raw = coreRaw.get(n.id) ?? { x: minRawX, y: minRawY };
+        const pt = {
+          x: Math.round(cursorX + (raw.x - minRawX)),
+          y: Math.round(topY + (raw.y - minRawY)),
+        };
+        const dim = dimsById.get(n.id) ?? estimateNodeDimensions(n);
+        computed.set(n.id, pt);
+        coreMaxX = Math.max(coreMaxX, pt.x + dim.width);
+        upperMaxY = Math.max(upperMaxY, pt.y + dim.height);
+      }
+      cursorX = coreMaxX + ZONE_COLUMN_GAP;
+    }
+  }
+
+  if (externalNodes.length > 0) {
+    const col = stackZoneColumn(externalNodes, cursorX, topY, dimsById);
+    for (const [id, pt] of col.positions) computed.set(id, pt);
+    upperMaxY = Math.max(upperMaxY, col.maxY);
+  }
+
+  if (crosscuttingNodes.length > 0) {
+    let stripX = 48;
+    const stripY = Math.round(upperMaxY + ZONE_BOTTOM_GAP);
+    for (const n of sortZoneNodes(crosscuttingNodes)) {
+      const dim = dimsById.get(n.id) ?? estimateNodeDimensions(n);
+      computed.set(n.id, { x: Math.round(stripX), y: stripY });
+      stripX += dim.width + ZONE_NODE_HGAP;
+    }
+  }
+
+  const result: Record<string, PositionedPoint> = {};
+  for (const node of nodes) {
+    const prev = existingMap.get(node.id);
+    if (!forceAll && prev && prev.pinned_by_user) {
+      result[node.id] = { x: prev.x, y: prev.y };
+    } else {
+      result[node.id] = computed.get(node.id) ?? { x: 48, y: 64 };
+    }
+  }
+  return result;
+}
+
+/**
+ * Compute aligned editorial swimlane frames for populated `metadata.zone` regions:
+ *  - Upper columns (`entry`, `core`, `external`) share equal top/bottom bounds for crisp grid symmetry.
+ *  - Bottom `crosscutting` spans the full combined horizontal width of the upper columns.
+ * Rendered inside React Flow `<ViewportPortal>` so nodes stay freely draggable.
+ */
+export function computeBlueprintZoneFrames(
+  nodes: Array<{
+    zone: NodeZone | null;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }>
+): BlueprintZoneFrame[] {
+  const byZone = new Map<NodeZone, Array<{ x: number; y: number; width: number; height: number }>>();
+  for (const item of nodes) {
+    if (!item.zone) continue;
+    const list = byZone.get(item.zone) ?? [];
+    list.push(item);
+    byZone.set(item.zone, list);
+  }
+
+  const upperZones: NodeZone[] = ["entry", "core", "external"];
+  const padX = 22;
+  const padTop = 52;
+  const padBottom = 22;
+
+  const rawUpper: BlueprintZoneFrame[] = [];
+  for (const zone of upperZones) {
+    const items = byZone.get(zone);
+    if (!items || items.length === 0) continue;
+    rawUpper.push({
+      zone,
+      minX: Math.round(Math.min(...items.map((n) => n.x)) - padX),
+      minY: Math.round(Math.min(...items.map((n) => n.y)) - padTop),
+      maxX: Math.round(Math.max(...items.map((n) => n.x + n.width)) + padX),
+      maxY: Math.round(Math.max(...items.map((n) => n.y + n.height)) + padBottom),
+      count: items.length,
+    });
+  }
+
+  // Equalize top and bottom of all upper columns for publication-grade swimlane alignment
+  const alignedMinY = rawUpper.length > 0 ? Math.min(...rawUpper.map((f) => f.minY)) : 0;
+  const alignedMaxY = rawUpper.length > 0 ? Math.max(...rawUpper.map((f) => f.maxY)) : 0;
+  const frames: BlueprintZoneFrame[] = rawUpper.map((f) => ({
+    ...f,
+    minY: alignedMinY,
+    maxY: alignedMaxY,
+  }));
+
+  const crossItems = byZone.get("crosscutting");
+  if (crossItems && crossItems.length > 0) {
+    const crossMinX = Math.round(Math.min(...crossItems.map((n) => n.x)) - padX);
+    const crossMaxX = Math.round(Math.max(...crossItems.map((n) => n.x + n.width)) + padX);
+    const spanMinX =
+      frames.length > 0 ? Math.min(crossMinX, ...frames.map((f) => f.minX)) : crossMinX;
+    const spanMaxX =
+      frames.length > 0 ? Math.max(crossMaxX, ...frames.map((f) => f.maxX)) : crossMaxX;
+    frames.push({
+      zone: "crosscutting",
+      minX: spanMinX,
+      minY: Math.round(Math.min(...crossItems.map((n) => n.y)) - 46),
+      maxX: spanMaxX,
+      maxY: Math.round(Math.max(...crossItems.map((n) => n.y + n.height)) + padBottom),
+      count: crossItems.length,
+    });
+  }
+
+  return frames;
 }
