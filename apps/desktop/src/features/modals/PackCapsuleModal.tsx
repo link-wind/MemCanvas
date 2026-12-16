@@ -200,7 +200,7 @@ export function PackCapsuleModal() {
                     className="accent-accent-primary"
                   />
                   <Badge tone={n.kind} className="shrink-0">
-                    {n.id}
+                    {t.nodeKinds[n.kind]}
                   </Badge>
                   <span className="truncate text-ink-secondary">{n.title}</span>
                 </label>
@@ -225,7 +225,7 @@ export function PackCapsuleModal() {
                     className="accent-accent-primary"
                   />
                   <Badge tone={n.kind} className="shrink-0">
-                    {n.id}
+                    {t.nodeKinds[n.kind]}
                   </Badge>
                   <span className="truncate text-ink-secondary">{n.title}</span>
                 </label>

@@ -1,8 +1,18 @@
+import { motion } from "motion/react";
 import { Trash2, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { EdgeRelation } from "../../api/types";
-import { cn, hasOpenModalOrMenu, IconButton, Input, isImeComposing } from "../../components/ui";
+import {
+  cn,
+  Disclosure,
+  FAST_TRANSITION,
+  hasOpenModalOrMenu,
+  IconButton,
+  Input,
+  isImeComposing,
+  SPRING_SNAPPY,
+} from "../../components/ui";
 import { TRANSLATIONS, type Locale } from "../../i18n/translations";
 
 interface PeerEdgeOption {
@@ -19,6 +29,8 @@ interface EdgeRelationPopoverProps {
   initialRelation?: EdgeRelation;
   initialRationale?: string;
   peerEdges?: PeerEdgeOption[];
+  /** Optional viewport-relative coordinates (inside canvas viewport) to anchor near the clicked edge. */
+  anchor?: { x: number; y: number } | null;
   onSwitchEdge?: (edgeId: string) => void;
   onSelect: (relation: EdgeRelation, rationale: string) => void;
   onDelete?: () => void;
@@ -36,6 +48,7 @@ export function EdgeRelationPopover({
   initialRelation,
   initialRationale = "",
   peerEdges,
+  anchor,
   onSwitchEdge,
   onSelect,
   onDelete,
@@ -43,6 +56,30 @@ export function EdgeRelationPopover({
 }: EdgeRelationPopoverProps) {
   const t = TRANSLATIONS[locale];
   const [rationale, setRationale] = useState(initialRationale);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const [anchoredStyle, setAnchoredStyle] = useState<{ left: number; top: number } | null>(null);
+
+  useLayoutEffect(() => {
+    if (!anchor) {
+      setAnchoredStyle(null);
+      return;
+    }
+    const el = popoverRef.current;
+    const parent = el?.offsetParent as HTMLElement | null;
+    const width = el?.offsetWidth || 308;
+    const height = el?.offsetHeight || 260;
+    const containerW = parent?.clientWidth || window.innerWidth;
+    const containerH = parent?.clientHeight || window.innerHeight;
+    const margin = 12;
+    const gap = 14;
+
+    const left = Math.max(margin, Math.min(anchor.x - width / 2, containerW - width - margin));
+    const preferBelow = anchor.y + gap + height <= containerH - margin;
+    const top = preferBelow
+      ? Math.max(margin, anchor.y + gap)
+      : Math.max(margin, Math.min(anchor.y - height - gap, containerH - height - margin));
+    setAnchoredStyle({ left: Math.round(left), top: Math.round(top) });
+  }, [anchor, peerEdges?.length]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -77,11 +114,19 @@ export function EdgeRelationPopover({
   );
 
   return (
-    <div
+    <motion.div
+      ref={popoverRef}
+      initial={{ opacity: 0, y: -6, scale: 0.98 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      transition={{ ...SPRING_SNAPPY, opacity: FAST_TRANSITION }}
       role="region"
       data-mc-overlay="true"
       aria-label={mode === "edit" ? (locale === "zh" ? "编辑连线关系" : "Edit edge") : t.edgePickerTitle}
-      className="absolute left-1/2 top-4 z-30 max-h-[calc(100%-32px)] w-[min(308px,calc(100%-24px))] -translate-x-1/2 overflow-y-auto rounded-md border border-border-default bg-surface p-3 shadow-md"
+      style={anchoredStyle ? { left: anchoredStyle.left, top: anchoredStyle.top } : undefined}
+      className={cn(
+        "absolute z-30 max-h-[calc(100%-32px)] w-[min(308px,calc(100%-24px))] overflow-y-auto rounded-md border border-border-default bg-surface p-3 shadow-md",
+        !anchoredStyle && "left-1/2 top-14 -translate-x-1/2"
+      )}
     >
       <div className="mb-2 flex items-center justify-between gap-2">
         <div className="min-w-0">
@@ -115,7 +160,7 @@ export function EdgeRelationPopover({
               className={cn(
                 "rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
                 peer.isCurrent
-                  ? "border-accent-primary bg-accent-primary text-white"
+                  ? "border-accent-primary bg-accent-primary text-accent-primary-ink"
                   : "border-border-default bg-surface text-ink-secondary hover:text-ink-primary"
               )}
             >
@@ -134,15 +179,21 @@ export function EdgeRelationPopover({
       />
 
       {renderRelations(primaryRelations)}
-      <details className="mt-2 text-xs text-ink-secondary">
-        <summary className="cursor-pointer rounded-sm py-1">
-          {locale === "zh" ? "更多关系" : "More relations"}
-          {initialRelation && secondaryRelations.includes(initialRelation) && (
-            <span className="ml-2 font-medium text-ink-primary">{t.edgeRelations[initialRelation]}</span>
-          )}
-        </summary>
+      <Disclosure
+        className="mt-2 text-xs text-ink-secondary"
+        summary={locale === "zh" ? "更多关系" : "More relations"}
+        summaryClassName="rounded-sm py-1"
+        trailing={
+          initialRelation &&
+          secondaryRelations.includes(initialRelation) && (
+            <span className="ml-2 font-medium text-ink-primary">
+              {t.edgeRelations[initialRelation]}
+            </span>
+          )
+        }
+      >
         <div className="mt-1">{renderRelations(secondaryRelations)}</div>
-      </details>
+      </Disclosure>
 
       {mode === "edit" && onDelete && (
         <div className="mt-2.5 flex justify-end border-t border-border-subtle pt-2">
@@ -156,6 +207,6 @@ export function EdgeRelationPopover({
           </button>
         </div>
       )}
-    </div>
+    </motion.div>
   );
 }

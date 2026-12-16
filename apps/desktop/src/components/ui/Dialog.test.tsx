@@ -1,6 +1,6 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import { Dialog } from "./Dialog";
 
@@ -18,7 +18,21 @@ function DialogHarness() {
   );
 }
 
+afterEach(cleanup);
+
 describe("Dialog", () => {
+  it("closes immediately from the X button and cancel when no animations are available", () => {
+    render(<DialogHarness />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Open Modal" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close dialog" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Open Modal" }));
+    fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
   it("can open, close via native close/X button, and reopen repeatedly", () => {
     render(<DialogHarness />);
 

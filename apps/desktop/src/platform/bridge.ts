@@ -19,6 +19,14 @@ export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__);
 }
 
+export function isMacTauri(): boolean {
+  return (
+    isTauriRuntime() &&
+    typeof navigator !== "undefined" &&
+    /Mac/i.test(navigator.platform || navigator.userAgent)
+  );
+}
+
 async function sidecarConnection(command: "get_server_connection" | "restart_sidecar"): Promise<ServerConnection> {
   const { invoke } = await import("@tauri-apps/api/core");
   const conn = await invoke<{ base_url: string; token: string | null }>(command);

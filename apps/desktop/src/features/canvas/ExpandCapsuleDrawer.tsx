@@ -1,7 +1,8 @@
+import { motion } from "motion/react";
 import { X } from "lucide-react";
 
 import type { ExpandResult } from "../../api/types";
-import { Badge, cn, IconButton } from "../../components/ui";
+import { Badge, cn, IconButton, FAST_TRANSITION, SPRING_SMOOTH } from "../../components/ui";
 import { TRANSLATIONS, type Locale } from "../../i18n/translations";
 
 interface ExpandCapsuleDrawerProps {
@@ -23,7 +24,10 @@ export function ExpandCapsuleDrawer({
   const nodeTitleById = new Map(expandedResult.nodes.map((n) => [n.id, n.title]));
 
   return (
-    <section
+    <motion.section
+      initial={{ opacity: 0, y: 16 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ ...SPRING_SMOOTH, opacity: FAST_TRANSITION }}
       aria-label={t.expandDrawerTitle}
       className="absolute bottom-4 left-4 right-4 z-30 flex max-h-[45%] flex-col overflow-hidden rounded-lg border border-capsule-border bg-surface shadow-md"
     >
@@ -109,6 +113,6 @@ export function ExpandCapsuleDrawer({
           </div>
         )}
       </div>
-    </section>
+    </motion.section>
   );
 }

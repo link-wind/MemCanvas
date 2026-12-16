@@ -804,3 +804,153 @@ export interface RestoreWorkspaceResponse extends WorkspaceInfo {
   repo_binding_cleared?: boolean;
   cli_overrides_cleared?: boolean;
 }
+
+export interface CompositionFinding {
+  tier: "L1" | "L2" | "L3";
+  code: string;
+  severity: "warning" | "error";
+  message: string;
+  capsule_ids: string[];
+  node_ids: string[];
+  details: Record<string, unknown>;
+}
+
+export type CompileBucketName =
+  | "header_and_conflicts"
+  | "pinned"
+  | "caveats_and_conflicts"
+  | "decisions_and_modules"
+  | "capsules"
+  | "evidence_and_artifacts"
+  | "relations_and_hints";
+
+export interface BudgetBucketUsage {
+  bucket: CompileBucketName;
+  tokens: number;
+  item_count: number;
+  floor_tokens: number;
+}
+
+export interface NodeCompileDecision {
+  node_ref: string;
+  node_id: string;
+  title: string;
+  kind: NodeKind;
+  bucket: string;
+  tokens: number;
+  score: number;
+  decision: "included" | "omitted";
+  reason: string;
+}
+
+export interface RoutedCanvasScore {
+  canvas_id: string;
+  title: string;
+  score: number;
+  allocated_budget: number;
+  reason: string;
+}
+
+export interface ExpansionHintModel {
+  capsule_id: string;
+  capsule_node_id: string;
+  matched_terms: string[];
+  candidate_node_ids: string[];
+  reason: string;
+}
+
+export interface CompilationReport {
+  routed_canvases: RoutedCanvasScore[];
+  buckets: BudgetBucketUsage[];
+  node_decisions: NodeCompileDecision[];
+  composition_findings: CompositionFinding[];
+  cache_hit: boolean;
+}
+
+export interface CompiledContextResponse {
+  canvas_id: string;
+  token_budget: number;
+  estimated_tokens: number;
+  text: string;
+  included_refs: string[];
+  omitted_refs: string[];
+  expansion_hints: ExpansionHintModel[];
+  warnings: string[];
+  report?: CompilationReport | null;
+}
+
+export interface CompileContextRequest {
+  query?: string;
+  token_budget?: number;
+  enable_edges?: boolean;
+  enable_expansion_hints?: boolean;
+  enable_semantic?: boolean;
+  focused_node_ids?: string[];
+  pinned_node_ids?: string[];
+  include_proposed?: boolean;
+  use_cache?: boolean;
+  actor_id?: string;
+}
+
+export interface ValidateCompositionRequest {
+  enable_semantic_review?: boolean;
+  provider?: string | null;
+  model?: string;
+  actor_id?: string;
+}
+
+export interface ValidateCompositionResponse {
+  canvas_id: string;
+  semantic_review_enabled: boolean;
+  finding_count: number;
+  findings: CompositionFinding[];
+}
+
+export interface MemoryProposalMatch {
+  node_id: string;
+  title: string;
+  kind: NodeKind;
+  score: number;
+  match_reason: string;
+}
+
+export interface MemoryProposalItem {
+  staged_node_id: string;
+  kind: NodeKind;
+  title: string;
+  content: string;
+  recommended_action: "create" | "update" | "supersedes";
+  target_node_id: string | null;
+  staged_edge_id: string | null;
+  matches: MemoryProposalMatch[];
+}
+
+export interface MemoryProposal {
+  proposal_id: string;
+  canvas_id: string;
+  actor_id: string;
+  status: "pending" | "accepted" | "rejected";
+  working_rev: number;
+  items: MemoryProposalItem[];
+  created_at: string;
+}
+
+export interface MemoryMaintenanceFinding {
+  code:
+    | "UNARCHIVED_SUPERSEDED"
+    | "STALE_CODE_REF"
+    | "MISSING_CODE_REF"
+    | "OUTDATED_CAPSULE_IMPORT";
+  severity: "warning" | "error";
+  node_ids: string[];
+  message: string;
+  suggested_action: string;
+  details: Record<string, unknown>;
+}
+
+export interface MemoryMaintenanceReport {
+  canvas_id: string;
+  working_rev: number;
+  finding_count: number;
+  findings: MemoryMaintenanceFinding[];
+}

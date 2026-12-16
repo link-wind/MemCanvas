@@ -16,6 +16,7 @@ interface ModalState {
   workspaceTreeModalOpen: boolean;
   driftSyncCanvasId: string | null;
   diffCapsulePair: [string, string] | null;
+  shortcutsModalOpen: boolean;
 
   openPackModal: () => void;
   closePackModal: () => void;
@@ -33,6 +34,9 @@ interface ModalState {
   closeDriftSyncPanel: () => void;
   openDiffModal: (leftCapsuleId: string, rightCapsuleId: string) => void;
   closeDiffModal: () => void;
+  openShortcutsModal: () => void;
+  closeShortcutsModal: () => void;
+  toggleShortcutsModal: () => void;
 }
 
 export const useModalStore = create<ModalState>((set) => ({
@@ -49,6 +53,7 @@ export const useModalStore = create<ModalState>((set) => ({
   workspaceTreeModalOpen: false,
   driftSyncCanvasId: null,
   diffCapsulePair: null,
+  shortcutsModalOpen: false,
 
   openPackModal: () => set({ packModalOpen: true }),
   closePackModal: () => set({ packModalOpen: false }),
@@ -67,4 +72,7 @@ export const useModalStore = create<ModalState>((set) => ({
   closeDriftSyncPanel: () => set({ driftSyncCanvasId: null }),
   openDiffModal: (a, b) => set({ diffCapsulePair: [a, b] }),
   closeDiffModal: () => set({ diffCapsulePair: null }),
+  openShortcutsModal: () => set({ shortcutsModalOpen: true }),
+  closeShortcutsModal: () => set({ shortcutsModalOpen: false }),
+  toggleShortcutsModal: () => set((s) => ({ shortcutsModalOpen: !s.shortcutsModalOpen })),
 }));

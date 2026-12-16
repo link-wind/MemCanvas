@@ -24,10 +24,51 @@ import type {
 } from "../api/types";
 import type { Locale } from "../i18n/translations";
 import { buildCanvasHierarchyTree } from "../components/canvasHierarchy";
+import {
+  applyThemeToDocument,
+  computeTwoStateToggleNext,
+  getSystemTheme,
+  readStoredThemePreference,
+  transitionThemeChange,
+  type ResolvedTheme,
+  type ThemePreference,
+} from "../components/ui/theme";
 import { getSecret, getServerConnection, isTauriRuntime, restartSidecar } from "../platform/bridge";
 import { useCanvasStore } from "./useCanvasStore";
 
 export const SINGLE_SIDEBAR_WIDTH = 1180;
+export const DEFAULT_LEFT_SIDEBAR_WIDTH = 264;
+export const MIN_LEFT_SIDEBAR_WIDTH = 216;
+export const MAX_LEFT_SIDEBAR_WIDTH = 420;
+export const DEFAULT_RIGHT_SIDEBAR_WIDTH = 396;
+export const MIN_RIGHT_SIDEBAR_WIDTH = 320;
+export const MAX_RIGHT_SIDEBAR_WIDTH = 640;
+
+const LEFT_WIDTH_KEY = "mc:leftSidebarWidth";
+const RIGHT_WIDTH_KEY = "mc:rightSidebarWidth";
+
+function readStoredWidth(key: string, fallback: number, min: number, max: number): number {
+  if (typeof window === "undefined") return fallback;
+  try {
+    const raw = window.localStorage?.getItem(key);
+    if (!raw) return fallback;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return fallback;
+    return Math.max(min, Math.min(max, Math.round(parsed)));
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStoredWidth(key: string, width: number): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage?.setItem(key, String(width));
+  } catch {
+    // Ignore storage quota or private-mode restrictions.
+  }
+}
+
 const narrowWindow = () => typeof window !== "undefined" && window.innerWidth < SINGLE_SIDEBAR_WIDTH;
 
 interface WorkspaceState {
@@ -48,20 +89,31 @@ interface WorkspaceState {
   discoveringCodingAgents: boolean;
   preferredCodingAgent: CodingAgentId;
   locale: Locale;
+  themePreference: ThemePreference;
+  systemTheme: ResolvedTheme;
   leftSidebarOpen: boolean;
+  leftSidebarWidth: number;
   leftTab: "canvases" | "assets";
   rightSidebarOpen: boolean;
+  rightSidebarWidth: number;
   showMiniMap: boolean;
   toasts: ToastItem[];
 
   setWsConnected: (connected: boolean, api: MemCanvasApiClient) => void;
   syncSidebarWidth: () => void;
   toggleLocale: () => void;
+  setThemePreference: (pref: ThemePreference, origin?: { x: number; y: number }) => void;
+  toggleThemeQuick: (origin?: { x: number; y: number }) => void;
+  syncThemeFromEnvironment: () => void;
   toggleLeftSidebar: () => void;
   setLeftSidebarOpen: (open: boolean) => void;
+  setLeftSidebarWidth: (width: number) => void;
+  resetLeftSidebarWidth: () => void;
   setLeftTab: (tab: "canvases" | "assets") => void;
   toggleRightSidebar: () => void;
   setRightSidebarOpen: (open: boolean) => void;
+  setRightSidebarWidth: (width: number) => void;
+  resetRightSidebarWidth: () => void;
   toggleMiniMap: () => void;
   pushToast: (message: string, tone?: ToastTone) => void;
   dismissToast: (id: string) => void;
@@ -119,9 +171,23 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   discoveringCodingAgents: false,
   preferredCodingAgent: "claude",
   locale: "zh",
+  themePreference: readStoredThemePreference(),
+  systemTheme: getSystemTheme(),
   leftSidebarOpen: true,
+  leftSidebarWidth: readStoredWidth(
+    LEFT_WIDTH_KEY,
+    DEFAULT_LEFT_SIDEBAR_WIDTH,
+    MIN_LEFT_SIDEBAR_WIDTH,
+    MAX_LEFT_SIDEBAR_WIDTH
+  ),
   leftTab: "canvases",
   rightSidebarOpen: true,
+  rightSidebarWidth: readStoredWidth(
+    RIGHT_WIDTH_KEY,
+    DEFAULT_RIGHT_SIDEBAR_WIDTH,
+    MIN_RIGHT_SIDEBAR_WIDTH,
+    MAX_RIGHT_SIDEBAR_WIDTH
+  ),
   showMiniMap: false,
   toasts: [],
 
@@ -163,12 +229,44 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       locale: state.locale === "zh" ? "en" : "zh",
     })),
 
+  setThemePreference: (themePreference, origin) => {
+    const apply = () => {
+      applyThemeToDocument(themePreference);
+      set({ themePreference, systemTheme: getSystemTheme() });
+    };
+    transitionThemeChange(apply, origin);
+  },
+
+  toggleThemeQuick: (origin) => {
+    const systemTheme = getSystemTheme();
+    const next = computeTwoStateToggleNext(get().themePreference, systemTheme);
+    get().setThemePreference(next, origin);
+  },
+
+  syncThemeFromEnvironment: () => {
+    const pref = readStoredThemePreference();
+    const systemTheme = getSystemTheme();
+    applyThemeToDocument(pref, { persist: false });
+    set({ themePreference: pref, systemTheme });
+  },
+
   toggleLeftSidebar: () => get().setLeftSidebarOpen(!get().leftSidebarOpen),
 
   setLeftSidebarOpen: (leftSidebarOpen) => set({
     leftSidebarOpen,
     ...(leftSidebarOpen && narrowWindow() ? { rightSidebarOpen: false } : {}),
   }),
+
+  setLeftSidebarWidth: (width) => {
+    const clamped = Math.max(MIN_LEFT_SIDEBAR_WIDTH, Math.min(MAX_LEFT_SIDEBAR_WIDTH, Math.round(width)));
+    writeStoredWidth(LEFT_WIDTH_KEY, clamped);
+    set({ leftSidebarWidth: clamped });
+  },
+
+  resetLeftSidebarWidth: () => {
+    writeStoredWidth(LEFT_WIDTH_KEY, DEFAULT_LEFT_SIDEBAR_WIDTH);
+    set({ leftSidebarWidth: DEFAULT_LEFT_SIDEBAR_WIDTH });
+  },
 
   setLeftTab: (leftTab) => set({ leftTab }),
 
@@ -178,6 +276,17 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     rightSidebarOpen,
     ...(rightSidebarOpen && narrowWindow() ? { leftSidebarOpen: false } : {}),
   }),
+
+  setRightSidebarWidth: (width) => {
+    const clamped = Math.max(MIN_RIGHT_SIDEBAR_WIDTH, Math.min(MAX_RIGHT_SIDEBAR_WIDTH, Math.round(width)));
+    writeStoredWidth(RIGHT_WIDTH_KEY, clamped);
+    set({ rightSidebarWidth: clamped });
+  },
+
+  resetRightSidebarWidth: () => {
+    writeStoredWidth(RIGHT_WIDTH_KEY, DEFAULT_RIGHT_SIDEBAR_WIDTH);
+    set({ rightSidebarWidth: DEFAULT_RIGHT_SIDEBAR_WIDTH });
+  },
 
   toggleMiniMap: () => set((state) => ({ showMiniMap: !state.showMiniMap })),
 

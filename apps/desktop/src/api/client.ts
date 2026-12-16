@@ -15,6 +15,8 @@ import type {
   CodeSymbolsImpactResponse,
   CodingAgentsResponse,
   CodingPreferences,
+  CompileContextRequest,
+  CompiledContextResponse,
   ConfigureProviderRequest,
   CodingRunRequest,
   CorpusSearchHit,
@@ -27,6 +29,8 @@ import type {
   ImportRepoResponse,
   InitFromRepoRequest,
   InitFromRepoResponse,
+  MemoryMaintenanceReport,
+  MemoryProposal,
   NodeKind,
   NodeModel,
   NodeProgress,
@@ -43,6 +47,8 @@ import type {
   ServerEvent,
   SyncDriftRequest,
   TraceImpactResult,
+  ValidateCompositionRequest,
+  ValidateCompositionResponse,
   ViewStateModel,
   WorkspaceArtifactItem,
   WorkspaceInfo,
@@ -665,9 +671,60 @@ export class MemCanvasApiClient {
     });
   }
 
+  compileCanvasContext(
+    canvasId: string,
+    payload: CompileContextRequest
+  ): Promise<CompiledContextResponse> {
+    return this.request(`/api/canvases/${encodeURIComponent(canvasId)}/compile`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  routeCompileWorkspace(
+    payload: CompileContextRequest & { max_canvases?: number }
+  ): Promise<CompiledContextResponse> {
+    return this.request("/api/workspace/route-compile", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  validateCanvasComposition(
+    canvasId: string,
+    payload: ValidateCompositionRequest = {}
+  ): Promise<ValidateCompositionResponse> {
+    return this.request(`/api/canvases/${encodeURIComponent(canvasId)}/validate-composition`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  listCanvasProposals(canvasId: string): Promise<{ canvas_id: string; proposals: MemoryProposal[] }> {
+    return this.request(`/api/canvases/${encodeURIComponent(canvasId)}/proposals`);
+  }
+
+  reviewCanvasProposal(
+    canvasId: string,
+    proposalId: string,
+    payload: { decision: "accept" | "reject"; expected_rev: number; actor_id?: string }
+  ): Promise<Record<string, unknown>> {
+    return this.request(
+      `/api/canvases/${encodeURIComponent(canvasId)}/proposals/${encodeURIComponent(proposalId)}/review`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    );
+  }
+
+  getCanvasMaintenance(canvasId: string): Promise<MemoryMaintenanceReport> {
+    return this.request(`/api/canvases/${encodeURIComponent(canvasId)}/maintenance`);
+  }
+
   /**
    * Connect to real-time WebSocket EventBus with exponential backoff reconnect
-   * (1s -> 2s -> 4s -> 8s -> max 15s) and clean teardown.
+   * (1s -> 2s -> 4s -> 8s -> max 15s), since_seq resumption, and clean teardown.
    */
   connectEvents(
     onEvent: (ev: ServerEvent) => void,
@@ -675,15 +732,25 @@ export class MemCanvasApiClient {
     onReconnect?: () => void
   ): () => void {
     const wsBase = this.conn.baseUrl.replace(/^http/, "ws");
-    const q = this.conn.token ? `?token=${encodeURIComponent(this.conn.token)}` : "";
-    const url = `${wsBase}/ws/events${q}`;
 
     let ws: WebSocket | null = null;
     let disposed = false;
     let hasConnectedOnce = false;
+    let lastSeenSeq: number | null = null;
     let backoffMs = 1000;
     let reconnectTimer: number | null = null;
     let pingTimer: number | null = null;
+
+    const buildWsUrl = (includeSinceSeq: boolean): string => {
+      const params: string[] = [];
+      if (this.conn.token) {
+        params.push(`token=${encodeURIComponent(this.conn.token)}`);
+      }
+      if (includeSinceSeq && lastSeenSeq !== null) {
+        params.push(`since_seq=${lastSeenSeq}`);
+      }
+      return `${wsBase}/ws/events${params.length ? `?${params.join("&")}` : ""}`;
+    };
 
     const clearTimers = () => {
       if (reconnectTimer !== null) {
@@ -698,7 +765,7 @@ export class MemCanvasApiClient {
 
     const connect = () => {
       if (disposed) return;
-      ws = new WebSocket(url);
+      ws = new WebSocket(buildWsUrl(hasConnectedOnce));
 
       ws.onopen = () => {
         if (disposed) return;
@@ -720,6 +787,9 @@ export class MemCanvasApiClient {
         if (disposed) return;
         try {
           const parsed = JSON.parse(String(evt.data)) as ServerEvent;
+          if (typeof parsed.seq === "number" && (lastSeenSeq === null || parsed.seq > lastSeenSeq)) {
+            lastSeenSeq = parsed.seq;
+          }
           if (parsed.event_type !== "pong") {
             onEvent(parsed);
           }

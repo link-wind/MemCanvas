@@ -11,6 +11,7 @@ interface MarkdownViewProps {
   content: string;
   nodes?: NodeModel[];
   onFocusNode?: (nodeId: string) => void;
+  onHoverNode?: (nodeId: string | null) => void;
   className?: string;
 }
 
@@ -75,6 +76,7 @@ export function MarkdownView({
   content,
   nodes = [],
   onFocusNode,
+  onHoverNode,
   className,
 }: MarkdownViewProps) {
   const processed = useMemo(
@@ -150,7 +152,12 @@ export function MarkdownView({
               return (
                 <button
                   type="button"
-                  onClick={() => onFocusNode(matchedNode.id)}
+                  onMouseEnter={() => onHoverNode?.(matchedNode.id)}
+                  onMouseLeave={() => onHoverNode?.(null)}
+                  onClick={() => {
+                    onHoverNode?.(null);
+                    onFocusNode(matchedNode.id);
+                  }}
                   title={`${matchedNode.title} (${matchedNode.id})`}
                   className="mx-0.5 inline-flex items-center gap-1 rounded-sm border border-border-default bg-evidence-bg px-1.5 py-0.5 align-baseline text-xs font-medium text-accent-link transition-colors hover:border-accent-link hover:bg-surface-active cursor-pointer"
                 >
@@ -177,7 +184,12 @@ export function MarkdownView({
               return (
                 <button
                   type="button"
-                  onClick={() => onFocusNode?.(nodeId)}
+                  onMouseEnter={() => onHoverNode?.(nodeId)}
+                  onMouseLeave={() => onHoverNode?.(null)}
+                  onClick={() => {
+                    onHoverNode?.(null);
+                    onFocusNode?.(nodeId);
+                  }}
                   title={nodeId}
                   className="mx-0.5 inline-flex items-center gap-1 rounded-sm border border-border-default bg-evidence-bg px-1.5 py-0.5 align-baseline text-xs font-medium text-accent-link transition-colors hover:border-accent-link hover:bg-surface-active cursor-pointer"
                 >

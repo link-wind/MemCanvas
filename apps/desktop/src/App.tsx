@@ -5,12 +5,20 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { LeftSidebar } from "./components/LeftSidebar";
 import { ToastStack } from "./components/ToastStack";
 import { TopBar } from "./components/TopBar";
-import { Button, EmptyState, hasOpenModalOrMenu, isImeComposing } from "./components/ui";
+import {
+  Button,
+  EmptyState,
+  hasOpenModalOrMenu,
+  isEditableTarget,
+  isImeComposing,
+  THEME_STORAGE_KEY,
+} from "./components/ui";
 import { CanvasBoard } from "./features/canvas/CanvasBoard";
 import { RightInspector } from "./features/inspector/RightInspector";
 import { CapsuleDiffModal } from "./features/modals/CapsuleDiffModal";
 import { CommandPalette } from "./features/modals/CommandPalette";
 import { CreateCanvasModal } from "./features/modals/CreateCanvasModal";
+import { KeyboardShortcutsModal } from "./features/modals/KeyboardShortcutsModal";
 import { PackCapsuleModal } from "./features/modals/PackCapsuleModal";
 import { QuickAddNodeModal } from "./features/modals/QuickAddNodeModal";
 import { SettingsModal } from "./features/modals/SettingsModal";
@@ -31,6 +39,7 @@ export function App() {
   const bootstrap = useWorkspaceStore((s) => s.bootstrap);
   const setWsConnected = useWorkspaceStore((s) => s.setWsConnected);
   const syncSidebarWidth = useWorkspaceStore((s) => s.syncSidebarWidth);
+  const syncThemeFromEnvironment = useWorkspaceStore((s) => s.syncThemeFromEnvironment);
   const gitBound = useWorkspaceStore((s) => Boolean(s.repoStatus?.bound && s.repoStatus.is_git_repo !== false));
 
   const activeCanvasId = useCanvasStore((s) => s.activeCanvasId);
@@ -46,6 +55,7 @@ export function App() {
   const openCommandPalette = useModalStore((s) => s.openCommandPalette);
   const openWorkspaceModal = useModalStore((s) => s.openWorkspaceModal);
   const openCreateCanvasModal = useModalStore((s) => s.openCreateCanvasModal);
+  const toggleShortcutsModal = useModalStore((s) => s.toggleShortcutsModal);
 
   const t = TRANSLATIONS[locale];
   const zh = locale === "zh";
@@ -53,6 +63,27 @@ export function App() {
   useEffect(() => {
     document.documentElement.lang = locale === "zh" ? "zh-CN" : "en";
   }, [locale]);
+
+  // Keep OS color-scheme changes & cross-tab localStorage overrides synchronized (Modern Web Guidance).
+  useEffect(() => {
+    syncThemeFromEnvironment();
+    const media =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-color-scheme: dark)")
+        : null;
+    const onMediaChange = () => syncThemeFromEnvironment();
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === null || ev.key === THEME_STORAGE_KEY) {
+        syncThemeFromEnvironment();
+      }
+    };
+    media?.addEventListener?.("change", onMediaChange);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      media?.removeEventListener?.("change", onMediaChange);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [syncThemeFromEnvironment]);
 
   useEffect(() => {
     void bootstrap();
@@ -115,6 +146,21 @@ export function App() {
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         openCommandPalette();
+      } else if (
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.defaultPrevented &&
+        !isImeComposing(e) &&
+        !isEditableTarget(e.target) &&
+        !hasOpenModalOrMenu() &&
+        !document.querySelector("[data-mc-overlay='true']") &&
+        (e.key === "[" || e.key === "]" || e.key === "?")
+      ) {
+        e.preventDefault();
+        if (e.key === "[") useWorkspaceStore.getState().toggleLeftSidebar();
+        else if (e.key === "]") useWorkspaceStore.getState().toggleRightSidebar();
+        else if (e.key === "?") toggleShortcutsModal();
       } else if (e.key === "Escape") {
         if (
           e.defaultPrevented ||
@@ -142,7 +188,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [openCommandPalette, cancelLinkMode, clearImpact, clearExpandedResult]);
+  }, [openCommandPalette, toggleShortcutsModal, cancelLinkMode, clearImpact, clearExpandedResult]);
 
   return (
     <div className="flex h-screen w-full flex-col overflow-hidden bg-surface text-ink-primary">
@@ -225,6 +271,7 @@ export function App() {
       <WorkspaceTreeModal />
       <CapsuleDiffModal />
       <CommandPalette />
+      <KeyboardShortcutsModal />
 
       <ToastStack />
     </div>

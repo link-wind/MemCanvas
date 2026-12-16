@@ -2,7 +2,7 @@ import { useState } from "react";
 
 import type { ImportRepoRequest, InitFromRepoResponse } from "../../api/types";
 import { buildCanvasHierarchyTree } from "../../components/canvasHierarchy";
-import { Button, Dialog, Input, SelectMenu } from "../../components/ui";
+import { Button, Dialog, Disclosure, Input, SelectMenu } from "../../components/ui";
 import { findLocalWorkspace, isTauriRuntime, pickWorkspaceFolder } from "../../platform/bridge";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import { useInspectorStore } from "../../stores/useInspectorStore";
@@ -179,8 +179,11 @@ function ProjectForm({ advancedOpen, close, zh }: {
         </div>
       </form>
 
-      <details className="border-t border-border-subtle pt-3">
-        <summary className="cursor-pointer rounded-sm text-sm font-medium text-ink-secondary">{t("新建空白项目", "New Blank Project")}</summary>
+      <Disclosure
+        className="border-t border-border-subtle pt-3"
+        summary={t("新建空白项目", "New Blank Project")}
+        summaryClassName="rounded-sm text-sm font-medium text-ink-secondary"
+      >
         <form className="mt-2 flex gap-2" onSubmit={(event) => { event.preventDefault(); void createBlank(); }}>
           <Input aria-label={t("项目名称", "Project name")} placeholder={t("项目名称", "Project name")} value={blankName}
             onChange={(event) => setBlankName(event.target.value)} disabled={submitting} className="min-w-0 flex-1" />
@@ -188,10 +191,14 @@ function ProjectForm({ advancedOpen, close, zh }: {
             {t("创建", "Create")}
           </Button>
         </form>
-      </details>
+      </Disclosure>
 
-      <details open={advancedOpen || undefined} className="border-t border-border-subtle pt-3">
-        <summary className="cursor-pointer rounded-sm text-xs font-medium text-ink-secondary">{t("高级", "Advanced")}</summary>
+      <Disclosure
+        open={advancedOpen || undefined}
+        className="border-t border-border-subtle pt-3"
+        summary={t("高级", "Advanced")}
+        summaryClassName="rounded-sm text-xs font-medium text-ink-secondary"
+      >
         <fieldset disabled={submitting} className="mt-3 min-w-0 space-y-3 border-0 p-0">
           <div className="flex flex-wrap items-center gap-2">
             <SelectMenu ariaLabel={t("工作区存放位置", "Workspace location")} value={strategy} onSelect={setStrategy} options={[
@@ -254,7 +261,7 @@ function ProjectForm({ advancedOpen, close, zh }: {
             </div>
           )}
         </fieldset>
-      </details>
+      </Disclosure>
       {submitting && <p role="status" className="m-0 text-xs text-ink-secondary">{t("正在处理…", "Working…")}</p>}
       {error && <p role="alert" className="m-0 break-words text-xs text-danger-ink">{error}</p>}
     </div>

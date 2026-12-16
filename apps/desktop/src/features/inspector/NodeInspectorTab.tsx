@@ -81,6 +81,7 @@ export function NodeInspectorTab() {
   const selectedNodeId = useCanvasStore((s) => s.selectedNodeId);
   const focusTitleToken = useCanvasStore((s) => s.focusTitleToken);
   const setSelectedNodeId = useCanvasStore((s) => s.setSelectedNodeId);
+  const setHoveredNodeId = useCanvasStore((s) => s.setHoveredNodeId);
   const archiveNode = useCanvasStore((s) => s.archiveNode);
   const importCapsule = useCanvasStore((s) => s.importCapsule);
   const attachNodeArtifact = useCanvasStore((s) => s.attachNodeArtifact);
@@ -385,9 +386,9 @@ export function NodeInspectorTab() {
             </button>
           </div>
         )}
-        {/* Core Role, Progress, Title & Body */}
-        <section className="space-y-3 px-4 py-3.5">
-          {selectedNode.kind === "capsule" ? (
+        {/* Document-First Title & Description, followed by Linear-Style Property Table */}
+        <section className="space-y-3.5 px-4 py-3.5">
+          {selectedNode.kind === "capsule" && (
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <Badge tone="capsule">
@@ -439,7 +440,7 @@ export function NodeInspectorTab() {
                         );
                       }
                     }}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-sm bg-accent-primary px-2 py-1 text-xs font-semibold text-white hover:bg-accent-primary-hover cursor-pointer disabled:opacity-50"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-sm bg-accent-primary px-2 py-1 text-xs font-semibold text-accent-primary-ink hover:bg-accent-primary-hover cursor-pointer disabled:opacity-50"
                   >
                     <RefreshCw size={11} aria-hidden="true" />
                     <span>
@@ -451,69 +452,38 @@ export function NodeInspectorTab() {
                 </div>
               )}
             </div>
-          ) : isReplay ? (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Badge tone={selectedNode.kind}>{t.nodeKinds[selectedNode.kind]}</Badge>
-              {selectedNode.progress && (
-                <Badge tone="neutral">{t.nodeProgress[selectedNode.progress]}</Badge>
-              )}
-              {currentZone && (
-                <Badge tone="neutral">{currentZone.toUpperCase()}</Badge>
-              )}
-            </div>
-          ) : (
-            <div className="space-y-2">
-              <NodeKindPicker
-                key={selectedNode.id}
-                locale={locale}
-                kind={editKind}
-                onChange={(kind) => edit("kind", kind, true)}
-              />
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <SelectMenu
-                    ariaLabel="Progress"
-                    value={editProgress}
-                    options={progressOptions}
-                    onSelect={(p) => edit("progress", p || null, true)}
-                    size="sm"
-                    variant="subtle"
-                  />
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void toggleNodePinToContext(selectedNode.id)}
-                    title={
-                      locale === "zh"
-                        ? "固定到 Agent 常驻上下文"
-                        : "Pin node into permanent Agent context"
-                    }
-                    className={cn(
-                      "inline-flex items-center gap-1 rounded-sm px-2 py-1 text-xs font-medium transition-colors cursor-pointer",
-                      isPinnedToContext
-                        ? "bg-evidence-bg text-accent-link"
-                        : "text-ink-muted hover:bg-surface-subtle hover:text-ink-primary"
-                    )}
-                  >
-                    <Pin size={12} aria-hidden="true" />
-                    <span>{locale === "zh" ? (isPinnedToContext ? "已常驻" : "常驻") : isPinnedToContext ? "Pinned" : "Pin"}</span>
-                  </button>
-
-                  {!showSourceField && (
-                    <button
-                      type="button"
-                      onClick={() => setShowSourceField(true)}
-                      className="text-xs font-medium text-ink-muted transition-colors hover:text-ink-primary cursor-pointer"
-                    >
-                      + {locale === "zh" ? "出处" : "Source"}
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
           )}
+
+          {/* Primary Document Surface: Title & Description right at the top */}
+          <div className="space-y-1.5">
+            <label htmlFor="node-insp-title" className="sr-only">
+              {t.fieldTitle}
+            </label>
+            <input
+              ref={titleInputRef}
+              id="node-insp-title"
+              value={isReplay ? selectedNode.title : editTitle}
+              readOnly={isReplay || selectedNode.kind === "capsule"}
+              onChange={(e) => edit("title", e.target.value)}
+              onBlur={flush}
+              placeholder={t.nodeTitlePlaceholder}
+              className="w-[calc(100%+12px)] -mx-1.5 rounded-sm border border-transparent bg-transparent px-1.5 py-1 text-[16px] leading-snug font-semibold tracking-[-0.01em] text-ink-primary transition-colors hover:bg-surface-subtle focus:border-border-default focus:bg-surface read-only:cursor-default read-only:hover:bg-transparent"
+            />
+
+            <label htmlFor="node-insp-content" className="sr-only">
+              {t.fieldContent}
+            </label>
+            <textarea
+              id="node-insp-content"
+              rows={3}
+              value={isReplay ? selectedNode.content : editContent}
+              readOnly={isReplay || selectedNode.kind === "capsule"}
+              onChange={(e) => edit("content", e.target.value)}
+              onBlur={flush}
+              placeholder={locale === "zh" ? "补充说明、设计约束或接口约定..." : "Add notes, constraints, or contracts..."}
+              className="w-[calc(100%+12px)] -mx-1.5 resize-y rounded-sm border border-transparent bg-transparent px-1.5 py-1 text-[13.5px] leading-relaxed text-ink-secondary transition-colors hover:bg-surface-subtle focus:border-border-default focus:bg-surface read-only:cursor-default read-only:hover:bg-transparent"
+            />
+          </div>
 
           {!isReplay && (saveState === "conflict" || saveState === "error" || saveState === "invalid") && (
             <div className="space-y-2 rounded-sm border border-warning-border bg-warning-bg p-2.5 text-xs text-warning-ink">
@@ -533,121 +503,178 @@ export function NodeInspectorTab() {
             </div>
           )}
 
-          {!isReplay && (
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-              <SelectMenu
-                ariaLabel="Blueprint Zone"
-                value={currentZone}
-                options={zoneOptions}
-                onSelect={(z) => void updateNodeMetadata(selectedNode.id, { zone: z || null })}
-                size="sm"
-                variant="subtle"
-              />
-              <button
-                type="button"
-                onClick={() =>
-                  void updateNodeMetadata(selectedNode.id, {
-                    extension_point: hasExtensionPoint ? null : true,
-                  })
-                }
-                className={cn(
-                  "inline-flex h-7 items-center gap-1 rounded-sm border px-2 text-xs font-medium transition-colors cursor-pointer",
-                  hasExtensionPoint
-                    ? "border-dashed border-warning-border bg-warning-bg text-warning-ink"
-                    : "border-border-subtle bg-surface-subtle text-ink-muted hover:text-ink-primary"
+          {/* Linear-Style Compact Property Table */}
+          {isReplay ? (
+            <div className="flex flex-wrap items-center gap-1.5 border-t border-border-subtle pt-3">
+              <Badge tone={selectedNode.kind}>{t.nodeKinds[selectedNode.kind]}</Badge>
+              {selectedNode.progress && (
+                <Badge tone="neutral">{t.nodeProgress[selectedNode.progress]}</Badge>
+              )}
+              {currentZone && (
+                <Badge tone="neutral">{currentZone.toUpperCase()}</Badge>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-2.5 border-t border-border-subtle pt-3">
+              {selectedNode.kind !== "capsule" && (
+                <NodeKindPicker
+                  key={selectedNode.id}
+                  locale={locale}
+                  kind={editKind}
+                  onChange={(kind) => edit("kind", kind, true)}
+                />
+              )}
+
+              <dl className="m-0 space-y-2 text-xs">
+                {selectedNode.kind !== "capsule" && (
+                  <div className="grid grid-cols-[64px_minmax(0,1fr)] items-center gap-2">
+                    <dt className="font-medium text-ink-muted">{locale === "zh" ? "状态" : "Status"}</dt>
+                    <dd className="m-0 flex items-center gap-1.5">
+                      <SelectMenu
+                        ariaLabel="Progress"
+                        value={editProgress}
+                        options={progressOptions}
+                        onSelect={(p) => edit("progress", p || null, true)}
+                        size="xs"
+                        variant="subtle"
+                      />
+                    </dd>
+                  </div>
                 )}
-              >
-                <Plug size={12} aria-hidden="true" />
-                <span>
-                  {locale === "zh"
-                    ? hasExtensionPoint
-                      ? "已标扩展点"
-                      : "标为扩展点"
-                    : hasExtensionPoint
-                      ? "Ext Point"
-                      : "Mark Ext Point"}
-                </span>
-              </button>
+
+                <div className="grid grid-cols-[64px_minmax(0,1fr)] items-center gap-2">
+                  <dt className="font-medium text-ink-muted">{locale === "zh" ? "分区" : "Zone"}</dt>
+                  <dd className="m-0 flex items-center gap-1.5">
+                    <SelectMenu
+                      ariaLabel="Blueprint Zone"
+                      value={currentZone}
+                      options={zoneOptions}
+                      onSelect={(z) => void updateNodeMetadata(selectedNode.id, { zone: z || null })}
+                      size="xs"
+                      variant="subtle"
+                    />
+                  </dd>
+                </div>
+
+                <div className="grid grid-cols-[64px_minmax(0,1fr)] items-center gap-2">
+                  <dt className="font-medium text-ink-muted">{locale === "zh" ? "标记" : "Flags"}</dt>
+                  <dd className="m-0 flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      aria-pressed={isPinnedToContext}
+                      onClick={() => void toggleNodePinToContext(selectedNode.id)}
+                      title={
+                        locale === "zh"
+                          ? "固定到 Agent 常驻上下文"
+                          : "Pin node into permanent Agent context"
+                      }
+                      className={cn(
+                        "inline-flex h-7 items-center gap-1 rounded-sm border px-2 text-xs font-medium transition-colors cursor-pointer",
+                        isPinnedToContext
+                          ? "border-accent-link/30 bg-evidence-bg text-accent-link"
+                          : "border-border-subtle bg-surface-subtle text-ink-muted hover:text-ink-primary"
+                      )}
+                    >
+                      <Pin size={12} aria-hidden="true" />
+                      <span>{locale === "zh" ? (isPinnedToContext ? "已常驻" : "常驻") : isPinnedToContext ? "Pinned" : "Pin"}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      aria-pressed={hasExtensionPoint}
+                      onClick={() =>
+                        void updateNodeMetadata(selectedNode.id, {
+                          extension_point: hasExtensionPoint ? null : true,
+                        })
+                      }
+                      className={cn(
+                        "inline-flex h-7 items-center gap-1 rounded-sm border px-2 text-xs font-medium transition-colors cursor-pointer",
+                        hasExtensionPoint
+                          ? "border-dashed border-warning-border bg-warning-bg text-warning-ink"
+                          : "border-border-subtle bg-surface-subtle text-ink-muted hover:text-ink-primary"
+                      )}
+                    >
+                      <Plug size={12} aria-hidden="true" />
+                      <span>
+                        {locale === "zh"
+                          ? hasExtensionPoint
+                            ? "已标扩展点"
+                            : "扩展点"
+                          : hasExtensionPoint
+                            ? "Ext Point"
+                            : "Ext Point"}
+                      </span>
+                    </button>
+
+                    {selectedNode.kind !== "capsule" && !showSourceField && (
+                      <button
+                        type="button"
+                        onClick={() => setShowSourceField(true)}
+                        className="inline-flex h-7 items-center rounded-sm px-2 text-xs font-medium text-ink-muted transition-colors hover:bg-surface-subtle hover:text-ink-primary cursor-pointer"
+                      >
+                        + {locale === "zh" ? "出处" : "Source"}
+                      </button>
+                    )}
+                  </dd>
+                </div>
+
+                {hasExtensionPoint && (
+                  <div className="grid grid-cols-[64px_minmax(0,1fr)] items-center gap-2">
+                    <dt className="font-medium text-ink-muted">{locale === "zh" ? "接口" : "Contract"}</dt>
+                    <dd className="m-0">
+                      <Input
+                        key={`${selectedNode.id}:ext:${currentExtLabel}`}
+                        fieldSize="xs"
+                        defaultValue={currentExtLabel}
+                        placeholder={
+                          locale === "zh"
+                            ? "扩展点接口名（如 PlaybackAdapter）"
+                            : "Extension interface name (optional)"
+                        }
+                        onBlur={(e) => {
+                          const next = e.target.value.trim();
+                          if (next !== currentExtLabel) {
+                            void updateNodeMetadata(selectedNode.id, {
+                              extension_point: next || true,
+                            });
+                          }
+                        }}
+                        className="font-mono"
+                      />
+                    </dd>
+                  </div>
+                )}
+              </dl>
             </div>
           )}
 
-          {!isReplay && hasExtensionPoint && (
-            <Input
-              key={`${selectedNode.id}:ext:${currentExtLabel}`}
-              fieldSize="xs"
-              defaultValue={currentExtLabel}
-              placeholder={
-                locale === "zh"
-                  ? "扩展点接口名（可选，如 PlaybackAdapter）"
-                  : "Extension interface name (optional)"
-              }
-              onBlur={(e) => {
-                const next = e.target.value.trim();
-                if (next !== currentExtLabel) {
-                  void updateNodeMetadata(selectedNode.id, {
-                    extension_point: next || true,
-                  });
-                }
-              }}
-              className="font-mono"
-            />
-          )}
-
-          {/* Borderless Inline Editable Title & Description */}
-          <div className="space-y-1.5">
-            <label htmlFor="node-insp-title" className="sr-only">
-              {t.fieldTitle}
-            </label>
-            <input
-              ref={titleInputRef}
-              id="node-insp-title"
-              value={isReplay ? selectedNode.title : editTitle}
-              readOnly={isReplay || selectedNode.kind === "capsule"}
-              onChange={(e) => edit("title", e.target.value)}
-              onBlur={flush}
-              placeholder={t.nodeTitlePlaceholder}
-              className="w-[calc(100%+12px)] -mx-1.5 rounded-sm border border-transparent bg-transparent px-1.5 py-1 text-base font-semibold text-ink-primary transition-colors hover:bg-surface-subtle focus:border-border-default focus:bg-surface read-only:cursor-default read-only:hover:bg-transparent"
-            />
-
-            <label htmlFor="node-insp-content" className="sr-only">
-              {t.fieldContent}
-            </label>
-            <textarea
-              id="node-insp-content"
-              rows={3}
-              value={isReplay ? selectedNode.content : editContent}
-              readOnly={isReplay || selectedNode.kind === "capsule"}
-              onChange={(e) => edit("content", e.target.value)}
-              onBlur={flush}
-              placeholder={locale === "zh" ? "补充说明..." : "Add notes..."}
-              className="w-[calc(100%+12px)] -mx-1.5 resize-y rounded-sm border border-transparent bg-transparent px-1.5 py-1 text-sm leading-relaxed text-ink-secondary transition-colors hover:bg-surface-subtle focus:border-border-default focus:bg-surface read-only:cursor-default read-only:hover:bg-transparent"
-            />
-          </div>
-
           {selectedNode.kind !== "capsule" && showSourceField && (
-            <div className="flex items-center gap-1.5">
-              <Input
-                fieldSize="sm"
-                value={isReplay ? (selectedNode.source_ref ?? "") : editSourceRef}
-                readOnly={isReplay}
-                onChange={(e) => {
-                  if (!isReplay) edit("source_ref", e.target.value);
-                }}
-                onBlur={() => {
-                  if (!isReplay) flush();
-                }}
-                placeholder="doc#chunk / URL"
-                className="flex-1 font-mono read-only:cursor-default read-only:bg-surface-subtle"
-              />
-              {(isReplay ? selectedNode.source_ref : editSourceRef)?.trim() && (
-                <button
-                  type="button"
-                  onClick={() => void resolveSourceRef((isReplay ? selectedNode.source_ref ?? "" : editSourceRef).trim())}
-                  className="inline-flex h-8 items-center gap-1 rounded-sm border border-border-subtle px-2.5 text-xs font-medium text-accent-link hover:bg-surface-subtle cursor-pointer"
-                >
-                  <ExternalLink size={12} aria-hidden="true" />
-                </button>
-              )}
+            <div className="grid grid-cols-[64px_minmax(0,1fr)] items-center gap-2 text-xs">
+              <span className="font-medium text-ink-muted">{locale === "zh" ? "出处" : "Source"}</span>
+              <div className="flex items-center gap-1.5">
+                <Input
+                  fieldSize="xs"
+                  value={isReplay ? (selectedNode.source_ref ?? "") : editSourceRef}
+                  readOnly={isReplay}
+                  onChange={(e) => {
+                    if (!isReplay) edit("source_ref", e.target.value);
+                  }}
+                  onBlur={() => {
+                    if (!isReplay) flush();
+                  }}
+                  placeholder="doc#chunk / URL"
+                  className="flex-1 font-mono read-only:cursor-default read-only:bg-surface-subtle"
+                />
+                {(isReplay ? selectedNode.source_ref : editSourceRef)?.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => void resolveSourceRef((isReplay ? selectedNode.source_ref ?? "" : editSourceRef).trim())}
+                    className="inline-flex h-7 items-center gap-1 rounded-sm border border-border-subtle px-2 text-xs font-medium text-accent-link hover:bg-surface-subtle cursor-pointer"
+                  >
+                    <ExternalLink size={12} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
             </div>
           )}
           {!isReplay && gitBound && selectedNode.kind !== "capsule" && (
@@ -1092,7 +1119,12 @@ export function NodeInspectorTab() {
                   <li key={edge.id}>
                     <button
                       type="button"
-                      onClick={() => setSelectedNodeId(neighborId)}
+                      onMouseEnter={() => setHoveredNodeId(neighborId)}
+                      onMouseLeave={() => setHoveredNodeId(null)}
+                      onClick={() => {
+                        setHoveredNodeId(null);
+                        setSelectedNodeId(neighborId);
+                      }}
                       className="flex w-full items-center justify-between gap-2 rounded-sm px-2.5 py-2 -mx-2.5 text-left transition-colors hover:bg-surface-subtle cursor-pointer"
                     >
                       <span className="truncate text-[13.5px] text-ink-primary">

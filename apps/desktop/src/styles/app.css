@@ -26,6 +26,7 @@
   /* Brand & Interactive */
   --color-accent-primary: #111827;
   --color-accent-primary-hover: #1f2937;
+  --color-accent-primary-ink: #ffffff;
   --color-accent-link: #1e56a0;
   --color-accent-link-hover: #174480;
 
@@ -193,8 +194,349 @@
   --shadow-ring-impact-hit: 0 0 0 3px rgba(100, 72, 181, 0.2);
 
   /* Typography */
-  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Text", sans-serif;
-  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-sans: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Text", sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+/* ============================================================================
+ * OKLCH Dark Theme (Linear/Obsidian Graphite + Calibrated 8-Hue Mineral Cards)
+ * Reflects both <meta name="color-scheme"> / prefers-color-scheme and manual
+ * [data-theme="light" | "dark"] overrides (Modern Web Guidance).
+ * ============================================================================ */
+:root {
+  color-scheme: light dark;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]),
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]),
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  /* Surfaces — Deep Cool Graphite Neutral */
+  --color-surface: oklch(21% 0.012 255);
+  --color-surface-canvas: oklch(16.5% 0.011 255);
+  --color-canvas-dots: oklch(34.5% 0.015 255);
+  --color-surface-subtle: oklch(24% 0.013 255);
+  --color-surface-muted: oklch(27.5% 0.014 255);
+  --color-surface-active: oklch(28% 0.052 252);
+
+  /* Borders */
+  --color-border-subtle: oklch(29% 0.013 255);
+  --color-border-default: oklch(34.5% 0.015 255);
+  --color-border-strong: oklch(44% 0.018 255);
+  --color-border-interactive: oklch(57% 0.02 255);
+
+  /* Ink (WCAG AA >= 5.5:1) */
+  --color-ink-primary: oklch(94% 0.006 255);
+  --color-ink-secondary: oklch(78% 0.012 255);
+  --color-ink-muted: oklch(67% 0.014 255);
+  --color-ink-placeholder: oklch(61% 0.014 255);
+  --color-ink-faint: oklch(50% 0.014 255);
+  --color-icon-muted: oklch(67% 0.014 255);
+
+  /* Brand & Interactive (crisp alabaster CTA on graphite) */
+  --color-accent-primary: oklch(93% 0.008 255);
+  --color-accent-primary-hover: oklch(86% 0.01 255);
+  --color-accent-primary-ink: oklch(17% 0.012 255);
+  --color-accent-link: oklch(73% 0.14 252);
+  --color-accent-link-hover: oklch(80% 0.13 252);
+
+  /* 8 Dark Mineral Index-Card Semantics (OKLCH calibrated) */
+  --color-module-card: oklch(22.5% 0.024 252);
+  --color-module-bg: oklch(27% 0.042 252);
+  --color-module-border: oklch(42% 0.07 252);
+  --color-module-ink: oklch(83% 0.095 252);
+  --color-module-accent: oklch(69% 0.14 252);
+
+  --color-artifact-card: oklch(22.5% 0.022 155);
+  --color-artifact-bg: oklch(27% 0.04 155);
+  --color-artifact-border: oklch(42% 0.065 155);
+  --color-artifact-ink: oklch(83% 0.09 155);
+  --color-artifact-accent: oklch(70% 0.13 155);
+
+  --color-reference-card: oklch(23% 0.024 55);
+  --color-reference-bg: oklch(28% 0.042 55);
+  --color-reference-border: oklch(44% 0.07 55);
+  --color-reference-ink: oklch(84% 0.09 55);
+  --color-reference-accent: oklch(72% 0.13 55);
+
+  --color-evidence-card: oklch(22.5% 0.022 198);
+  --color-evidence-bg: oklch(27% 0.04 198);
+  --color-evidence-border: oklch(42% 0.065 198);
+  --color-evidence-ink: oklch(83% 0.088 198);
+  --color-evidence-accent: oklch(70% 0.125 198);
+
+  --color-claim-card: oklch(23% 0.022 115);
+  --color-claim-bg: oklch(28% 0.04 115);
+  --color-claim-border: oklch(44% 0.068 115);
+  --color-claim-ink: oklch(85% 0.095 115);
+  --color-claim-accent: oklch(74% 0.13 115);
+
+  --color-decision-card: oklch(23% 0.026 355);
+  --color-decision-bg: oklch(28% 0.048 355);
+  --color-decision-border: oklch(44% 0.08 355);
+  --color-decision-ink: oklch(84% 0.10 355);
+  --color-decision-accent: oklch(70% 0.15 355);
+
+  --color-question-card: oklch(23.5% 0.026 78);
+  --color-question-bg: oklch(28.5% 0.048 78);
+  --color-question-border: oklch(46% 0.08 78);
+  --color-question-ink: oklch(86% 0.10 78);
+  --color-question-accent: oklch(75% 0.14 78);
+
+  --color-capsule-card: oklch(23% 0.028 286);
+  --color-capsule-bg: oklch(28% 0.05 286);
+  --color-capsule-surface: oklch(23% 0.028 286);
+  --color-capsule-border: oklch(44% 0.082 286);
+  --color-capsule-ink: oklch(84% 0.10 286);
+  --color-capsule-accent: oklch(70% 0.15 286);
+
+  /* 4 Dark Architectural Swimlane Zones */
+  --color-zone-entry-bg: oklch(20% 0.022 252);
+  --color-zone-entry-border: oklch(34% 0.045 252);
+  --color-zone-entry-ink: oklch(82% 0.095 252);
+  --color-zone-entry-accent: oklch(68% 0.13 252);
+
+  --color-zone-core-bg: oklch(20.5% 0.024 286);
+  --color-zone-core-border: oklch(35% 0.05 286);
+  --color-zone-core-ink: oklch(83% 0.10 286);
+  --color-zone-core-accent: oklch(69% 0.14 286);
+
+  --color-zone-external-bg: oklch(20.5% 0.022 55);
+  --color-zone-external-border: oklch(36% 0.048 55);
+  --color-zone-external-ink: oklch(83% 0.09 55);
+  --color-zone-external-accent: oklch(71% 0.13 55);
+
+  --color-zone-cross-bg: oklch(20% 0.022 185);
+  --color-zone-cross-border: oklch(34% 0.045 185);
+  --color-zone-cross-ink: oklch(82% 0.088 185);
+  --color-zone-cross-accent: oklch(69% 0.125 185);
+
+  /* Status, Risk, Diff & Impact Semantics */
+  --color-danger-bg: oklch(25% 0.052 24);
+  --color-danger-bg-hover: oklch(30% 0.068 24);
+  --color-danger-ink: oklch(84% 0.115 24);
+  --color-danger-accent: oklch(66% 0.18 24);
+  --color-danger-border: oklch(45% 0.10 24);
+
+  --color-blocked-bg: oklch(25% 0.05 352);
+  --color-blocked-ink: oklch(84% 0.11 352);
+  --color-blocked-accent: oklch(68% 0.16 352);
+  --color-blocked-border: oklch(45% 0.09 352);
+
+  --color-warning-bg: oklch(26% 0.048 76);
+  --color-warning-bg-soft: oklch(23% 0.032 76);
+  --color-warning-ink: oklch(86% 0.105 76);
+  --color-warning-accent: oklch(74% 0.145 76);
+  --color-warning-border: oklch(46% 0.085 76);
+
+  --color-success-bg: oklch(25% 0.045 155);
+  --color-success-ink: oklch(84% 0.10 155);
+  --color-success-accent: oklch(70% 0.14 155);
+  --color-success-border: oklch(44% 0.08 155);
+
+  --color-info-bg: oklch(26% 0.05 252);
+  --color-info-surface-soft: oklch(22.5% 0.03 252);
+  --color-info-divider: oklch(36% 0.06 252);
+  --color-info-ink: oklch(83% 0.095 252);
+  --color-info-border: oklch(44% 0.075 252);
+
+  --color-diff-added-bg: oklch(25% 0.048 155);
+  --color-diff-added-ink: oklch(84% 0.105 155);
+  --color-diff-added-border: oklch(66% 0.14 155);
+
+  --color-diff-modified-bg: oklch(26% 0.048 76);
+  --color-diff-modified-ink: oklch(86% 0.105 76);
+  --color-diff-modified-border: oklch(74% 0.145 76);
+
+  --color-diff-removed-bg: oklch(25% 0.052 24);
+  --color-diff-removed-ink: oklch(84% 0.115 24);
+  --color-diff-removed-border: oklch(66% 0.18 24);
+
+  --color-impact-source-bg: oklch(26% 0.055 252);
+  --color-impact-source-ink: oklch(84% 0.105 252);
+  --color-impact-source-border: oklch(69% 0.15 252);
+
+  --color-impact-hit-bg: oklch(26% 0.06 286);
+  --color-impact-hit-ink: oklch(85% 0.11 286);
+  --color-impact-hit-border: oklch(71% 0.16 286);
+
+  /* Canvas Edge Strokes (high contrast on oklch(16.5%) dark drafting paper) */
+  --color-edge-default: oklch(68% 0.025 255);
+  --color-edge-supports: oklch(72% 0.13 155);
+  --color-edge-implements: oklch(72% 0.12 198);
+  --color-edge-qualifies: oklch(76% 0.14 76);
+  --color-edge-supersedes: oklch(74% 0.125 55);
+  --color-edge-contradicts: oklch(71% 0.17 24);
+  --color-edge-depends: oklch(74% 0.145 286);
+  --color-edge-references: oklch(68% 0.025 255);
+  --color-edge-cites: oklch(64% 0.022 255);
+
+  /* Scrollbar */
+  --color-scrollbar-thumb: oklch(36% 0.015 255);
+  --color-scrollbar-thumb-hover: oklch(48% 0.018 255);
+
+  /* Dark Mode Shadows */
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.32), 0 0 0 0.5px rgba(255, 255, 255, 0.04);
+  --shadow-sm: 0 6px 18px rgba(0, 0, 0, 0.42), 0 1px 4px rgba(0, 0, 0, 0.28);
+  --shadow-md: 0 18px 44px rgba(0, 0, 0, 0.56), 0 4px 12px rgba(0, 0, 0, 0.36);
+  --shadow-ring-focus: 0 0 0 2.5px rgba(110, 168, 254, 0.28);
+  --shadow-ring-drag: 0 0 0 3px rgba(110, 168, 254, 0.32);
+  --shadow-ring-warning: 0 0 0 3px rgba(240, 180, 60, 0.28);
+  --shadow-ring-link: 0 0 0 3px rgba(226, 232, 240, 0.26);
+  --shadow-ring-diff-added: 0 0 0 3px rgba(74, 222, 128, 0.24);
+  --shadow-ring-diff-modified: 0 0 0 3px rgba(240, 180, 60, 0.24);
+  --shadow-ring-impact-source: 0 0 0 3px rgba(110, 168, 254, 0.32);
+  --shadow-ring-impact-hit: 0 0 0 3px rgba(167, 139, 250, 0.32);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --color-surface: oklch(21% 0.012 255);
+    --color-surface-canvas: oklch(16.5% 0.011 255);
+    --color-canvas-dots: oklch(34.5% 0.015 255);
+    --color-surface-subtle: oklch(24% 0.013 255);
+    --color-surface-muted: oklch(27.5% 0.014 255);
+    --color-surface-active: oklch(28% 0.052 252);
+    --color-border-subtle: oklch(29% 0.013 255);
+    --color-border-default: oklch(34.5% 0.015 255);
+    --color-border-strong: oklch(44% 0.018 255);
+    --color-border-interactive: oklch(57% 0.02 255);
+    --color-ink-primary: oklch(94% 0.006 255);
+    --color-ink-secondary: oklch(78% 0.012 255);
+    --color-ink-muted: oklch(67% 0.014 255);
+    --color-ink-placeholder: oklch(61% 0.014 255);
+    --color-ink-faint: oklch(50% 0.014 255);
+    --color-icon-muted: oklch(67% 0.014 255);
+    --color-accent-primary: oklch(93% 0.008 255);
+    --color-accent-primary-hover: oklch(86% 0.01 255);
+    --color-accent-primary-ink: oklch(17% 0.012 255);
+    --color-accent-link: oklch(73% 0.14 252);
+    --color-accent-link-hover: oklch(80% 0.13 252);
+    --color-module-card: oklch(22.5% 0.024 252);
+    --color-module-bg: oklch(27% 0.042 252);
+    --color-module-border: oklch(42% 0.07 252);
+    --color-module-ink: oklch(83% 0.095 252);
+    --color-module-accent: oklch(69% 0.14 252);
+    --color-artifact-card: oklch(22.5% 0.022 155);
+    --color-artifact-bg: oklch(27% 0.04 155);
+    --color-artifact-border: oklch(42% 0.065 155);
+    --color-artifact-ink: oklch(83% 0.09 155);
+    --color-artifact-accent: oklch(70% 0.13 155);
+    --color-reference-card: oklch(23% 0.024 55);
+    --color-reference-bg: oklch(28% 0.042 55);
+    --color-reference-border: oklch(44% 0.07 55);
+    --color-reference-ink: oklch(84% 0.09 55);
+    --color-reference-accent: oklch(72% 0.13 55);
+    --color-evidence-card: oklch(22.5% 0.022 198);
+    --color-evidence-bg: oklch(27% 0.04 198);
+    --color-evidence-border: oklch(42% 0.065 198);
+    --color-evidence-ink: oklch(83% 0.088 198);
+    --color-evidence-accent: oklch(70% 0.125 198);
+    --color-claim-card: oklch(23% 0.022 115);
+    --color-claim-bg: oklch(28% 0.04 115);
+    --color-claim-border: oklch(44% 0.068 115);
+    --color-claim-ink: oklch(85% 0.095 115);
+    --color-claim-accent: oklch(74% 0.13 115);
+    --color-decision-card: oklch(23% 0.026 355);
+    --color-decision-bg: oklch(28% 0.048 355);
+    --color-decision-border: oklch(44% 0.08 355);
+    --color-decision-ink: oklch(84% 0.10 355);
+    --color-decision-accent: oklch(70% 0.15 355);
+    --color-question-card: oklch(23.5% 0.026 78);
+    --color-question-bg: oklch(28.5% 0.048 78);
+    --color-question-border: oklch(46% 0.08 78);
+    --color-question-ink: oklch(86% 0.10 78);
+    --color-question-accent: oklch(75% 0.14 78);
+    --color-capsule-card: oklch(23% 0.028 286);
+    --color-capsule-bg: oklch(28% 0.05 286);
+    --color-capsule-surface: oklch(23% 0.028 286);
+    --color-capsule-border: oklch(44% 0.082 286);
+    --color-capsule-ink: oklch(84% 0.10 286);
+    --color-capsule-accent: oklch(70% 0.15 286);
+    --color-zone-entry-bg: oklch(20% 0.022 252);
+    --color-zone-entry-border: oklch(34% 0.045 252);
+    --color-zone-entry-ink: oklch(82% 0.095 252);
+    --color-zone-entry-accent: oklch(68% 0.13 252);
+    --color-zone-core-bg: oklch(20.5% 0.024 286);
+    --color-zone-core-border: oklch(35% 0.05 286);
+    --color-zone-core-ink: oklch(83% 0.10 286);
+    --color-zone-core-accent: oklch(69% 0.14 286);
+    --color-zone-external-bg: oklch(20.5% 0.022 55);
+    --color-zone-external-border: oklch(36% 0.048 55);
+    --color-zone-external-ink: oklch(83% 0.09 55);
+    --color-zone-external-accent: oklch(71% 0.13 55);
+    --color-zone-cross-bg: oklch(20% 0.022 185);
+    --color-zone-cross-border: oklch(34% 0.045 185);
+    --color-zone-cross-ink: oklch(82% 0.088 185);
+    --color-zone-cross-accent: oklch(69% 0.125 185);
+    --color-danger-bg: oklch(25% 0.052 24);
+    --color-danger-bg-hover: oklch(30% 0.068 24);
+    --color-danger-ink: oklch(84% 0.115 24);
+    --color-danger-accent: oklch(66% 0.18 24);
+    --color-danger-border: oklch(45% 0.10 24);
+    --color-blocked-bg: oklch(25% 0.05 352);
+    --color-blocked-ink: oklch(84% 0.11 352);
+    --color-blocked-accent: oklch(68% 0.16 352);
+    --color-blocked-border: oklch(45% 0.09 352);
+    --color-warning-bg: oklch(26% 0.048 76);
+    --color-warning-bg-soft: oklch(23% 0.032 76);
+    --color-warning-ink: oklch(86% 0.105 76);
+    --color-warning-accent: oklch(74% 0.145 76);
+    --color-warning-border: oklch(46% 0.085 76);
+    --color-success-bg: oklch(25% 0.045 155);
+    --color-success-ink: oklch(84% 0.10 155);
+    --color-success-accent: oklch(70% 0.14 155);
+    --color-success-border: oklch(44% 0.08 155);
+    --color-info-bg: oklch(26% 0.05 252);
+    --color-info-surface-soft: oklch(22.5% 0.03 252);
+    --color-info-divider: oklch(36% 0.06 252);
+    --color-info-ink: oklch(83% 0.095 252);
+    --color-info-border: oklch(44% 0.075 252);
+    --color-diff-added-bg: oklch(25% 0.048 155);
+    --color-diff-added-ink: oklch(84% 0.105 155);
+    --color-diff-added-border: oklch(66% 0.14 155);
+    --color-diff-modified-bg: oklch(26% 0.048 76);
+    --color-diff-modified-ink: oklch(86% 0.105 76);
+    --color-diff-modified-border: oklch(74% 0.145 76);
+    --color-diff-removed-bg: oklch(25% 0.052 24);
+    --color-diff-removed-ink: oklch(84% 0.115 24);
+    --color-diff-removed-border: oklch(66% 0.18 24);
+    --color-impact-source-bg: oklch(26% 0.055 252);
+    --color-impact-source-ink: oklch(84% 0.105 252);
+    --color-impact-source-border: oklch(69% 0.15 252);
+    --color-impact-hit-bg: oklch(26% 0.06 286);
+    --color-impact-hit-ink: oklch(85% 0.11 286);
+    --color-impact-hit-border: oklch(71% 0.16 286);
+    --color-edge-default: oklch(68% 0.025 255);
+    --color-edge-supports: oklch(72% 0.13 155);
+    --color-edge-implements: oklch(72% 0.12 198);
+    --color-edge-qualifies: oklch(76% 0.14 76);
+    --color-edge-supersedes: oklch(74% 0.125 55);
+    --color-edge-contradicts: oklch(71% 0.17 24);
+    --color-edge-depends: oklch(74% 0.145 286);
+    --color-edge-references: oklch(68% 0.025 255);
+    --color-edge-cites: oklch(64% 0.022 255);
+    --color-scrollbar-thumb: oklch(36% 0.015 255);
+    --color-scrollbar-thumb-hover: oklch(48% 0.018 255);
+    --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.32), 0 0 0 0.5px rgba(255, 255, 255, 0.04);
+    --shadow-sm: 0 6px 18px rgba(0, 0, 0, 0.42), 0 1px 4px rgba(0, 0, 0, 0.28);
+    --shadow-md: 0 18px 44px rgba(0, 0, 0, 0.56), 0 4px 12px rgba(0, 0, 0, 0.36);
+    --shadow-ring-focus: 0 0 0 2.5px rgba(110, 168, 254, 0.28);
+    --shadow-ring-drag: 0 0 0 3px rgba(110, 168, 254, 0.32);
+    --shadow-ring-warning: 0 0 0 3px rgba(240, 180, 60, 0.28);
+    --shadow-ring-link: 0 0 0 3px rgba(226, 232, 240, 0.26);
+    --shadow-ring-diff-added: 0 0 0 3px rgba(74, 222, 128, 0.24);
+    --shadow-ring-diff-modified: 0 0 0 3px rgba(240, 180, 60, 0.24);
+    --shadow-ring-impact-source: 0 0 0 3px rgba(110, 168, 254, 0.32);
+    --shadow-ring-impact-hit: 0 0 0 3px rgba(167, 139, 250, 0.32);
+  }
 }
 
 @layer base {
@@ -210,7 +552,7 @@
     font-family: var(--font-sans);
     font-size: 14px;
     -webkit-font-smoothing: antialiased;
-    color-scheme: light;
+    accent-color: var(--color-accent-link);
   }
 
   :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
@@ -238,12 +580,25 @@ dialog.mc-dialog {
   box-shadow: var(--shadow-md);
   height: fit-content;
   max-height: calc(100dvh - 40px);
+  flex-direction: column;
   overflow: hidden;
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 170ms;
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  transition-behavior: allow-discrete;
 }
 
 dialog.mc-dialog[open] {
   display: flex;
-  flex-direction: column;
+}
+
+dialog.mc-dialog[open]:where(:not([data-closing])) {
+  opacity: 1;
+
+  @starting-style {
+    opacity: 0;
+  }
 }
 
 dialog.mc-dialog:modal {
@@ -251,9 +606,56 @@ dialog.mc-dialog:modal {
 }
 
 dialog.mc-dialog::backdrop {
-  background: rgba(17, 24, 39, 0.22);
+  background-color: rgba(17, 24, 39, 0);
+  transition-property: background-color, display, overlay;
+  transition-duration: 170ms;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
   overflow: hidden;
   overscroll-behavior: contain;
+}
+
+dialog.mc-dialog[open]:where(:not([data-closing]))::backdrop {
+  background-color: rgba(17, 24, 39, 0.24);
+
+  @starting-style {
+    background-color: rgba(17, 24, 39, 0);
+  }
+}
+
+:root[data-theme="dark"] dialog.mc-dialog[open]:where(:not([data-closing]))::backdrop {
+  background-color: rgba(4, 7, 12, 0.62);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) dialog.mc-dialog[open]:where(:not([data-closing]))::backdrop {
+    background-color: rgba(4, 7, 12, 0.62);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog.mc-dialog {
+    transform: translateY(4px) scale(0.975);
+  }
+
+  dialog.mc-dialog[open]:where(:not([data-closing])) {
+    transform: translateY(0) scale(1);
+
+    @starting-style {
+      transform: translateY(4px) scale(0.975);
+    }
+  }
+
+  .mc-canvas-viewport[data-layout-animating="true"] .react-flow__node:not(.dragging) {
+    transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  dialog.mc-dialog,
+  dialog.mc-dialog::backdrop {
+    transition-duration: 90ms;
+  }
 }
 
 /* Hairline scrollbars */
@@ -311,23 +713,123 @@ dialog.mc-dialog::backdrop {
 }
 
 .mc-flow-handle {
-  width: 8px !important;
-  height: 8px !important;
+  z-index: 2;
+  width: 9px !important;
+  height: 9px !important;
   background: var(--color-surface) !important;
   border: 1.5px solid var(--color-border-interactive) !important;
-  transition: transform 120ms ease, border-color 120ms ease;
+  opacity: 0;
+  transition: opacity 140ms ease, scale 140ms cubic-bezier(0.16, 1, 0.3, 1), border-color 120ms ease, background-color 120ms ease;
+}
+
+.mc-node:hover .mc-flow-handle[data-visible-handle="true"],
+.mc-node[data-selected="true"] .mc-flow-handle[data-visible-handle="true"],
+.mc-canvas-viewport[data-connecting="true"] .mc-flow-handle[data-visible-handle="true"],
+.mc-canvas-viewport[data-link-mode="true"] .mc-flow-handle[data-visible-handle="true"],
+.mc-flow-handle:hover,
+.mc-flow-handle:focus-visible {
+  opacity: 1;
 }
 
 .mc-flow-handle:hover {
-  border-color: var(--color-ink-primary) !important;
-  transform: scale(1.25);
+  border-color: var(--color-accent-link) !important;
+  background: var(--color-surface-active) !important;
+  scale: 1.35;
 }
 
 /* Dedicated visual channel for node selection & keyboard focus (immune to utility class order) */
 .mc-node[data-selected="true"] {
   outline: 2px solid var(--color-accent-link);
-  outline-offset: 3px;
-  box-shadow: 0 0 0 5px rgba(30, 86, 160, 0.16), var(--shadow-sm);
+  outline-offset: 0px;
+  box-shadow: 0 0 0 4px color-mix(in oklab, var(--color-accent-link) 18%, transparent), var(--shadow-sm);
+}
+
+/* Spatial hover sync from Markdown chips, Context Inspector, Diagnostics & Node Relations */
+.mc-node[data-hover-linked="true"]:not([data-selected="true"]) {
+  outline: 2px solid var(--color-accent-link);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 5px color-mix(in oklab, var(--color-accent-link) 22%, transparent), var(--shadow-sm);
+}
+
+/* React Flow marquee selection box (clean mineral blue tint, light/dark adaptive) */
+.react-flow__selection {
+  background: color-mix(in oklab, var(--color-accent-link) 11%, transparent) !important;
+  border: 1.5px solid color-mix(in oklab, var(--color-accent-link) 58%, transparent) !important;
+  border-radius: 6px !important;
+}
+
+/* HITL Ghost Diff Preview & Linear-style subtle flowing sheen for active Agent edits */
+@property --mc-sheen-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+.mc-node[data-approval-state="ghost-add"] {
+  border-style: dashed;
+  border-width: 1.5px;
+  border-color: var(--color-diff-added-border);
+  box-shadow: var(--shadow-ring-diff-added), var(--shadow-xs);
+  opacity: 0.92;
+}
+
+.mc-node[data-approval-state="removing"] {
+  border-style: dashed;
+  border-width: 1.5px;
+  border-color: var(--color-diff-removed-border);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-diff-removed-border) 20%, transparent), var(--shadow-xs);
+  opacity: 0.78;
+}
+
+.mc-node[data-approval-state="updating"] {
+  border-color: var(--color-warning-border);
+  box-shadow: var(--shadow-ring-warning), var(--shadow-sm);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .mc-node[data-approval-state="updating"]::before {
+    content: "";
+    position: absolute;
+    inset: -2px;
+    border-radius: calc(var(--radius-md) + 1px);
+    padding: 1.5px;
+    background: conic-gradient(
+      from var(--mc-sheen-angle),
+      transparent 0deg,
+      transparent 230deg,
+      var(--color-warning-accent) 295deg,
+      var(--color-accent-link) 335deg,
+      transparent 360deg
+    );
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    mask-composite: exclude;
+    pointer-events: none;
+    animation: mc-sheen-spin 2.8s linear infinite;
+  }
+
+  @keyframes mc-sheen-spin {
+    to {
+      --mc-sheen-angle: 360deg;
+    }
+  }
+}
+
+/* Transient Context Inspector canvas overlays (cleared automatically when inspector closes) */
+.mc-node[data-compile-state="included"] {
+  box-shadow: 0 0 0 2px var(--color-artifact-accent), var(--shadow-sm);
+}
+
+.mc-node[data-compile-state="hint"] {
+  outline: 2px dashed var(--color-capsule-accent);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px rgba(107, 78, 160, 0.12), var(--shadow-sm);
+}
+
+.mc-node[data-compile-state="omitted"] {
+  opacity: 0.44;
+  filter: saturate(0.65);
 }
 
 .react-flow__node.selectable:focus-visible .mc-node,
@@ -380,12 +882,31 @@ details.mc-disclosure > summary {
 details.mc-disclosure > summary::-webkit-details-marker {
   display: none;
 }
-details.mc-disclosure > summary .mc-chevron {
-  transition: transform 160ms ease;
-}
 details.mc-disclosure[open] > summary .mc-chevron {
   transform: rotate(90deg);
 }
+details.mc-disclosure::details-content {
+  block-size: auto;
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+details.mc-disclosure:not([open])::details-content {
+  block-size: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  details.mc-disclosure > summary .mc-chevron {
+    transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  details.mc-disclosure::details-content {
+    transition-property: block-size, content-visibility;
+    transition-duration: 200ms;
+    transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+    transition-behavior: allow-discrete;
+  }
+}
+
 /* Native Popover Menu Surface (Modern Web Guidance) */
 .mc-popover-menu {
   position: fixed;
@@ -413,5 +934,67 @@ details.mc-disclosure[open] > summary .mc-chevron {
       opacity: 1;
       transform: translateY(0) scale(1);
     }
+  }
+}
+
+/* View Transitions: Circular Theme Reveal (BeiYu-style unified swap without desync) */
+html[data-theme-transition="circle"] *,
+html[data-theme-transition="circle"] *::before,
+html[data-theme-transition="circle"] *::after {
+  transition: none !important;
+}
+
+html[data-theme-transition="circle"]::view-transition-old(root),
+html[data-theme-transition="circle"]::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+html[data-theme-transition="circle"]::view-transition-old(root) {
+  z-index: 1;
+}
+
+html[data-theme-transition="circle"]::view-transition-new(root) {
+  z-index: 9999;
+}
+
+/* View Transitions: Capsule Spatial Drill-In / Drill-Out */
+@media (prefers-reduced-motion: no-preference) {
+  html[data-canvas-transition="drill-in"]::view-transition-old(mc-canvas-stage) {
+    animation: mc-drill-in-old 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+  html[data-canvas-transition="drill-in"]::view-transition-new(mc-canvas-stage) {
+    animation: mc-drill-in-new 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+  html[data-canvas-transition="drill-out"]::view-transition-old(mc-canvas-stage) {
+    animation: mc-drill-out-old 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+  html[data-canvas-transition="drill-out"]::view-transition-new(mc-canvas-stage) {
+    animation: mc-drill-out-new 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+
+  @keyframes mc-drill-in-old {
+    from { opacity: 1; transform: scale(1); }
+    to { opacity: 0; transform: scale(1.05); }
+  }
+  @keyframes mc-drill-in-new {
+    from { opacity: 0; transform: scale(0.95); }
+    to { opacity: 1; transform: scale(1); }
+  }
+  @keyframes mc-drill-out-old {
+    from { opacity: 1; transform: scale(1); }
+    to { opacity: 0; transform: scale(0.95); }
+  }
+  @keyframes mc-drill-out-new {
+    from { opacity: 0; transform: scale(1.05); }
+    to { opacity: 1; transform: scale(1); }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
   }
 }

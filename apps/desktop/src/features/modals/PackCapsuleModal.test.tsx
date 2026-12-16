@@ -64,6 +64,15 @@ describe("PackCapsuleModal", () => {
     useModalStore.setState({ packModalOpen: true });
   });
 
+  it("shows node kind badges in both lists without exposing node IDs", () => {
+    render(<PackCapsuleModal />);
+
+    expect(screen.getAllByRole("checkbox", { name: /^Evidence\s*High Latency Refutation$/ })).toHaveLength(2);
+    expect(screen.getAllByRole("checkbox", { name: /^Claim\s*Use Hybrid RRF$/ })).toHaveLength(2);
+    expect(screen.queryByText("ev_risk", { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByText("cl_main", { exact: true })).not.toBeInTheDocument();
+  });
+
   it("shows live linter warning and clears it when clicking Add to Caveats", () => {
     render(<PackCapsuleModal />);
 

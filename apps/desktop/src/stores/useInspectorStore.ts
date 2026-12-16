@@ -12,14 +12,17 @@ import type {
   CodingPermissionMode,
   CodingSummary,
   CodingTransport,
+  CompiledContextResponse,
+  CompositionFinding,
   PendingApprovalItem,
   PendingQuestionItem,
   ResolvedSourceRef,
 } from "../api/types";
+import type { ApprovalDraftEdits } from "../features/canvas/approvalPreview";
 import { useCanvasStore } from "./useCanvasStore";
 import { useWorkspaceStore } from "./useWorkspaceStore";
 
-export type RightPanelMode = "auto" | "agent";
+export type RightPanelMode = "auto" | "agent" | "context";
 export type AgentPermissionMode = CodingPermissionMode;
 export function codingRunOptions(
   agent: CodingAgentInfo | undefined,
@@ -96,13 +99,29 @@ interface InspectorState {
   streamingReasoning: string;
   liveSteps: LiveStep[];
   pendingApproval: PendingApprovalItem | null;
+  approvalDraftEdits: ApprovalDraftEdits | null;
   pendingQuestion: PendingQuestionItem | null;
   draftMode: boolean;
   historySinceByCanvas: Record<string, string>;
   runHistory: AgentRunRecord[];
   activeRunIndex: number;
+  // Context Inspector preview state (transient, never mutates persisted canvas state)
+  compileQuery: string;
+  compileBudget: number;
+  compileLoading: boolean;
+  compileError: string | null;
+  compileResult: CompiledContextResponse | null;
+  compileCanvasId: string | null;
+  compileWorkingRev: number | null;
+  l3ReviewLoading: boolean;
+  l3Findings: CompositionFinding[];
 
   setRightPanelMode: (mode: RightPanelMode) => void;
+  setCompileQuery: (query: string) => void;
+  setCompileBudget: (budget: number) => void;
+  runContextCompile: (opts?: { useCache?: boolean }) => Promise<void>;
+  runSemanticCompositionReview: () => Promise<void>;
+  clearContextCompile: () => void;
   askAgentAboutNode: (nodeTitle: string, nodeId: string) => void;
   sendNodeToCodeAgent: (nodeTitle: string, nodeId: string) => void;
   prepareAgentSyncPrompt: (prompt: string) => void;
@@ -140,6 +159,7 @@ interface InspectorState {
     reason?: string,
     approveAllInRun?: boolean
   ) => Promise<void>;
+  setApprovalDraftEdits: (edits: ApprovalDraftEdits | null) => void;
   answerQuestion: (
     answers: Array<{ question: string; selected: string[]; other_text?: string }>,
     skipped?: boolean
@@ -169,13 +189,118 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
   streamingReasoning: "",
   liveSteps: [],
   pendingApproval: null,
+  approvalDraftEdits: null,
   pendingQuestion: null,
   draftMode: false,
   historySinceByCanvas: {},
   runHistory: [],
   activeRunIndex: 0,
+  compileQuery: "",
+  compileBudget: DEFAULT_WORKING_BUDGET,
+  compileLoading: false,
+  compileError: null,
+  compileResult: null,
+  compileCanvasId: null,
+  compileWorkingRev: null,
+  l3ReviewLoading: false,
+  l3Findings: [],
 
-  setRightPanelMode: (rightPanelMode) => set({ rightPanelMode }),
+  setRightPanelMode: (rightPanelMode) => {
+    if (rightPanelMode !== "context") {
+      useCanvasStore.getState().clearActiveCompileHighlight();
+    }
+    set({ rightPanelMode });
+  },
+
+  setCompileQuery: (compileQuery) => set({ compileQuery }),
+  setCompileBudget: (compileBudget) =>
+    set({ compileBudget: Math.max(200, Math.min(32000, Math.round(compileBudget))) }),
+
+  clearContextCompile: () => {
+    useCanvasStore.getState().clearActiveCompileHighlight();
+    set({
+      compileResult: null,
+      compileCanvasId: null,
+      compileWorkingRev: null,
+      compileError: null,
+      l3Findings: [],
+    });
+  },
+
+  runContextCompile: async (opts) => {
+    const { client } = useWorkspaceStore.getState();
+    const { activeCanvasId, detail, setActiveCompileHighlight } = useCanvasStore.getState();
+    if (!client || !activeCanvasId || !detail) return;
+    const query = get().compileQuery;
+    const tokenBudget = get().compileBudget;
+    set({ compileLoading: true, compileError: null });
+    try {
+      const res = await client.compileCanvasContext(activeCanvasId, {
+        query,
+        token_budget: tokenBudget,
+        enable_edges: true,
+        enable_expansion_hints: true,
+        enable_semantic: true,
+        use_cache: opts?.useCache ?? true,
+      });
+      const includedIds = res.included_refs
+        .map((ref) => ref.split(":")[1])
+        .filter((id): id is string => Boolean(id));
+      const omittedIds = res.omitted_refs
+        .map((ref) => ref.split(":")[1])
+        .filter((id): id is string => Boolean(id));
+      const hintCapsuleNodeIds = res.expansion_hints
+        .map((h) => h.capsule_node_id)
+        .filter((id): id is string => Boolean(id));
+      set({
+        compileLoading: false,
+        compileResult: res,
+        compileCanvasId: activeCanvasId,
+        compileWorkingRev: detail.canvas.working_rev,
+        l3Findings: [],
+      });
+      setActiveCompileHighlight({
+        canvasId: activeCanvasId,
+        includedIds,
+        omittedIds,
+        hintCapsuleNodeIds,
+      });
+    } catch (err) {
+      set({
+        compileLoading: false,
+        compileError: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  runSemanticCompositionReview: async () => {
+    const { client, pushToast, locale } = useWorkspaceStore.getState();
+    const { activeCanvasId } = useCanvasStore.getState();
+    if (!client || !activeCanvasId) return;
+    const selectedModel = get().selectedModel || "deepseek-v3.2";
+    set({ l3ReviewLoading: true });
+    try {
+      const res = await client.validateCanvasComposition(activeCanvasId, {
+        enable_semantic_review: true,
+        model: selectedModel,
+      });
+      const l3Only = res.findings.filter((f) => f.tier === "L3");
+      set({ l3ReviewLoading: false, l3Findings: l3Only });
+      pushToast(
+        l3Only.length > 0
+          ? locale === "zh"
+            ? `L3 语义复核发现 ${l3Only.length} 项跨胶囊冲突`
+            : `L3 review found ${l3Only.length} semantic contract conflict(s)`
+          : locale === "zh"
+            ? "L3 语义复核完成：未发现隐含跨胶囊冲突"
+            : "L3 review complete: no implicit cross-capsule conflicts",
+        l3Only.length > 0 ? "info" : "success"
+      );
+    } catch (err) {
+      set({ l3ReviewLoading: false });
+      pushToast(err instanceof Error ? err.message : String(err), "error");
+    }
+  },
 
   askAgentAboutNode: (nodeTitle, nodeId) => {
     if (get().agentRunning) return;
@@ -297,6 +422,7 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
       streamingReasoning: "",
       liveSteps: [],
       pendingApproval: null,
+      approvalDraftEdits: null,
       pendingQuestion: null,
     });
   },
@@ -467,6 +593,7 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
       streamingReasoning: "",
       liveSteps: [],
       pendingApproval: null,
+      approvalDraftEdits: null,
       pendingQuestion: null,
       liveCodingSummary: null,
       allowDangerousAuto: false,
@@ -519,6 +646,7 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
       } else if (ev.event_type === "tool.approval_required") {
         set({
           rightPanelMode: "agent",
+          approvalDraftEdits: null,
           pendingApproval: {
             run_id: ev.run_id,
             approval_id: String(ev.payload.approval_id ?? ""),
@@ -608,6 +736,8 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
             liveSteps: nextSteps,
             pendingApproval:
               state.pendingApproval?.call_id === callId ? null : state.pendingApproval,
+            approvalDraftEdits:
+              state.pendingApproval?.call_id === callId ? null : state.approvalDraftEdits,
             pendingQuestion:
               state.pendingQuestion?.call_id === callId ? null : state.pendingQuestion,
           };
@@ -716,6 +846,7 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
           agentRunning: false,
           runScope: null,
           pendingApproval: null,
+          approvalDraftEdits: null,
           pendingQuestion: null,
           ...(moved ? {
             runHistory: [],
@@ -758,7 +889,7 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
         reason,
         approve_all_in_run: approveAllInRun,
       });
-      if (get().pendingApproval === pending) set({ pendingApproval: null });
+      if (get().pendingApproval === pending) set({ pendingApproval: null, approvalDraftEdits: null });
       pushToast(
         approved
           ? approveAllInRun
@@ -777,6 +908,8 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
       pushToast(err instanceof Error ? err.message : String(err), "error");
     }
   },
+
+  setApprovalDraftEdits: (approvalDraftEdits) => set({ approvalDraftEdits }),
 
   answerQuestion: async (answers, skipped = false) => {
     const { pushToast, locale, workspace } = useWorkspaceStore.getState();

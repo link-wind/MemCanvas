@@ -7,6 +7,8 @@ import {
   FileCode2,
   Globe,
   Maximize2,
+  Pencil,
+  RotateCcw,
   ShieldAlert,
   Trash2,
   X,
@@ -14,9 +16,26 @@ import {
 import { useEffect, useMemo, useState } from "react";
 
 import type { NodeKind, NodeModel, PendingApprovalItem } from "../../api/types";
-import { Badge, Button, cn, Dialog, Input, isImeComposing, SegmentedControl } from "../../components/ui";
+import {
+  Badge,
+  Button,
+  cn,
+  Dialog,
+  Input,
+  isImeComposing,
+  SegmentedControl,
+  SelectMenu,
+  Textarea,
+} from "../../components/ui";
 import { TRANSLATIONS, type Locale } from "../../i18n/translations";
+import { useCanvasStore } from "../../stores/useCanvasStore";
+import { useInspectorStore } from "../../stores/useInspectorStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
+import {
+  countApprovalEdits,
+  formatApprovalEditsReason,
+  type ApprovalNodeDraftOverride,
+} from "../canvas/approvalPreview";
 import { injectStrictPreviewCsp } from "./SafeHtmlFrame";
 
 interface ApprovalReviewCardProps {
@@ -53,11 +72,15 @@ export function ApprovalReviewCard({
 }: ApprovalReviewCardProps) {
   const t = TRANSLATIONS[locale];
   const canvases = useWorkspaceStore((s) => s.canvases);
+  const setHoveredNodeId = useCanvasStore((s) => s.setHoveredNodeId);
+  const approvalDraftEdits = useInspectorStore((s) => s.approvalDraftEdits);
+  const setApprovalDraftEdits = useInspectorStore((s) => s.setApprovalDraftEdits);
   const [showJson, setShowJson] = useState(false);
   const [expandedReview, setExpandedReview] = useState(false);
   const [artifactTab, setArtifactTab] = useState<"preview" | "source">("source");
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [expandedRow, setExpandedRow] = useState<number | null>(null);
+  const [editingRow, setEditingRow] = useState<number | null>(null);
   const [rejectOpen, setRejectOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -68,9 +91,52 @@ export function ApprovalReviewCard({
     setArtifactTab("source");
     setLightboxOpen(false);
     setExpandedRow(null);
+    setEditingRow(null);
     setRejectOpen(false);
     setRejectReason("");
   }, [pending.approval_id]);
+
+  const activeNodeOverrides = useMemo(
+    () =>
+      approvalDraftEdits?.approvalId === pending.approval_id
+        ? approvalDraftEdits.nodesByIndex
+        : {},
+    [approvalDraftEdits, pending.approval_id]
+  );
+
+  const editedCount = useMemo(
+    () => countApprovalEdits(approvalDraftEdits, pending.approval_id),
+    [approvalDraftEdits, pending.approval_id]
+  );
+
+  const updateNodeOverride = (idx: number, patch: Partial<ApprovalNodeDraftOverride>) => {
+    const prevMap =
+      approvalDraftEdits?.approvalId === pending.approval_id
+        ? approvalDraftEdits.nodesByIndex
+        : {};
+    const nextEntry: ApprovalNodeDraftOverride = { ...(prevMap[idx] ?? {}), ...patch };
+    setApprovalDraftEdits({
+      approvalId: pending.approval_id,
+      nodesByIndex: { ...prevMap, [idx]: nextEntry },
+    });
+  };
+
+  const resetAllEdits = () => {
+    setEditingRow(null);
+    setApprovalDraftEdits(null);
+  };
+
+  const handleReviseWithEdits = async () => {
+    if (submitting) return;
+    const reason = formatApprovalEditsReason(pending, approvalDraftEdits, locale);
+    if (!reason) return;
+    setSubmitting(true);
+    try {
+      await onRespond(false, reason, false);
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const nodeTitleById = useMemo(
     () => new Map(nodes.map((n) => [n.id, n.title])),
@@ -402,38 +468,136 @@ export function ApprovalReviewCard({
               {rawNodes.map((n, idx) => {
                 const nid = typeof n.node_id === "string" ? n.node_id : "";
                 const isUpdate = Boolean(nid && nodeTitleById.has(nid));
-                const kind = (typeof n.kind === "string" ? n.kind : "module") as NodeKind;
-                const title = String(n.title ?? "");
-                const content = typeof n.content === "string" ? n.content : "";
+                const ov = activeNodeOverrides[idx];
+                const isExcluded = Boolean(ov?.excluded);
+                const kind = (ov?.kind ?? (typeof n.kind === "string" ? n.kind : "module")) as NodeKind;
+                const title = ov?.title ?? String(n.title ?? "");
+                const content = ov?.content ?? (typeof n.content === "string" ? n.content : "");
                 const isOpen = expandedRow === idx;
+                const isEditing = editingRow === idx;
+                const isModified = Boolean(
+                  ov &&
+                    (ov.excluded ||
+                      ov.title !== undefined ||
+                      ov.kind !== undefined ||
+                      ov.content !== undefined)
+                );
                 return (
                   <div
                     key={idx}
-                    className="rounded-sm border border-border-subtle bg-surface px-2.5 py-1.5"
+                    onMouseEnter={() => {
+                      if (isUpdate) setHoveredNodeId(nid);
+                    }}
+                    onMouseLeave={() => setHoveredNodeId(null)}
+                    className={cn(
+                      "rounded-sm border bg-surface px-2.5 py-1.5 transition-colors",
+                      isExcluded
+                        ? "border-dashed border-border-subtle opacity-55"
+                        : isModified
+                          ? "border-accent-link/70"
+                          : "border-border-subtle"
+                    )}
                   >
-                    <button
-                      type="button"
-                      onClick={() => setExpandedRow(isOpen ? null : idx)}
-                      className="flex w-full items-center gap-2 text-left cursor-pointer"
-                    >
-                      <span
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={!isExcluded}
+                        aria-label={
+                          locale === "zh"
+                            ? `包含提案节点 ${title || idx + 1}`
+                            : `Include proposed node ${title || idx + 1}`
+                        }
+                        onChange={(e) =>
+                          updateNodeOverride(idx, { excluded: !e.target.checked })
+                        }
+                        className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-accent-link"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setExpandedRow(isOpen ? null : idx)}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
+                      >
+                        <span
+                          className={cn(
+                            "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-sm font-mono text-xs font-bold",
+                            isUpdate
+                              ? "bg-evidence-bg text-accent-link"
+                              : "bg-artifact-bg text-artifact-ink"
+                          )}
+                        >
+                          {isUpdate ? "~" : "+"}
+                        </span>
+                        <Badge tone={kind} className="shrink-0">
+                          {t.nodeKinds[kind] || kind}
+                        </Badge>
+                        <span
+                          className={cn(
+                            "min-w-0 flex-1 truncate text-[13px] font-medium text-ink-primary",
+                            isExcluded && "line-through text-ink-muted"
+                          )}
+                        >
+                          {title}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingRow(isEditing ? null : idx)}
+                        aria-label={
+                          locale === "zh"
+                            ? `微调提案节点 ${title || idx + 1}`
+                            : `Edit proposed node ${title || idx + 1}`
+                        }
+                        title={locale === "zh" ? "就地微调参数（画布幽灵预览同步更新）" : "Edit in place (live canvas ghost preview)"}
                         className={cn(
-                          "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-sm font-mono text-xs font-bold",
-                          isUpdate
-                            ? "bg-evidence-bg text-accent-link"
-                            : "bg-artifact-bg text-artifact-ink"
+                          "shrink-0 rounded-sm p-1 transition-colors cursor-pointer",
+                          isEditing
+                            ? "bg-surface-active text-accent-link"
+                            : "text-ink-muted hover:bg-surface-muted hover:text-ink-primary"
                         )}
                       >
-                        {isUpdate ? "~" : "+"}
-                      </span>
-                      <Badge tone={kind} className="shrink-0">
-                        {t.nodeKinds[kind] || kind}
-                      </Badge>
-                      <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink-primary">
-                        {title}
-                      </span>
-                    </button>
-                    {isOpen && content && (
+                        <Pencil size={12} aria-hidden="true" />
+                      </button>
+                    </div>
+                    {isEditing && !isExcluded && (
+                      <div className="mt-2 space-y-1.5 border-t border-border-subtle pt-2">
+                        <div className="flex items-center gap-1.5">
+                          <Input
+                            fieldSize="sm"
+                            aria-label={locale === "zh" ? "提案节点标题" : "Proposed node title"}
+                            value={title}
+                            onChange={(e) => updateNodeOverride(idx, { title: e.target.value })}
+                            className="flex-1"
+                          />
+                          <SelectMenu
+                            ariaLabel={locale === "zh" ? "提案节点类型" : "Proposed node kind"}
+                            size="sm"
+                            value={kind}
+                            onSelect={(next) =>
+                              updateNodeOverride(idx, { kind: next as NodeKind })
+                            }
+                            options={(
+                              [
+                                "module",
+                                "decision",
+                                "evidence",
+                                "artifact",
+                                "claim",
+                                "question",
+                                "reference",
+                              ] as NodeKind[]
+                            ).map((k) => ({ value: k, label: t.nodeKinds[k] }))}
+                          />
+                        </div>
+                        <Textarea
+                          rows={2}
+                          aria-label={locale === "zh" ? "提案节点内容" : "Proposed node content"}
+                          value={content}
+                          onChange={(e) => updateNodeOverride(idx, { content: e.target.value })}
+                          placeholder={locale === "zh" ? "节点摘要或说明…" : "Node summary…"}
+                        />
+                      </div>
+                    )}
+                    {!isEditing && isOpen && content && (
                       <p className="m-0 mt-1.5 border-t border-border-subtle pt-1.5 text-xs leading-relaxed text-ink-secondary">
                         {content}
                       </p>
@@ -489,21 +653,55 @@ export function ApprovalReviewCard({
       );
     }
 
-    // 3. upsert_node
+    // 3. upsert_node (supports Edit-in-Place with live canvas ghost preview)
     if (pending.name === "upsert_node") {
-      const kind = (typeof args.kind === "string" ? args.kind : "module") as NodeKind;
+      const ov = activeNodeOverrides[0];
+      const kind = (ov?.kind ?? (typeof args.kind === "string" ? args.kind : "module")) as NodeKind;
+      const title = ov?.title ?? String(args.title ?? "");
+      const content = ov?.content ?? (typeof args.content === "string" ? args.content : "");
+      const isEditing = editingRow === 0;
       return (
         <div className="space-y-1.5 rounded-sm border border-border-subtle bg-surface p-2.5">
           <div className="flex items-center gap-2">
             <Badge tone={kind}>{t.nodeKinds[kind] || kind}</Badge>
-            <span className="truncate text-[13px] font-semibold text-ink-primary">
-              {String(args.title ?? "")}
+            <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-ink-primary">
+              {title}
             </span>
+            <button
+              type="button"
+              onClick={() => setEditingRow(isEditing ? null : 0)}
+              aria-label={locale === "zh" ? "微调提案节点" : "Edit proposed node"}
+              className={cn(
+                "shrink-0 rounded-sm p-1 transition-colors cursor-pointer",
+                isEditing
+                  ? "bg-surface-active text-accent-link"
+                  : "text-ink-muted hover:bg-surface-muted hover:text-ink-primary"
+              )}
+            >
+              <Pencil size={12} aria-hidden="true" />
+            </button>
           </div>
-          {typeof args.content === "string" && args.content.trim() && (
-            <p className="m-0 line-clamp-4 text-xs leading-relaxed text-ink-secondary">
-              {args.content}
-            </p>
+          {isEditing ? (
+            <div className="space-y-1.5 border-t border-border-subtle pt-2">
+              <Input
+                fieldSize="sm"
+                aria-label={locale === "zh" ? "提案节点标题" : "Proposed node title"}
+                value={title}
+                onChange={(e) => updateNodeOverride(0, { title: e.target.value })}
+              />
+              <Textarea
+                rows={2}
+                aria-label={locale === "zh" ? "提案节点内容" : "Proposed node content"}
+                value={content}
+                onChange={(e) => updateNodeOverride(0, { content: e.target.value })}
+              />
+            </div>
+          ) : (
+            content.trim() && (
+              <p className="m-0 line-clamp-4 text-xs leading-relaxed text-ink-secondary">
+                {content}
+              </p>
+            )
           )}
         </div>
       );
@@ -597,6 +795,17 @@ export function ApprovalReviewCard({
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1">
+          {editedCount > 0 && (
+            <button
+              type="button"
+              onClick={resetAllEdits}
+              title={locale === "zh" ? "重置人工微调" : "Reset edits"}
+              className="inline-flex items-center gap-1 rounded-sm border border-accent-link/40 bg-surface-active px-1.5 py-0.5 text-[11px] font-medium text-accent-link hover:brightness-95 cursor-pointer"
+            >
+              <RotateCcw size={11} aria-hidden="true" />
+              <span>{locale === "zh" ? `已微调 ${editedCount}` : `${editedCount} edited`}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setExpandedReview(true)}
@@ -662,27 +871,57 @@ export function ApprovalReviewCard({
       )}
 
       {/* Fixed Action Bar — ALWAYS visible */}
-      <div className="flex items-center justify-between gap-2 border-t border-warning-border/60 bg-surface px-4 py-2.5">
-        <div className="flex items-center gap-1.5">
-          <Button
-            variant="primary"
-            size="sm"
-            disabled={submitting}
-            onClick={() => void handleAction(true, false)}
-          >
-            <Check size={13} aria-hidden="true" />
-            {locale === "zh" ? "批准" : "Approve"}
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={submitting}
-            onClick={() => void handleAction(true, true)}
-            title={locale === "zh" ? "仅对本次运行剩余写入生效" : "Auto-approve remaining writes in this run"}
-          >
-            <CheckCheck size={13} aria-hidden="true" />
-            {locale === "zh" ? "本轮全部批准" : "Approve all"}
-          </Button>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-warning-border/60 bg-surface px-4 py-2.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {editedCount > 0 ? (
+            <>
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={submitting}
+                onClick={() => void handleReviseWithEdits()}
+                title={
+                  locale === "zh"
+                    ? "将您的修改说明发回给 Agent 重新生成该写入提案"
+                    : "Send your edits to the Agent to re-propose this mutation"
+                }
+              >
+                <Pencil size={12} aria-hidden="true" />
+                {locale === "zh" ? "按修改让 Agent 重提" : "Revise with Edits"}
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={submitting}
+                onClick={() => void handleAction(true, false)}
+              >
+                <Check size={13} aria-hidden="true" />
+                {locale === "zh" ? "按原案批准" : "Approve Original"}
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={submitting}
+                onClick={() => void handleAction(true, false)}
+              >
+                <Check size={13} aria-hidden="true" />
+                {locale === "zh" ? "批准" : "Approve"}
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={submitting}
+                onClick={() => void handleAction(true, true)}
+                title={locale === "zh" ? "仅对本次运行剩余写入生效" : "Auto-approve remaining writes in this run"}
+              >
+                <CheckCheck size={13} aria-hidden="true" />
+                {locale === "zh" ? "本轮全部批准" : "Approve all"}
+              </Button>
+            </>
+          )}
         </div>
         <Button
           variant="ghost"

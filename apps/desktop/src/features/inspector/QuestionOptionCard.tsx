@@ -202,7 +202,7 @@ export function QuestionOptionCard({ pending, locale, onSubmit }: QuestionOption
                             <Square size={15} className="text-icon-muted" />
                           )
                         ) : isChecked ? (
-                          <span className="flex h-4 w-4 items-center justify-center rounded-full bg-accent-link text-white">
+                          <span className="flex h-4 w-4 items-center justify-center rounded-full bg-accent-link text-accent-primary-ink">
                             <Check size={11} strokeWidth={3} />
                           </span>
                         ) : (
@@ -247,7 +247,7 @@ export function QuestionOptionCard({ pending, locale, onSubmit }: QuestionOption
                   >
                     <span className="shrink-0 text-accent-link" aria-hidden="true">
                       {sel.useOther ? (
-                        <span className="flex h-4 w-4 items-center justify-center rounded-full bg-accent-link text-white">
+                        <span className="flex h-4 w-4 items-center justify-center rounded-full bg-accent-link text-accent-primary-ink">
                           <Check size={11} strokeWidth={3} />
                         </span>
                       ) : (

@@ -1,5 +1,5 @@
 import { X } from "lucide-react";
-import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { cn } from "./cn";
 import { IconButton } from "./IconButton";
@@ -21,6 +21,54 @@ const SIZE_CLASSES: Record<"sm" | "md" | "lg", string> = {
   lg: "w-[min(780px,calc(100vw-32px))]",
 };
 
+function activeDialogAnimations(el: HTMLDialogElement): Animation[] {
+  if (typeof el.getAnimations !== "function") return [];
+  // Resolve style changes before looking for newly created CSS transitions.
+  void getComputedStyle(el).opacity;
+  return el.getAnimations({ subtree: true }).filter((animation) => {
+    const target = (animation.effect as KeyframeEffect | null)?.target;
+    return (!target || target === el) && (animation.pending || animation.playState === "running");
+  });
+}
+
+function closeDialog(el: HTMLDialogElement) {
+  if (typeof el.close === "function") {
+    el.close();
+  } else {
+    el.removeAttribute("open");
+    el.dispatchEvent(new Event("close"));
+  }
+}
+
+function requestCloseAnimated(el: HTMLDialogElement) {
+  if (!el.open || el.hasAttribute("data-closing")) return;
+  const supportsTopLayerTransitions =
+    typeof CSS !== "undefined" && typeof CSS.supports === "function" &&
+    CSS.supports("overlay", "auto") &&
+    CSS.supports("transition-behavior", "allow-discrete");
+
+  if (supportsTopLayerTransitions) {
+    closeDialog(el);
+    return;
+  }
+
+  el.setAttribute("data-closing", "");
+  const animations = activeDialogAnimations(el);
+  if (animations.length === 0) {
+    closeDialog(el);
+    el.removeAttribute("data-closing");
+    return;
+  }
+
+  void Promise.race([
+    Promise.allSettled(animations.map((animation) => animation.finished)),
+    new Promise<void>((resolve) => window.setTimeout(resolve, 400)),
+  ]).then(() => {
+    if (el.isConnected && el.open && el.hasAttribute("data-closing")) closeDialog(el);
+    el.removeAttribute("data-closing");
+  });
+}
+
 /**
  * Native <dialog> modal primitive following Modern Web Guidance:
  * - Uses showModal() for built-in top layer, inert background, Esc dismiss, and focus return.
@@ -41,11 +89,13 @@ export function Dialog({
   const titleId = useId();
   const descId = useId();
   const pressedOutsideRef = useRef(false);
+  const [present, setPresent] = useState(open);
 
   useEffect(() => {
     const el = dialogRef.current;
     if (!el) return;
     if (open) {
+      setPresent(true);
       if (!el.open) {
         if (typeof el.showModal === "function") {
           el.showModal();
@@ -53,9 +103,25 @@ export function Dialog({
           el.setAttribute("open", "");
         }
       }
-    } else if (el.open) {
-      el.close();
+      return;
     }
+
+    if (el.open) closeDialog(el);
+    const animations = activeDialogAnimations(el);
+    if (animations.length === 0) {
+      setPresent(false);
+      return;
+    }
+
+    // Keep the element in the DOM while the native top-layer exit finishes.
+    let cancelled = false;
+    void Promise.race([
+      Promise.allSettled(animations.map((animation) => animation.finished)),
+      new Promise<void>((resolve) => window.setTimeout(resolve, 400)),
+    ]).then(() => {
+      if (!cancelled) setPresent(false);
+    });
+    return () => { cancelled = true; };
   }, [open]);
 
   useEffect(() => {
@@ -64,7 +130,12 @@ export function Dialog({
 
     const handleClose = () => {
       el.returnValue = "";
-      onClose();
+      if (open) onClose();
+    };
+
+    const handleCancel = (event: Event) => {
+      event.preventDefault();
+      requestCloseAnimated(el);
     };
 
     const isOutside = (ev: PointerEvent): boolean => {
@@ -83,12 +154,13 @@ export function Dialog({
 
     const handlePointerUp = (ev: PointerEvent) => {
       if (pressedOutsideRef.current && ev.target === el && isOutside(ev) && el.open) {
-        el.close();
+        requestCloseAnimated(el);
       }
       pressedOutsideRef.current = false;
     };
 
     el.addEventListener("close", handleClose);
+    el.addEventListener("cancel", handleCancel);
     const supportsClosedBy =
       typeof HTMLDialogElement !== "undefined" && "closedBy" in HTMLDialogElement.prototype;
     if (!supportsClosedBy) {
@@ -98,6 +170,7 @@ export function Dialog({
 
     return () => {
       el.removeEventListener("close", handleClose);
+      el.removeEventListener("cancel", handleCancel);
       if (!supportsClosedBy) {
         el.removeEventListener("pointerdown", handlePointerDown);
         el.removeEventListener("pointerup", handlePointerUp);
@@ -105,7 +178,7 @@ export function Dialog({
     };
   }, [open, onClose]);
 
-  if (!open) {
+  if (!open && !present) {
     return null;
   }
 
@@ -128,7 +201,9 @@ export function Dialog({
             </p>
           )}
         </div>
-        <IconButton aria-label={closeLabel} size="sm" onClick={() => dialogRef.current?.close()}>
+        <IconButton aria-label={closeLabel} size="sm" onClick={() => {
+          if (dialogRef.current) requestCloseAnimated(dialogRef.current);
+        }}>
           <X size={14} aria-hidden="true" />
         </IconButton>
       </div>

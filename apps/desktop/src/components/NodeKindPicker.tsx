@@ -1,6 +1,6 @@
 import type { NodeKind } from "../api/types";
 import { TRANSLATIONS, type Locale } from "../i18n/translations";
-import { SegmentedControl } from "./ui";
+import { Disclosure, SegmentedControl } from "./ui";
 
 const primaryKinds: NodeKind[] = ["module", "decision", "evidence"];
 const secondaryKinds: NodeKind[] = ["artifact", "reference", "claim", "question"];
@@ -45,13 +45,14 @@ export function NodeKindPicker({
         size="sm"
         fullWidth
       />
-      <details className="text-xs text-ink-secondary">
-        <summary className="cursor-pointer rounded-sm py-1">
-          {moreLabel}
-          {secondaryKinds.includes(kind) && (
-            <span className="ml-2 font-semibold text-ink-primary">{t.nodeKinds[kind]}</span>
-          )}
-        </summary>
+      <Disclosure
+        className="text-xs text-ink-secondary"
+        summary={moreLabel}
+        summaryClassName="rounded-sm py-1"
+        trailing={secondaryKinds.includes(kind) && (
+          <span className="ml-2 font-semibold text-ink-primary">{t.nodeKinds[kind]}</span>
+        )}
+      >
         <div className="pt-1">
           <SegmentedControl
             ariaLabel={moreLabel}
@@ -63,7 +64,7 @@ export function NodeKindPicker({
             fullWidth
           />
         </div>
-      </details>
+      </Disclosure>
     </div>
   );
 }

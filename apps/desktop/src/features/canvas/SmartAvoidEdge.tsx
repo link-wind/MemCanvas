@@ -4,6 +4,7 @@ import {
   EdgeLabelRenderer,
   getBezierPath,
   getSmoothStepPath,
+  getStraightPath,
   Position,
   useNodes,
   type EdgeProps,
@@ -48,7 +49,7 @@ export interface SmartAvoidEdgeData extends Record<string, unknown> {
   laneCount?: number;
   curveMode?: "bezier" | "ortho";
   showLabel?: boolean;
-  onSelectEdge?: (edgeId: string) => void;
+  onSelectEdge?: (edgeId: string, anchor?: { x: number; y: number }) => void;
 }
 
 const OBSTACLE_PAD = 20;
@@ -481,7 +482,9 @@ export function computeObstacleAvoidRoute(params: {
   };
 }
 
-export const SmartAvoidEdge = memo(function SmartAvoidEdge({
+const LARGE_GRAPH_DRAG_THRESHOLD = 40;
+
+const SmartAvoidEdgeInner = memo(function SmartAvoidEdgeInner({
   id,
   source,
   target,
@@ -496,12 +499,11 @@ export const SmartAvoidEdge = memo(function SmartAvoidEdge({
   markerStart,
   markerEnd,
   data,
-}: EdgeProps) {
-  const routingCtx = useContext(CanvasEdgeRoutingContext);
-  const fallbackNodes = useNodes();
+  routingCtx,
+}: EdgeProps & { routingCtx: EdgeRoutingSnapshot }) {
   const [hovered, setHovered] = useState(false);
   const edgeData = (data ?? {}) as SmartAvoidEdgeData;
-  const anyDragging = routingCtx ? routingCtx.anyDragging : fallbackNodes.some((n) => n.dragging);
+  const { anyDragging, nodeBoxes } = routingCtx;
 
   let edgePath: string;
   let labelX: number;
@@ -521,34 +523,31 @@ export const SmartAvoidEdge = memo(function SmartAvoidEdge({
     labelX = bx;
     labelY = by;
   } else if (anyDragging) {
-    const [fastPath, fastLx, fastLy] = getSmoothStepPath({
-      sourceX,
-      sourceY,
-      sourcePosition,
-      targetX,
-      targetY,
-      targetPosition,
-      borderRadius: CORNER_RADIUS,
-    });
-    edgePath = fastPath;
-    labelX = fastLx;
-    labelY = fastLy;
+    if (nodeBoxes.length >= LARGE_GRAPH_DRAG_THRESHOLD) {
+      const [straightPath, sx, sy] = getStraightPath({
+        sourceX,
+        sourceY,
+        targetX,
+        targetY,
+      });
+      edgePath = straightPath;
+      labelX = sx;
+      labelY = sy;
+    } else {
+      const [fastPath, fastLx, fastLy] = getSmoothStepPath({
+        sourceX,
+        sourceY,
+        sourcePosition,
+        targetX,
+        targetY,
+        targetPosition,
+        borderRadius: CORNER_RADIUS,
+      });
+      edgePath = fastPath;
+      labelX = fastLx;
+      labelY = fastLy;
+    }
   } else {
-    const nodeBoxes: NodeBox[] = routingCtx
-      ? routingCtx.nodeBoxes
-      : fallbackNodes.map((n) => {
-          const isCapsule = (n.data?.node as { kind?: string } | undefined)?.kind === "capsule";
-          const width = n.measured?.width ?? (isCapsule ? 316 : 288);
-          const height = n.measured?.height ?? 180;
-          return {
-            id: n.id,
-            x: n.position.x,
-            y: n.position.y,
-            width,
-            height,
-          };
-        });
-
     const routed = computeObstacleAvoidRoute({
       sourceId: source,
       targetId: target,
@@ -625,7 +624,7 @@ export const SmartAvoidEdge = memo(function SmartAvoidEdge({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      edgeData.onSelectEdge?.(item.edgeId);
+                      edgeData.onSelectEdge?.(item.edgeId, { x: e.clientX, y: e.clientY });
                     }}
                     style={{
                       color: item.ink,
@@ -652,7 +651,7 @@ export const SmartAvoidEdge = memo(function SmartAvoidEdge({
               onMouseLeave={() => setHovered(false)}
               onClick={(e) => {
                 e.stopPropagation();
-                edgeData.onSelectEdge?.(labelItems?.[0]?.edgeId ?? id);
+                edgeData.onSelectEdge?.(labelItems?.[0]?.edgeId ?? id, { x: e.clientX, y: e.clientY });
               }}
               style={{
                 position: "absolute",
@@ -680,4 +679,29 @@ export const SmartAvoidEdge = memo(function SmartAvoidEdge({
       )}
     </g>
   );
+});
+
+/** Fallback wrapper used only when SmartAvoidEdge is rendered outside CanvasEdgeRoutingContext. */
+function SmartAvoidEdgeWithFallbackNodes(props: EdgeProps) {
+  const fallbackNodes = useNodes();
+  const anyDragging = fallbackNodes.some((n) => n.dragging);
+  const nodeBoxes: NodeBox[] = fallbackNodes.map((n) => {
+    const isCapsule = (n.data?.node as { kind?: string } | undefined)?.kind === "capsule";
+    return {
+      id: n.id,
+      x: n.position.x,
+      y: n.position.y,
+      width: n.measured?.width ?? (isCapsule ? 316 : 288),
+      height: n.measured?.height ?? 180,
+    };
+  });
+  return <SmartAvoidEdgeInner {...props} routingCtx={{ nodeBoxes, anyDragging }} />;
+}
+
+export const SmartAvoidEdge = memo(function SmartAvoidEdge(props: EdgeProps) {
+  const routingCtx = useContext(CanvasEdgeRoutingContext);
+  if (routingCtx) {
+    return <SmartAvoidEdgeInner {...props} routingCtx={routingCtx} />;
+  }
+  return <SmartAvoidEdgeWithFallbackNodes {...props} />;
 });

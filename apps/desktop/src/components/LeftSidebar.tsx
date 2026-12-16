@@ -15,9 +15,13 @@ import { CorpusProvenanceTab } from "../features/inspector/CorpusProvenanceTab";
 import { TRANSLATIONS } from "../i18n/translations";
 import { useCanvasStore } from "../stores/useCanvasStore";
 import { useModalStore } from "../stores/useModalStore";
-import { useWorkspaceStore } from "../stores/useWorkspaceStore";
+import {
+  MAX_LEFT_SIDEBAR_WIDTH,
+  MIN_LEFT_SIDEBAR_WIDTH,
+  useWorkspaceStore,
+} from "../stores/useWorkspaceStore";
 import { buildCanvasHierarchyTree, groupCapsulesBySource } from "./canvasHierarchy";
-import { Button, cn, Dialog, IconButton, SegmentedControl } from "./ui";
+import { Button, cn, Dialog, IconButton, ResizeHandle, SegmentedControl } from "./ui";
 
 export function LeftSidebar() {
   const locale = useWorkspaceStore((s) => s.locale);
@@ -25,6 +29,9 @@ export function LeftSidebar() {
   const canvases = useWorkspaceStore((s) => s.canvases);
   const capsules = useWorkspaceStore((s) => s.capsules);
   const leftSidebarOpen = useWorkspaceStore((s) => s.leftSidebarOpen);
+  const leftSidebarWidth = useWorkspaceStore((s) => s.leftSidebarWidth);
+  const setLeftSidebarWidth = useWorkspaceStore((s) => s.setLeftSidebarWidth);
+  const resetLeftSidebarWidth = useWorkspaceStore((s) => s.resetLeftSidebarWidth);
   const leftTab = useWorkspaceStore((s) => s.leftTab);
   const setLeftTab = useWorkspaceStore((s) => s.setLeftTab);
   const pushToast = useWorkspaceStore((s) => s.pushToast);
@@ -63,9 +70,11 @@ export function LeftSidebar() {
   if (!leftSidebarOpen) return null;
 
   return (
+    <>
     <aside
       aria-label={t.canvases}
-      className="flex w-[264px] shrink-0 flex-col border-r border-border-subtle bg-surface-subtle"
+      style={{ width: `${leftSidebarWidth}px` }}
+      className="flex shrink-0 flex-col border-r border-border-subtle bg-surface-subtle"
     >
       {/* Top Segmented Switch: Canvases | Assets */}
       <div className="shrink-0 border-b border-border-subtle px-3 py-2.5">
@@ -377,5 +386,15 @@ export function LeftSidebar() {
         </p>
       </Dialog>
     </aside>
+    <ResizeHandle
+      ariaLabel={locale === "zh" ? "调整左侧栏宽度（双击还原）" : "Resize left sidebar (double-click to reset)"}
+      value={leftSidebarWidth}
+      min={MIN_LEFT_SIDEBAR_WIDTH}
+      max={MAX_LEFT_SIDEBAR_WIDTH}
+      direction={1}
+      onResize={setLeftSidebarWidth}
+      onReset={resetLeftSidebarWidth}
+    />
+    </>
   );
 }

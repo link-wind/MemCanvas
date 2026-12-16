@@ -35,6 +35,13 @@ export interface NodeEditTarget {
   canvasId: string;
   nodeId: string;
 }
+export interface CompileHighlightState {
+  canvasId: string;
+  includedIds: string[];
+  omittedIds: string[];
+  hintCapsuleNodeIds: string[];
+}
+
 export interface NodeEditVersion {
   node: NodeModel;
   revision: number;
@@ -173,10 +180,12 @@ interface CanvasState {
   detail: CanvasDetailResponse | null;
   loadingCanvas: boolean;
   selectedNodeId: string | null;
+  hoveredNodeId: string | null;
   nodeFocusRequest: { nodeId: string } | null;
   focusTitleToken: number;
   expandedResult: ExpandResult | null;
   impactResult: TraceImpactResult | null;
+  activeCompileHighlight: CompileHighlightState | null;
   lintResult: CanvasLintResponse | null;
   snapshots: CanvasSnapshotSummary[];
   replaySnapshot: CanvasSnapshotDetail | null;
@@ -209,9 +218,12 @@ interface CanvasState {
     patch: Record<string, unknown | null>
   ) => Promise<NodeModel | null>;
   setSelectedNodeId: (nodeId: string | null) => void;
+  setHoveredNodeId: (nodeId: string | null) => void;
   focusCanvasNode: (nodeId: string) => void;
   clearExpandedResult: () => void;
   clearImpact: () => void;
+  setActiveCompileHighlight: (highlight: CompileHighlightState | null) => void;
+  clearActiveCompileHighlight: () => void;
   startLinkMode: (sourceNodeId: string) => void;
   cancelLinkMode: () => void;
 
@@ -477,10 +489,12 @@ const createCanvasState = (
   detail: null,
   loadingCanvas: false,
   selectedNodeId: null,
+  hoveredNodeId: null,
   nodeFocusRequest: null,
   focusTitleToken: 0,
   expandedResult: null,
   impactResult: null,
+  activeCompileHighlight: null,
   lintResult: null,
   snapshots: [],
   replaySnapshot: null,
@@ -513,9 +527,11 @@ const createCanvasState = (
         breadcrumbs: [],
         detail: null,
         selectedNodeId: null,
+        hoveredNodeId: null,
         nodeFocusRequest: null,
         expandedResult: null,
         impactResult: null,
+        activeCompileHighlight: null,
         lintResult: null,
         snapshots: [],
         replaySnapshot: null,
@@ -532,9 +548,11 @@ const createCanvasState = (
       breadcrumbs: canvasBreadcrumbs(canvasId, canvases, workspace?.hierarchy_edges, opts?.parentCanvasId),
       loadingCanvas: true,
       selectedNodeId: null,
+      hoveredNodeId: null,
       nodeFocusRequest: null,
       expandedResult: null,
       impactResult: null,
+      activeCompileHighlight: null,
       lintResult: null,
       snapshots: canvasId === state.detail?.canvas.id ? state.snapshots : [],
       replaySnapshot: null,
@@ -743,9 +761,12 @@ const createCanvasState = (
   },
 
   setSelectedNodeId: (selectedNodeId) => set({ selectedNodeId }),
+  setHoveredNodeId: (hoveredNodeId) => set({ hoveredNodeId }),
   focusCanvasNode: (nodeId) => set({ selectedNodeId: nodeId, nodeFocusRequest: { nodeId } }),
   clearExpandedResult: () => set({ expandedResult: null }),
   clearImpact: () => set({ impactResult: null }),
+  setActiveCompileHighlight: (activeCompileHighlight) => set({ activeCompileHighlight }),
+  clearActiveCompileHighlight: () => set({ activeCompileHighlight: null }),
   startLinkMode: (linkSourceNodeId) => {
     if (isCanvasReplayReadOnly(get())) return;
     set({ linkSourceNodeId, impactResult: null });

@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Copy,
   Cpu,
+  Eye,
   History,
   Loader2,
   Lock,
@@ -20,7 +21,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 
 import type { NodeModel } from "../../api/types";
-import { Button, cn, IconButton, isImeComposing, SegmentedControl, SelectMenu } from "../../components/ui";
+import { Button, cn, Disclosure, IconButton, isImeComposing, SegmentedControl, SelectMenu } from "../../components/ui";
 import { TRANSLATIONS } from "../../i18n/translations";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import {
@@ -58,6 +59,7 @@ export function AgentRunTab() {
   const isReplay = useCanvasStore((s) => s.replaySnapshot !== null || s.loadingReplay);
   const selectedNodeId = useCanvasStore((s) => s.selectedNodeId);
   const setSelectedNodeId = useCanvasStore((s) => s.setSelectedNodeId);
+  const setHoveredNodeId = useCanvasStore((s) => s.setHoveredNodeId);
   const expandCapsule = useCanvasStore((s) => s.expandCapsule);
   const upsertNode = useCanvasStore((s) => s.upsertNode);
 
@@ -334,6 +336,20 @@ export function AgentRunTab() {
     ? streamingText
     : activeRecord?.result.final_answer ?? "";
 
+  const priorModeRuns = useMemo(() => {
+    const targetMode = isCode ? "code" : "architect";
+    return runHistory
+      .map((rec, idx) => ({ rec, idx }))
+      .filter(({ rec, idx }) => {
+        const recSummary = rec.result.coding_summary ?? rec.result.cost?.coding_summary;
+        const m = rec.mode ?? (recSummary ? "code" : "architect");
+        if (m !== targetMode) return false;
+        if (!agentRunning && !draftMode && idx === activeRunIndex) return false;
+        return true;
+      })
+      .reverse();
+  }, [runHistory, isCode, agentRunning, draftMode, activeRunIndex]);
+
   const liveStatusText = useMemo(() => {
     if (pendingQuestion) {
       return locale === "zh" ? "等待你的选项确认…" : "Waiting for your selection…";
@@ -378,6 +394,21 @@ export function AgentRunTab() {
         </div>
 
         <div className="flex items-center gap-1">
+          {detail && (
+            <button
+              type="button"
+              onClick={() => setRightPanelMode("context")}
+              title={
+                locale === "zh"
+                  ? "预览并调整本次发给 AI 的画布上下文"
+                  : "Preview & tune what AI sees from this canvas"
+              }
+              className="inline-flex h-7 items-center gap-1 rounded-sm border border-border-subtle bg-surface-subtle px-2 text-xs font-medium text-ink-secondary transition-colors hover:border-border-default hover:text-ink-primary cursor-pointer"
+            >
+              <Eye size={13} aria-hidden="true" />
+              <span>{locale === "zh" ? "AI 上下文" : "AI Context"}</span>
+            </button>
+          )}
           {(hasSessionView || codingSummary) && !agentRunning && (
             <IconButton
               aria-label={locale === "zh" ? "新对话" : "New prompt"}
@@ -431,6 +462,53 @@ export function AgentRunTab() {
         {isCode && !agentRunning && <CodeModeControls />}
         {hasSessionView ? (
           <div className="space-y-3">
+            {/* Prior Turns Timeline (chronological, compactly collapsible so multi-turn context stays visible) */}
+            {priorModeRuns.length > 0 && (
+              <Disclosure
+                className="rounded-md border border-border-subtle bg-surface-subtle/70 px-2.5 py-1.5"
+                summary={
+                  zh
+                    ? `此前对话轮次（${priorModeRuns.length}）`
+                    : `Earlier turns (${priorModeRuns.length})`
+                }
+                summaryClassName="text-xs font-medium text-ink-muted hover:text-ink-primary"
+                contentClassName="mt-2 space-y-2 border-t border-border-subtle pt-2"
+              >
+                <ol className="m-0 list-none space-y-2 p-0">
+                  {priorModeRuns.map(({ rec, idx }) => {
+                    const turnNumber = runHistory.length - idx;
+                    const previewAnswer = (rec.result.final_answer || "").trim();
+                    return (
+                      <li key={rec.id}>
+                        <button
+                          type="button"
+                          onClick={() => setActiveRunIndex(idx)}
+                          className="block w-full rounded-sm border border-border-subtle bg-surface px-2.5 py-2 text-left transition-colors hover:border-border-strong cursor-pointer"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-ink-muted">
+                            <span className="mc-tabular font-mono font-semibold text-ink-secondary">
+                              #{turnNumber}
+                            </span>
+                            <span className="truncate">
+                              {rec.result.steps_taken} {zh ? "步" : "steps"} · {rec.createdAt}
+                            </span>
+                          </div>
+                          <div className="mt-1 line-clamp-1 text-xs font-medium text-ink-primary">
+                            {rec.prompt}
+                          </div>
+                          {previewAnswer && (
+                            <p className="m-0 mt-0.5 line-clamp-2 text-[11.5px] leading-snug text-ink-secondary">
+                              {previewAnswer}
+                            </p>
+                          )}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ol>
+              </Disclosure>
+            )}
+
             {/* Compact User Prompt */}
             {currentPromptText && (
               <button
@@ -560,6 +638,7 @@ export function AgentRunTab() {
                     content={activeAnswerText}
                     nodes={activeNodes}
                     onFocusNode={focusNodeById}
+                    onHoverNode={setHoveredNodeId}
                   />
                 </div>
 
@@ -724,10 +803,11 @@ export function AgentRunTab() {
           />
 
           {!isCode && !hasInteractiveSlot && (
-            <details className="mb-2 text-xs text-ink-secondary">
-              <summary className="w-fit cursor-pointer rounded-sm px-1 py-1">
-                {zh ? "模型选项" : "Model options"}
-              </summary>
+            <Disclosure
+              className="mb-2 text-xs text-ink-secondary"
+              summary={zh ? "模型选项" : "Model options"}
+              summaryClassName="w-fit rounded-sm px-1 py-1"
+            >
               <fieldset disabled={agentRunning} className="m-0 flex min-w-0 flex-wrap gap-1.5 border-0 p-0 pt-1">
                 {providerOptions.length > 1 && (
                   <SelectMenu
@@ -751,7 +831,7 @@ export function AgentRunTab() {
                   leadingIcon={<Cpu size={13} aria-hidden="true" />}
                 />
               </fieldset>
-            </details>
+            </Disclosure>
           )}
 
           <div className="mt-2 flex items-center justify-between gap-2 border-t border-border-subtle pt-2">
@@ -789,7 +869,7 @@ export function AgentRunTab() {
               disabled={!canRun}
               onClick={() => void runAgent()}
               className={cn(
-                "ml-auto inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent-primary text-white transition-colors hover:bg-accent-primary-hover cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                "ml-auto inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent-primary text-accent-primary-ink transition-colors hover:bg-accent-primary-hover cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
               )}
             >
               {agentRunning ? (

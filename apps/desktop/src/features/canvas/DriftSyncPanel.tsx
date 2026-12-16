@@ -2,7 +2,7 @@ import { ChevronRight, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { DriftItem, DriftReport } from "../../api/types";
-import { Badge, Button, IconButton } from "../../components/ui";
+import { Badge, Button, Disclosure, IconButton } from "../../components/ui";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import { useInspectorStore } from "../../stores/useInspectorStore";
 import { useModalStore } from "../../stores/useModalStore";
@@ -229,12 +229,13 @@ export function DriftSyncPanel({ canvasId, onClose }: { canvasId: string; onClos
               </div>
             )}
             {report.diff_stat && (
-              <details className="rounded-sm bg-surface-subtle px-2.5 py-2">
-                <summary className="cursor-pointer font-medium text-ink-secondary">
-                  {zh ? "变更统计" : "Diff stat"}
-                </summary>
+              <Disclosure
+                className="rounded-sm bg-surface-subtle px-2.5 py-2"
+                summary={zh ? "变更统计" : "Diff stat"}
+                summaryClassName="font-medium text-ink-secondary"
+              >
                 <pre className="mb-0 mt-2 max-h-48 overflow-auto text-xs text-ink-secondary">{report.diff_stat}</pre>
-              </details>
+              </Disclosure>
             )}
           </>
         )}

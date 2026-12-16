@@ -1,6 +1,7 @@
 import {
   Background,
   BackgroundVariant,
+  ConnectionMode,
   Controls,
   MarkerType,
   MiniMap,
@@ -16,19 +17,47 @@ import {
   applyNodeChanges,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { Upload } from "lucide-react";
+import {
+  BookOpen,
+  Bot,
+  CheckCircle2,
+  FolderArchive,
+  Layers,
+  LayoutGrid,
+  Link2,
+  Maximize2,
+  Pin,
+  SlidersHorizontal,
+  Trash2,
+  Upload,
+  Zap,
+} from "lucide-react";
+import { motion } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { EdgeRelation, NodeKind, NodeZone } from "../../api/types";
+import type { EdgeRelation, NodeKind, NodeProgress, NodeZone } from "../../api/types";
+import {
+  FAST_TRANSITION,
+  hasOpenModalOrMenu,
+  isEditableTarget,
+  isImeComposing,
+  runCanvasViewTransition,
+  SPRING_SNAPPY,
+} from "../../components/ui";
 import { TRANSLATIONS } from "../../i18n/translations";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import { useInspectorStore } from "../../stores/useInspectorStore";
 import { useModalStore } from "../../stores/useModalStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
+import { deriveApprovalGhostPreview } from "./approvalPreview";
+import { CanvasBatchToolbar } from "./CanvasBatchToolbar";
 import { CanvasBottomDock } from "./CanvasBottomDock";
+import { CanvasContextMenu, type ContextMenuItem } from "./CanvasContextMenu";
 import {
   CanvasNodeCard,
   type CanvasFlowNodeData,
+  type NodeApprovalState,
+  type NodeCompileState,
   type NodeImpactRole,
   type ReplayDiffStatus,
 } from "./CanvasNodeCard";
@@ -36,7 +65,7 @@ import { CanvasTimelineBar } from "./CanvasTimelineBar";
 import { EdgeRelationPopover } from "./EdgeRelationPopover";
 import { ExpandCapsuleDrawer } from "./ExpandCapsuleDrawer";
 import { ImpactRippleBanner } from "./ImpactRippleBanner";
-import { CanvasEdgeRoutingContext, SmartAvoidEdge } from "./SmartAvoidEdge";
+import { CanvasEdgeRoutingContext, SmartAvoidEdge, type NodeBox } from "./SmartAvoidEdge";
 import { bundleCanvasEdges, parseIntraCanvasEdge, undirectedPairKey } from "./edgeBundling";
 import {
   computeArchitecturalZones,
@@ -193,6 +222,8 @@ const BLUEPRINT_ZONE_META: Record<
 
 const nodeTypes = { memNode: CanvasNodeCard };
 const edgeTypes = { smartAvoid: SmartAvoidEdge };
+const MULTI_SELECT_KEYS = ["Meta", "Control", "Shift"];
+const PRO_OPTIONS = { hideAttribution: true };
 
 function CanvasBoardInner() {
   const { screenToFlowPosition, fitView, getInternalNode } = useReactFlow();
@@ -205,6 +236,7 @@ function CanvasBoardInner() {
   const setRightSidebarOpen = useWorkspaceStore((s) => s.setRightSidebarOpen);
 
   const detail = useCanvasStore((s) => s.detail);
+  const workspaceDir = useWorkspaceStore((s) => s.workspace?.workspace_dir);
   const applyingHistory = useCanvasStore((s) => s.isApplyingHistory);
   const lintResult = useCanvasStore((s) => s.lintResult);
   const snapshots = useCanvasStore((s) => s.snapshots);
@@ -220,6 +252,11 @@ function CanvasBoardInner() {
   const setSelectedNodeId = useCanvasStore((s) => s.setSelectedNodeId);
   const saveViewStates = useCanvasStore((s) => s.saveViewStates);
   const createNodeAt = useCanvasStore((s) => s.createNodeAt);
+  const upsertNode = useCanvasStore((s) => s.upsertNode);
+  const archiveNode = useCanvasStore((s) => s.archiveNode);
+  const updateNodeMetadata = useCanvasStore((s) => s.updateNodeMetadata);
+  const toggleNodePinToContext = useCanvasStore((s) => s.toggleNodePinToContext);
+  const compactSubcanvas = useCanvasStore((s) => s.compactSubcanvas);
   const attachNodeArtifact = useCanvasStore((s) => s.attachNodeArtifact);
   const drillIntoCanvas = useCanvasStore((s) => s.drillIntoCanvas);
   const expandCapsule = useCanvasStore((s) => s.expandCapsule);
@@ -234,15 +271,19 @@ function CanvasBoardInner() {
   const enterSnapshotReplay = useCanvasStore((s) => s.enterSnapshotReplay);
   const createMilestoneSnapshot = useCanvasStore((s) => s.createMilestoneSnapshot);
   const toggleCleanArchitectureMode = useCanvasStore((s) => s.toggleCleanArchitectureMode);
+  const activeCompileHighlight = useCanvasStore((s) => s.activeCompileHighlight);
 
   const resolveSourceRef = useInspectorStore((s) => s.resolveSourceRef);
+  const askAgentAboutNode = useInspectorStore((s) => s.askAgentAboutNode);
   const setRightPanelMode = useInspectorStore((s) => s.setRightPanelMode);
   const uploadWorkspaceArtifact = useInspectorStore((s) => s.uploadWorkspaceArtifact);
   const pendingApproval = useInspectorStore((s) => s.pendingApproval);
+  const approvalDraftEdits = useInspectorStore((s) => s.approvalDraftEdits);
   const approvalCanvasId = useInspectorStore((s) => s.runScope?.canvasId);
 
   const openQuickAddNodeModal = useModalStore((s) => s.openQuickAddNodeModal);
   const openPackModal = useModalStore((s) => s.openPackModal);
+  const openShortcutsModal = useModalStore((s) => s.openShortcutsModal);
 
   const isReplay = replaySnapshot !== null;
   const sourceEdges = useMemo(
@@ -354,6 +395,16 @@ function CanvasBoardInner() {
 
   const t = TRANSLATIONS[locale];
   const [flowNodes, setFlowNodes] = useState<Node<CanvasFlowNodeData>[]>([]);
+  const [isLayoutAnimating, setIsLayoutAnimating] = useState(false);
+  const layoutAnimationTimer = useRef<number | undefined>(undefined);
+  const layoutScope = useRef(0);
+  useEffect(() => {
+    setIsLayoutAnimating(false);
+    return () => {
+      layoutScope.current += 1;
+      window.clearTimeout(layoutAnimationTimer.current);
+    };
+  }, [detail?.canvas.id, workspaceDir]);
   const nodesInitialized = useNodesInitialized();
   const lastNodeFocus = useRef<typeof nodeFocusRequest>(null);
   const hasFocusTarget = flowNodes.some((node) => node.id === nodeFocusRequest?.nodeId);
@@ -386,28 +437,64 @@ function CanvasBoardInner() {
       window.cancelAnimationFrame(frame);
     };
   }, [fitView, getInternalNode, hasFocusTarget, nodesInitialized, nodeFocusRequest, flowNodes]);
-  const [pendingLink, setPendingLink] = useState<{ src: string; dst: string } | null>(null);
+  const [pendingLink, setPendingLink] = useState<{ src: string; dst: string; anchor?: { x: number; y: number } | null } | null>(null);
   const [editingEdgeId, setEditingEdgeId] = useState<string | null>(null);
+  const [edgeAnchor, setEdgeAnchor] = useState<{ x: number; y: number } | null>(null);
+  const [isConnecting, setIsConnecting] = useState(false);
+  const [multiSelectedIds, setMultiSelectedIds] = useState<string[]>([]);
+  const [contextMenu, setContextMenu] = useState<
+    | { kind: "node"; nodeId: string; x: number; y: number }
+    | { kind: "pane"; x: number; y: number; flowPos: { x: number; y: number } }
+    | null
+  >(null);
   const [canvasDragOver, setCanvasDragOver] = useState(false);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const dragStartPositions = useRef(new Map<string, { x: number; y: number }>());
   const autoPosCacheRef = useRef<Map<string, { x: number; y: number }>>(new Map());
   const lastAutoLaidOutSigRef = useRef<string | null>(null);
   const lastPaneClickRef = useRef<{ time: number; x: number; y: number }>({ time: 0, x: 0, y: 0 });
 
+  const clearMultiSelection = useCallback(() => {
+    setMultiSelectedIds((prev) => (prev.length === 0 ? prev : []));
+  }, []);
+
+  const handleSelectionChange = useCallback(
+    ({ nodes: selNodes }: { nodes: Node[] }) => {
+      const next = selNodes.length > 1 ? selNodes.map((n) => n.id).sort() : [];
+      setMultiSelectedIds((prev) =>
+        prev.length === next.length && prev.every((id, idx) => id === next[idx]) ? prev : next
+      );
+    },
+    []
+  );
+
+  const clientToViewportPoint = useCallback((clientPt?: { x: number; y: number } | null) => {
+    if (!clientPt || !viewportRef.current) return null;
+    const rect = viewportRef.current.getBoundingClientRect();
+    return { x: clientPt.x - rect.left, y: clientPt.y - rect.top };
+  }, []);
+
   useEffect(() => {
     setEditingEdgeId(null);
+    setEdgeAnchor(null);
     setPendingLink(null);
+    clearMultiSelection();
+    setContextMenu(null);
     autoPosCacheRef.current.clear();
     dragStartPositions.current.clear();
     lastAutoLaidOutSigRef.current = null;
-  }, [detail?.canvas.id]);
+  }, [detail?.canvas.id, clearMultiSelection]);
 
   useEffect(() => {
     if (isReplay) {
       setPendingLink(null);
       setEditingEdgeId(null);
+      setEdgeAnchor(null);
+      clearMultiSelection();
+      setContextMenu(null);
     }
-  }, [isReplay]);
+  }, [isReplay, clearMultiSelection]);
 
   const topologySig = useMemo(() => {
     if (!detail) return "";
@@ -560,6 +647,17 @@ function CanvasBoardInner() {
           else impactRole = "dimmed";
         }
 
+        let compileState: NodeCompileState | undefined;
+        if (!isReplay && activeCompileHighlight && activeCompileHighlight.canvasId === detail.canvas.id) {
+          if (activeCompileHighlight.hintCapsuleNodeIds.includes(n.id)) {
+            compileState = "hint";
+          } else if (activeCompileHighlight.includedIds.includes(n.id)) {
+            compileState = "included";
+          } else if (activeCompileHighlight.omittedIds.includes(n.id)) {
+            compileState = "omitted";
+          }
+        }
+
         const replayDiffStatus: ReplayDiffStatus = replayAdded.has(n.id)
           ? "added"
           : replayModified.has(n.id)
@@ -567,20 +665,28 @@ function CanvasBoardInner() {
             : "existing";
         const hiddenCounts = hiddenCountsByNodeId.get(n.id);
 
+        const isMulti = multiSelectedIds.length > 1;
+        const isNodeSelected = isMulti
+          ? multiSelectedIds.includes(n.id)
+          : n.id === selectedNodeId;
+
         return {
           id: n.id,
           type: "memNode",
           position: pos,
-          selected: n.id === selectedNodeId,
+          selected: isNodeSelected,
           data: {
             node: n,
             capsule: importedCapsule,
             capsuleSourceTitle,
             isApprovalTarget: !isReplay && approvalTargetIds.has(n.id),
             impactRole,
+            compileState,
             isStale: !isReplay && staleSet.has(n.id),
             isLinkSource: !isReplay && linkSourceNodeId === n.id,
             isLinkTarget: !isReplay && Boolean(linkSourceNodeId) && linkSourceNodeId !== n.id,
+            isMultiSelected: isMulti,
+            isPinnedToContext: Boolean(vs?.pinned_to_context),
             replayMode: isReplay,
             replayDiffStatus,
             highlightExtensionPoints: true,
@@ -596,6 +702,25 @@ function CanvasBoardInner() {
               setRightPanelMode("auto");
               setRightSidebarOpen(true);
             },
+            onStartLinkFromNode: isReplay ? undefined : (nid) => startLinkMode(nid),
+            onAskAgentAboutNode: (title, nid) => {
+              askAgentAboutNode(title, nid);
+              setRightSidebarOpen(true);
+            },
+            onTraceImpactNode: (nid) => void runTraceImpact(nid),
+            onTogglePinNode: isReplay ? undefined : (nid) => void toggleNodePinToContext(nid),
+            onArchiveNode: isReplay
+              ? undefined
+              : (nid) => {
+                  void archiveNode(nid).then((ok) => {
+                    if (ok) {
+                      pushToast(
+                        locale === "zh" ? "已归档节点（⌘Z 可撤销）" : "Node archived (⌘Z to undo)",
+                        "info"
+                      );
+                    }
+                  });
+                },
             onDropFileOnNode: isReplay ? undefined : (nid, file) => void handleDropFileOnNode(nid, file),
           },
         };
@@ -632,10 +757,18 @@ function CanvasBoardInner() {
     canvases,
     locale,
     selectedNodeId,
+    multiSelectedIds,
     impactResult,
+    activeCompileHighlight,
     linkSourceNodeId,
     expandCapsule,
     resolveSourceRef,
+    askAgentAboutNode,
+    startLinkMode,
+    runTraceImpact,
+    toggleNodePinToContext,
+    archiveNode,
+    pushToast,
     setSelectedNodeId,
     setRightPanelMode,
     setRightSidebarOpen,
@@ -678,18 +811,95 @@ function CanvasBoardInner() {
   }, [blueprintZones.length, flowNodes]);
 
   const handleSelectEdge = useCallback(
-    (edgeId: string) => {
+    (edgeId: string, clientPt?: { x: number; y: number }) => {
       setPendingLink(null);
       cancelLinkMode();
+      setContextMenu(null);
+      setEdgeAnchor(clientToViewportPoint(clientPt ?? lastPointerRef.current));
       setEditingEdgeId(edgeId);
     },
-    [cancelLinkMode]
+    [cancelLinkMode, clientToViewportPoint]
   );
 
-  const flowEdges: Edge[] = useMemo(() => {
-    if (!detail) return [];
+  // Stage 1 (Topology & Styling): depends ONLY on graph semantics, never recomputed during node drag.
+  const edgeTopology = useMemo(() => {
+    if (!detail) return null;
     const nodeById = new Map(activeNodes.map((n) => [n.id, n]));
     const validIds = new Set(activeNodes.map((n) => n.id));
+    const impactEdgeIds = new Set(impactResult?.affected_edge_ids ?? []);
+    const hasImpact = !isReplay && Boolean(impactResult);
+    const bundled = bundleCanvasEdges(detail.canvas.id, sourceEdges, validIds);
+    const reducedMotion = prefersReducedMotion();
+
+    const items = bundled
+      .map((bundle) => {
+        const srcNode = nodeById.get(bundle.source);
+        const dstNode = nodeById.get(bundle.target);
+        if (!srcNode || !dstNode) return null;
+        const primaryRel = bundle.primary.relation;
+        const cfg = EDGE_STYLE_MAP[primaryRel] || EDGE_STYLE_MAP.cites;
+        const isImpactEdge =
+          hasImpact && bundle.items.some((item) => impactEdgeIds.has(item.edge.id));
+        const dimEdge = hasImpact && !isImpactEdge;
+        const labelItems = bundle.items.map((item) => {
+          const itemCfg = EDGE_STYLE_MAP[item.edge.relation] || EDGE_STYLE_MAP.cites;
+          return {
+            edgeId: item.edge.id,
+            text: t.edgeRelations[item.edge.relation] || item.edge.relation,
+            ink: itemCfg.labelInk,
+            bg: itemCfg.labelBg,
+            direction: item.direction,
+          };
+        });
+        const showLabel =
+          bundle.items.length > 1 ||
+          primaryRel === "contradicts" ||
+          primaryRel === "qualifies" ||
+          primaryRel === "supersedes";
+        const markerType = cfg.marker ?? MarkerType.ArrowClosed;
+        const strokeColor = isImpactEdge ? "var(--color-impact-hit-border)" : cfg.stroke;
+        return {
+          bundle,
+          srcNode,
+          dstNode,
+          cfg,
+          isImpactEdge,
+          dimEdge,
+          labelItems,
+          labelText: labelItems.map((item) => item.text).join(" · "),
+          showLabel,
+          animated: !reducedMotion && (Boolean(cfg.animated) || isImpactEdge),
+          markerStart: bundle.bidirectional
+            ? { type: markerType, width: 14, height: 14, color: strokeColor }
+            : undefined,
+          markerEnd: { type: markerType, width: 14, height: 14, color: strokeColor },
+          style: {
+            stroke: strokeColor,
+            strokeWidth: primaryRel === "contradicts" || isImpactEdge ? 1.85 : 1.35,
+            strokeDasharray: cfg.dasharray,
+            opacity: dimEdge ? 0.2 : 0.9,
+          },
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    return { items };
+  }, [detail, activeNodes, sourceEdges, isReplay, impactResult, t]);
+
+  const anyDragging = useMemo(() => flowNodes.some((n) => n.dragging), [flowNodes]);
+  const lastPlacedEdgesRef = useRef<{ topology: typeof edgeTopology; edges: Edge[] }>({
+    topology: null,
+    edges: [],
+  });
+
+  // Stage 2 (Geometric Handle Placement): frozen during active drag for 60fps large-graph dragging,
+  // recalculated cleanly once on drag end or topology update.
+  const flowEdges: Edge[] = useMemo(() => {
+    if (!edgeTopology) return [];
+    if (anyDragging && lastPlacedEdgesRef.current.topology === edgeTopology) {
+      return lastPlacedEdgesRef.current.edges;
+    }
+
     const boxById = new Map<
       string,
       { x: number; y: number; width: number; height: number; cx: number; cy: number }
@@ -707,21 +917,16 @@ function CanvasBoardInner() {
         cy: fn.position.y + height / 2,
       });
     }
-    const impactEdgeIds = new Set(impactResult?.affected_edge_ids ?? []);
-    const hasImpact = !isReplay && Boolean(impactResult);
-    const bundled = bundleCanvasEdges(detail.canvas.id, sourceEdges, validIds);
+
     const placedBundles: Array<{
-      bundle: (typeof bundled)[number];
+      item: (typeof edgeTopology.items)[number];
       sourceHandle: string;
       targetHandle: string;
       isHorizontal: boolean;
     }> = [];
 
-    for (const bundle of bundled) {
-      const srcNode = nodeById.get(bundle.source);
-      const dstNode = nodeById.get(bundle.target);
-      if (!srcNode || !dstNode) continue;
-
+    for (const item of edgeTopology.items) {
+      const { bundle, srcNode, dstNode } = item;
       const srcBox = boxById.get(bundle.source);
       const dstBox = boxById.get(bundle.target);
       let sourceHandle = "bottom-src";
@@ -756,115 +961,90 @@ function CanvasBoardInner() {
         }
       }
 
-      placedBundles.push({ bundle, sourceHandle, targetHandle, isHorizontal });
+      placedBundles.push({ item, sourceHandle, targetHandle, isHorizontal });
     }
 
     // Group outgoing & incoming bundled wires per (node, handle) so lanes stagger cleanly.
     const outgoingGroups = new Map<string, Array<{ eId: string; sortCoord: number }>>();
     const incomingGroups = new Map<string, Array<{ eId: string; sortCoord: number }>>();
-    for (const item of placedBundles) {
-      const srcBox = boxById.get(item.bundle.source);
-      const dstBox = boxById.get(item.bundle.target);
-      const outKey = `${item.bundle.source}:${item.sourceHandle}`;
+    for (const placed of placedBundles) {
+      const { bundle } = placed.item;
+      const srcBox = boxById.get(bundle.source);
+      const dstBox = boxById.get(bundle.target);
+      const outKey = `${bundle.source}:${placed.sourceHandle}`;
       const outList = outgoingGroups.get(outKey) ?? [];
       outList.push({
-        eId: item.bundle.id,
-        sortCoord: item.isHorizontal ? (dstBox?.cy ?? 0) : (dstBox?.cx ?? 0),
+        eId: bundle.id,
+        sortCoord: placed.isHorizontal ? (dstBox?.cy ?? 0) : (dstBox?.cx ?? 0),
       });
       outgoingGroups.set(outKey, outList);
 
-      const inKey = `${item.bundle.target}:${item.targetHandle}`;
+      const inKey = `${bundle.target}:${placed.targetHandle}`;
       const inList = incomingGroups.get(inKey) ?? [];
       inList.push({
-        eId: item.bundle.id,
-        sortCoord: item.isHorizontal ? (srcBox?.cy ?? 0) : (srcBox?.cx ?? 0),
+        eId: bundle.id,
+        sortCoord: placed.isHorizontal ? (srcBox?.cy ?? 0) : (srcBox?.cx ?? 0),
       });
       incomingGroups.set(inKey, inList);
     }
+
     const laneMeta = new Map<string, { laneIndex: number; laneCount: number }>();
     for (const group of outgoingGroups.values()) {
       group.sort((a, b) => a.sortCoord - b.sortCoord);
-      group.forEach((item, idx) => {
-        laneMeta.set(item.eId, { laneIndex: idx, laneCount: group.length });
+      group.forEach((entry, idx) => {
+        laneMeta.set(entry.eId, { laneIndex: idx, laneCount: group.length });
       });
     }
     for (const group of incomingGroups.values()) {
       if (group.length <= 1) continue;
       group.sort((a, b) => a.sortCoord - b.sortCoord);
-      group.forEach((item, idx) => {
-        const cur = laneMeta.get(item.eId);
+      group.forEach((entry, idx) => {
+        const cur = laneMeta.get(entry.eId);
         if (!cur || group.length > cur.laneCount) {
-          laneMeta.set(item.eId, { laneIndex: idx, laneCount: group.length });
+          laneMeta.set(entry.eId, { laneIndex: idx, laneCount: group.length });
         }
       });
     }
 
-    const result: Edge[] = [];
-    for (const { bundle, sourceHandle, targetHandle, isHorizontal } of placedBundles) {
-      const primaryRel = bundle.primary.relation;
-      const cfg = EDGE_STYLE_MAP[primaryRel] || EDGE_STYLE_MAP.cites;
-      const isImpactEdge =
-        hasImpact && bundle.items.some((item) => impactEdgeIds.has(item.edge.id));
-      const dimEdge = hasImpact && !isImpactEdge;
-      const lane = laneMeta.get(bundle.id) ?? { laneIndex: 0, laneCount: 1 };
-      const labelItems = bundle.items.map((item) => {
-        const itemCfg = EDGE_STYLE_MAP[item.edge.relation] || EDGE_STYLE_MAP.cites;
-        return {
-          edgeId: item.edge.id,
-          text: t.edgeRelations[item.edge.relation] || item.edge.relation,
-          ink: itemCfg.labelInk,
-          bg: itemCfg.labelBg,
-          direction: item.direction,
-        };
-      });
-      const showLabel =
-        bundle.items.length > 1 ||
-        primaryRel === "contradicts" ||
-        primaryRel === "qualifies" ||
-        primaryRel === "supersedes";
-
-      const reducedMotion = prefersReducedMotion();
-      const markerType = cfg.marker ?? MarkerType.ArrowClosed;
-      const strokeColor = isImpactEdge ? "var(--color-impact-hit-border)" : cfg.stroke;
-
-      result.push({
-        id: bundle.id,
+    const result: Edge[] = placedBundles.map(({ item, sourceHandle, targetHandle, isHorizontal }) => {
+      const lane = laneMeta.get(item.bundle.id) ?? { laneIndex: 0, laneCount: 1 };
+      return {
+        id: item.bundle.id,
         type: "smartAvoid",
-        source: bundle.source,
-        target: bundle.target,
+        source: item.bundle.source,
+        target: item.bundle.target,
         sourceHandle,
         targetHandle,
-        animated: !reducedMotion && (Boolean(cfg.animated) || isImpactEdge),
-        markerStart: bundle.bidirectional
-          ? { type: markerType, width: 14, height: 14, color: strokeColor }
-          : undefined,
-        markerEnd: { type: markerType, width: 14, height: 14, color: strokeColor },
-        style: {
-          stroke: strokeColor,
-          strokeWidth: primaryRel === "contradicts" || isImpactEdge ? 1.85 : 1.35,
-          strokeDasharray: cfg.dasharray,
-          opacity: dimEdge ? 0.2 : 0.9,
-        },
+        animated: item.animated,
+        markerStart: item.markerStart,
+        markerEnd: item.markerEnd,
+        style: item.style,
         data: {
-          labelText: labelItems.map((item) => item.text).join(" · "),
-          labelInk: cfg.labelInk,
-          labelBg: cfg.labelBg,
-          labelItems,
-          bidirectional: bundle.bidirectional,
-          dimmed: dimEdge,
+          labelText: item.labelText,
+          labelInk: item.cfg.labelInk,
+          labelBg: item.cfg.labelBg,
+          labelItems: item.labelItems,
+          bidirectional: item.bundle.bidirectional,
+          dimmed: item.dimEdge,
           laneIndex: lane.laneIndex,
           laneCount: lane.laneCount,
           curveMode: isHorizontal ? "bezier" : "ortho",
-          showLabel,
+          showLabel: item.showLabel,
           onSelectEdge: isReplay ? undefined : handleSelectEdge,
         },
-      });
-    }
+      };
+    });
+
+    lastPlacedEdgesRef.current = { topology: edgeTopology, edges: result };
     return result;
-  }, [detail, activeNodes, sourceEdges, isReplay, flowNodes, impactResult, t, handleSelectEdge]);
+  }, [edgeTopology, anyDragging, flowNodes, isReplay, handleSelectEdge]);
 
   const handleNodesChange = useCallback(
     (changes: NodeChange<Node<CanvasFlowNodeData>>[]) => {
+      if (changes.some((change) => change.type === "position" && change.dragging)) {
+        window.clearTimeout(layoutAnimationTimer.current);
+        setIsLayoutAnimating(false);
+      }
       setFlowNodes((curr) => applyNodeChanges(changes, curr));
       const items = [];
       const baseline = [];
@@ -893,11 +1073,90 @@ function CanvasBoardInner() {
     [flowNodes, saveViewStates]
   );
 
-  const handleConnect = useCallback((conn: Connection) => {
-    if (conn.source && conn.target && conn.source !== conn.target) {
-      setPendingLink({ src: conn.source, dst: conn.target });
-    }
-  }, []);
+  const handleConnect = useCallback(
+    (conn: Connection) => {
+      if (conn.source && conn.target && conn.source !== conn.target) {
+        setPendingLink({
+          src: conn.source,
+          dst: conn.target,
+          anchor: clientToViewportPoint(lastPointerRef.current),
+        });
+      }
+    },
+    [clientToViewportPoint]
+  );
+
+  // Canvas-local keyboard shortcuts: N (add), L (link), F (fit view), Delete/Backspace (archive)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.defaultPrevented ||
+        e.metaKey ||
+        e.ctrlKey ||
+        e.altKey ||
+        isImeComposing(e) ||
+        isEditableTarget(e.target) ||
+        hasOpenModalOrMenu() ||
+        document.querySelector("[data-mc-overlay='true']")
+      ) {
+        return;
+      }
+      const key = e.key.toLowerCase();
+      if (key === "f") {
+        e.preventDefault();
+        void fitView({
+          padding: { top: "64px", right: "48px", bottom: "96px", left: "48px" },
+          maxZoom: 1,
+          duration: prefersReducedMotion() ? 0 : 220,
+        });
+      } else if (key === "n" && !isReplay) {
+        e.preventDefault();
+        openQuickAddNodeModal();
+      } else if (key === "l" && !isReplay && activeNodes.length > 0) {
+        e.preventDefault();
+        const src = selectedNodeId || activeNodes[0]?.id;
+        if (src) startLinkMode(src);
+      } else if ((e.key === "Backspace" || e.key === "Delete") && !isReplay) {
+        const targets =
+          multiSelectedIds.length > 0
+            ? multiSelectedIds
+            : selectedNodeId
+              ? [selectedNodeId]
+              : [];
+        if (targets.length === 0) return;
+        e.preventDefault();
+        void (async () => {
+          let archivedCount = 0;
+          for (const nid of targets) {
+            if (await archiveNode(nid)) archivedCount += 1;
+          }
+          clearMultiSelection();
+          if (archivedCount > 0) {
+            pushToast(
+              locale === "zh"
+                ? `已归档 ${archivedCount} 个节点（⌘Z 可撤销）`
+                : `Archived ${archivedCount} node${archivedCount > 1 ? "s" : ""} (⌘Z to undo)`,
+              "info"
+            );
+          }
+        })();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    fitView,
+    isReplay,
+    openQuickAddNodeModal,
+    activeNodes,
+    selectedNodeId,
+    multiSelectedIds,
+    startLinkMode,
+    archiveNode,
+    clearMultiSelection,
+    pushToast,
+    locale,
+  ]);
 
   const handleAutoLayout = async () => {
     if (!detail) return;
@@ -910,7 +1169,7 @@ function CanvasBoardInner() {
         };
       }
     }
-    const workspaceDir = useWorkspaceStore.getState().workspace?.workspace_dir;
+    const scope = layoutScope.current;
     const positions = await computeAutoLayout(
       detail.canvas.id,
       activeNodes,
@@ -920,11 +1179,16 @@ function CanvasBoardInner() {
       measuredDims
     );
     const current = useCanvasStore.getState();
-    if (current.activeCanvasId !== detail.canvas.id || current.isApplyingHistory ||
+    if (scope !== layoutScope.current || current.activeCanvasId !== detail.canvas.id || current.isApplyingHistory ||
       current.detail?.canvas.working_rev !== detail.canvas.working_rev ||
       useWorkspaceStore.getState().workspace?.workspace_dir !== workspaceDir) return;
     for (const [nodeId, pt] of Object.entries(positions)) {
       autoPosCacheRef.current.set(nodeId, pt);
+    }
+    if (!prefersReducedMotion()) {
+      window.clearTimeout(layoutAnimationTimer.current);
+      setIsLayoutAnimating(true);
+      layoutAnimationTimer.current = window.setTimeout(() => setIsLayoutAnimating(false), 320);
     }
     setFlowNodes((curr) =>
       curr.map((n) => (positions[n.id] ? { ...n, position: positions[n.id] } : n))
@@ -983,10 +1247,12 @@ function CanvasBoardInner() {
 
   const fitViewBottomPadding = expandedResult ? "260px" : impactResult ? "120px" : "96px";
 
-  const edgeRoutingSnapshot = useMemo(() => {
-    let anyDragging = false;
-    const nodeBoxes = flowNodes.map((n) => {
-      if (n.dragging) anyDragging = true;
+  const stableNodeBoxesRef = useRef<NodeBox[]>([]);
+  const stableNodeBoxes = useMemo(() => {
+    if (anyDragging && stableNodeBoxesRef.current.length > 0) {
+      return stableNodeBoxesRef.current;
+    }
+    const nextBoxes: NodeBox[] = flowNodes.map((n) => {
       const isCapsule = n.data?.node?.kind === "capsule";
       return {
         id: n.id,
@@ -996,12 +1262,295 @@ function CanvasBoardInner() {
         height: n.measured?.height ?? 180,
       };
     });
-    return { nodeBoxes, anyDragging };
-  }, [flowNodes]);
+    stableNodeBoxesRef.current = nextBoxes;
+    return nextBoxes;
+  }, [anyDragging, flowNodes]);
+
+  const edgeRoutingSnapshot = useMemo(
+    () => ({ nodeBoxes: stableNodeBoxes, anyDragging }),
+    [stableNodeBoxes, anyDragging]
+  );
+
+  // HITL Ghost Diff Preview overlay (proposed ghost nodes, updating sheen, removing outline, ghost edges)
+  const approvalPreview = useMemo(() => {
+    if (!detail || isReplay || !pendingApproval) {
+      return {
+        ghostNodes: [],
+        ghostEdges: [],
+        updatingNodeIds: new Set<string>(),
+        removingNodeIds: new Set<string>(),
+      };
+    }
+    const posMap = new Map<string, { x: number; y: number; width: number; height: number }>();
+    for (const box of stableNodeBoxes) {
+      posMap.set(box.id, box);
+    }
+    return deriveApprovalGhostPreview({
+      pending: pendingApproval,
+      approvalCanvasId,
+      canvasId: detail.canvas.id,
+      activeNodes,
+      existingPositions: posMap,
+      edits: approvalDraftEdits,
+    });
+  }, [detail, isReplay, pendingApproval, approvalCanvasId, activeNodes, stableNodeBoxes, approvalDraftEdits]);
+
+  const renderedFlowNodes = useMemo(() => {
+    const hasApprovalOverlay =
+      approvalPreview.ghostNodes.length > 0 ||
+      approvalPreview.updatingNodeIds.size > 0 ||
+      approvalPreview.removingNodeIds.size > 0;
+    if (!hasApprovalOverlay) return flowNodes;
+
+    const annotated = flowNodes.map((fn) => {
+      let approvalState: NodeApprovalState | undefined;
+      if (approvalPreview.removingNodeIds.has(fn.id)) approvalState = "removing";
+      else if (approvalPreview.updatingNodeIds.has(fn.id)) approvalState = "updating";
+      if (!approvalState) return fn;
+      return {
+        ...fn,
+        data: { ...fn.data, approvalState },
+      };
+    });
+
+    const ghosts: Node<CanvasFlowNodeData>[] = approvalPreview.ghostNodes.map((g) => ({
+      id: g.id,
+      type: "memNode",
+      position: g.position,
+      selected: false,
+      selectable: false,
+      draggable: false,
+      connectable: false,
+      data: {
+        node: g.node,
+        approvalState: "ghost-add",
+        locale,
+        dimPlannedNodes: false,
+        highlightExtensionPoints: false,
+      },
+    }));
+
+    return [...annotated, ...ghosts];
+  }, [flowNodes, approvalPreview, locale]);
+
+  const renderedFlowEdges = useMemo(() => {
+    if (approvalPreview.ghostEdges.length === 0) return flowEdges;
+    const reducedMotion = prefersReducedMotion();
+    const ghostEdges: Edge[] = approvalPreview.ghostEdges.map((ge) => {
+      const relLabel = t.edgeRelations[ge.relation] || ge.relation;
+      return {
+        id: ge.id,
+        type: "smartAvoid",
+        source: ge.source,
+        target: ge.target,
+        sourceHandle: "right-src",
+        targetHandle: "left-tgt",
+        animated: !reducedMotion,
+        selectable: false,
+        focusable: false,
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          width: 14,
+          height: 14,
+          color: "var(--color-diff-added-border)",
+        },
+        style: {
+          stroke: "var(--color-diff-added-border)",
+          strokeWidth: 1.65,
+          strokeDasharray: "6 4",
+          opacity: 0.9,
+        },
+        data: {
+          labelText: `+ ${relLabel}`,
+          labelInk: "var(--color-diff-added-ink)",
+          labelBg: "var(--color-diff-added-bg)",
+          curveMode: "bezier",
+          showLabel: true,
+        },
+      };
+    });
+    return [...flowEdges, ...ghostEdges];
+  }, [flowEdges, approvalPreview.ghostEdges, t]);
+
+  const hasGhostSummary =
+    !isReplay &&
+    Boolean(pendingApproval) &&
+    (approvalPreview.ghostNodes.length > 0 ||
+      approvalPreview.updatingNodeIds.size > 0 ||
+      approvalPreview.removingNodeIds.size > 0 ||
+      approvalPreview.ghostEdges.length > 0);
 
   if (!detail) return null;
 
   const nodeTitleById = new Map(activeNodes.map((n) => [n.id, n.title]));
+  const nodeById = new Map(activeNodes.map((n) => [n.id, n]));
+  const multiSelectedNodes = multiSelectedIds
+    .map((id) => nodeById.get(id))
+    .filter((n): n is NonNullable<typeof n> => Boolean(n));
+  const canCompactSelection =
+    multiSelectedNodes.length >= 2 && multiSelectedNodes.every((n) => n.kind !== "capsule");
+
+  const contextMenuItems: ContextMenuItem[] = (() => {
+    if (!contextMenu) return [];
+    const zh = locale === "zh";
+    if (contextMenu.kind === "pane") {
+      const { flowPos } = contextMenu;
+      const createQuick = (kind: NodeKind, title: string) => {
+        void createNodeAt(
+          { x: flowPos.x - 130, y: flowPos.y - 45 },
+          { kind, title, progress: "planned" }
+        ).then((created) => {
+          if (created) {
+            setRightPanelMode("auto");
+            setRightSidebarOpen(true);
+          }
+        });
+      };
+      return [
+        {
+          id: "new-module",
+          label: zh ? "在此新建模块" : "New Module Here",
+          icon: <Layers size={13} aria-hidden="true" />,
+          disabled: isReplay,
+          onSelect: () => createQuick("module", zh ? "未命名模块" : "Untitled Module"),
+        },
+        {
+          id: "new-decision",
+          label: zh ? "在此新建决策" : "New Decision Here",
+          icon: <CheckCircle2 size={13} aria-hidden="true" />,
+          disabled: isReplay,
+          onSelect: () => createQuick("decision", zh ? "未命名决策" : "Untitled Decision"),
+        },
+        {
+          id: "new-evidence",
+          label: zh ? "在此新建约束/依据" : "New Evidence Here",
+          icon: <BookOpen size={13} aria-hidden="true" />,
+          disabled: isReplay,
+          onSelect: () => createQuick("evidence", zh ? "未命名依据" : "Untitled Evidence"),
+        },
+        {
+          id: "auto-layout",
+          label: zh ? "按架构自动整理" : "Auto Layout",
+          icon: <LayoutGrid size={13} aria-hidden="true" />,
+          dividerBefore: true,
+          disabled: isReplay || activeNodes.length === 0,
+          onSelect: () => void handleAutoLayout(),
+        },
+        {
+          id: "fit-view",
+          label: zh ? "适配画布视野" : "Fit View",
+          icon: <Maximize2 size={13} aria-hidden="true" />,
+          shortcut: "F",
+          onSelect: () =>
+            void fitView({
+              padding: { top: "64px", right: "48px", bottom: "96px", left: "48px" },
+              maxZoom: 1,
+              duration: prefersReducedMotion() ? 0 : 220,
+            }),
+        },
+      ];
+    }
+
+    const targetNode = nodeById.get(contextMenu.nodeId);
+    if (!targetNode) return [];
+    const inMulti = multiSelectedIds.length >= 2 && multiSelectedIds.includes(targetNode.id);
+    if (inMulti) {
+      return [
+        {
+          id: "batch-compact",
+          label: zh
+            ? `折叠 ${multiSelectedIds.length} 项为子画布胶囊`
+            : `Pack ${multiSelectedIds.length} Nodes into Capsule`,
+          icon: <FolderArchive size={13} aria-hidden="true" />,
+          disabled: isReplay || !canCompactSelection,
+          onSelect: () => {
+            void compactSubcanvas({
+              node_ids: multiSelectedIds,
+              subcanvas_title: zh ? "新建子系统胶囊" : "New Subsystem Capsule",
+            }).then((ok) => {
+              if (ok) {
+                clearMultiSelection();
+                pushToast(zh ? "已折叠为子画布胶囊" : "Packed into sub-canvas capsule", "success");
+              }
+            });
+          },
+        },
+        {
+          id: "batch-archive",
+          label: zh ? `归档所选 ${multiSelectedIds.length} 项` : `Archive ${multiSelectedIds.length} Nodes`,
+          icon: <Trash2 size={13} aria-hidden="true" />,
+          tone: "danger",
+          dividerBefore: true,
+          disabled: isReplay,
+          onSelect: () => {
+            void (async () => {
+              for (const nid of multiSelectedIds) await archiveNode(nid);
+              clearMultiSelection();
+              pushToast(zh ? "已归档所选节点（⌘Z 可撤销）" : "Archived selected nodes (⌘Z to undo)", "info");
+            })();
+          },
+        },
+      ];
+    }
+
+    return [
+      {
+        id: "node-inspect",
+        label: zh ? "查看与编辑详情" : "Inspect & Edit",
+        icon: <SlidersHorizontal size={13} aria-hidden="true" />,
+        onSelect: () => {
+          setSelectedNodeId(targetNode.id);
+          setRightPanelMode("auto");
+          setRightSidebarOpen(true);
+        },
+      },
+      {
+        id: "node-link",
+        label: zh ? "从此节点连线" : "Link From Node",
+        icon: <Link2 size={13} aria-hidden="true" />,
+        shortcut: "L",
+        disabled: isReplay,
+        onSelect: () => startLinkMode(targetNode.id),
+      },
+      {
+        id: "node-ask",
+        label: zh ? "向 Agent 提问" : "Ask Agent",
+        icon: <Bot size={13} aria-hidden="true" />,
+        onSelect: () => {
+          askAgentAboutNode(targetNode.title, targetNode.id);
+          setRightSidebarOpen(true);
+        },
+      },
+      {
+        id: "node-impact",
+        label: zh ? "波及影响分析" : "Trace Impact",
+        icon: <Zap size={13} aria-hidden="true" />,
+        onSelect: () => void runTraceImpact(targetNode.id),
+      },
+      {
+        id: "node-pin",
+        label: zh ? "切换常驻上下文" : "Toggle Pin to Context",
+        icon: <Pin size={13} aria-hidden="true" />,
+        disabled: isReplay,
+        onSelect: () => void toggleNodePinToContext(targetNode.id),
+      },
+      {
+        id: "node-archive",
+        label: zh ? "归档删除节点" : "Archive Node",
+        icon: <Trash2 size={13} aria-hidden="true" />,
+        shortcut: "⌫",
+        tone: "danger",
+        dividerBefore: true,
+        disabled: isReplay,
+        onSelect: () => {
+          void archiveNode(targetNode.id).then((ok) => {
+            if (ok) pushToast(zh ? "已归档节点（⌘Z 可撤销）" : "Node archived (⌘Z to undo)", "info");
+          });
+        },
+      },
+    ];
+  })();
+
   return (
     <div
       className="flex h-full w-full flex-col bg-surface-canvas"
@@ -1020,7 +1569,18 @@ function CanvasBoardInner() {
         if (!isReplay) void handleCanvasDrop(e);
       }}
     >
-      {/* Integrated Editorial Timeline & View Overlay Header (never overlaps nodes) */}
+      {/* Architectural Drafting Paper Viewport (CSS Container Query root) */}
+      <div
+        ref={viewportRef}
+        onPointerMove={(e) => {
+          lastPointerRef.current = { x: e.clientX, y: e.clientY };
+        }}
+        className="mc-canvas-viewport @container/canvas relative min-h-0 flex-1"
+        data-layout-animating={isLayoutAnimating ? "true" : undefined}
+        data-connecting={isConnecting ? "true" : undefined}
+        data-link-mode={linkSourceNodeId ? "true" : undefined}
+      >
+      {/* Floating Timeline Pill & View Scope Overlay (liberates full vertical canvas height) */}
       <CanvasTimelineBar
         locale={locale}
         canvasTitle={detail.canvas.title}
@@ -1035,8 +1595,39 @@ function CanvasBoardInner() {
         onToggleCleanMode={toggleCleanArchitectureMode}
       />
 
-      {/* Architectural Drafting Paper Viewport (CSS Container Query root) */}
-      <div className="mc-canvas-viewport @container/canvas relative min-h-0 flex-1">
+      {/* Subtle Empty Canvas Discoverability Guide */}
+      {activeNodes.length === 0 && !isReplay && (
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-6">
+          <div className="pointer-events-auto max-w-sm rounded-lg border border-border-subtle bg-surface/95 px-5 py-4 text-center shadow-xs">
+            <div className="text-sm font-semibold text-ink-primary">
+              {locale === "zh" ? "开始绘制架构与记忆图谱" : "Start mapping your architecture"}
+            </div>
+            <p className="m-0 mt-1.5 text-xs leading-relaxed text-ink-muted">
+              {locale === "zh"
+                ? "双击画布任意位置新建模块，或拖入图片、HTML 原型与源码文件自动生成产物卡。"
+                : "Double-click anywhere to add a module, or drop images, HTML mockups, or code files onto the canvas."}
+            </p>
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-[11px] text-ink-secondary">
+              <button
+                type="button"
+                onClick={openQuickAddNodeModal}
+                className="inline-flex items-center gap-1 rounded-sm border border-border-default bg-surface-subtle px-2 py-1 font-medium hover:border-border-strong hover:text-ink-primary cursor-pointer"
+              >
+                <kbd className="font-mono text-[10px]">N</kbd>
+                <span>{locale === "zh" ? "新建节点" : "New node"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={openShortcutsModal}
+                className="inline-flex items-center gap-1 rounded-sm border border-border-default bg-surface-subtle px-2 py-1 font-medium hover:border-border-strong hover:text-ink-primary cursor-pointer"
+              >
+                <kbd className="font-mono text-[10px]">?</kbd>
+                <span>{locale === "zh" ? "快捷键" : "Shortcuts"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {/* File Drag-and-Drop Overlay */}
       {canvasDragOver && (
         <div className="pointer-events-none absolute inset-3 z-40 flex items-center justify-center rounded-lg border-2 border-dashed border-accent-link bg-surface-active/55">
@@ -1049,9 +1640,50 @@ function CanvasBoardInner() {
         </div>
       )}
 
+      {/* Live HITL Ghost Diff Preview Pill (hidden when Link Mode or Edge Popover is active) */}
+      {hasGhostSummary && !linkSourceNodeId && !pendingLink && !editingEdgeId && (
+        <motion.div
+          initial={{ opacity: 0, y: -6 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ ...SPRING_SNAPPY, opacity: FAST_TRANSITION }}
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none absolute left-1/2 top-3.5 z-20 flex max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-2 rounded-full border border-warning-border bg-surface/95 px-3 py-1 text-xs font-medium text-ink-primary shadow-sm"
+        >
+          <span className="h-2 w-2 shrink-0 rounded-full bg-diff-added-border" aria-hidden="true" />
+          <span className="truncate">
+            {locale === "zh" ? "画布提案幽灵预览" : "Proposal Ghost Preview"}
+          </span>
+          {approvalPreview.ghostNodes.length > 0 && (
+            <span className="rounded-full bg-diff-added-bg px-1.5 py-0.5 font-mono text-[11px] font-semibold text-diff-added-ink">
+              +{approvalPreview.ghostNodes.length}
+            </span>
+          )}
+          {approvalPreview.updatingNodeIds.size > 0 && (
+            <span className="rounded-full bg-warning-bg px-1.5 py-0.5 font-mono text-[11px] font-semibold text-warning-ink">
+              ~{approvalPreview.updatingNodeIds.size}
+            </span>
+          )}
+          {approvalPreview.removingNodeIds.size > 0 && (
+            <span className="rounded-full bg-diff-removed-bg px-1.5 py-0.5 font-mono text-[11px] font-semibold text-diff-removed-ink">
+              -{approvalPreview.removingNodeIds.size}
+            </span>
+          )}
+          {approvalPreview.ghostEdges.length > 0 && (
+            <span className="font-mono text-[11px] text-ink-muted">
+              +{approvalPreview.ghostEdges.length} {locale === "zh" ? "连线" : "edges"}
+            </span>
+          )}
+        </motion.div>
+      )}
+
       {/* Link Mode Banner (hidden when EdgeRelationPopover occupies top-center slot) */}
       {linkSourceNodeId && !pendingLink && !editingEdgeId && (
-        <div className="absolute left-1/2 top-3.5 z-30 flex max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-2.5 rounded-full bg-accent-primary px-3.5 py-1.5 text-xs text-white shadow-sm">
+        <motion.div
+          initial={{ opacity: 0, y: -6 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ ...SPRING_SNAPPY, opacity: FAST_TRANSITION }}
+          className="absolute left-1/2 top-3.5 z-30 flex max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-2.5 rounded-full bg-accent-primary px-3.5 py-1.5 text-xs text-accent-primary-ink shadow-sm">
           <span className="truncate">
             {locale === "zh"
               ? `选择目标节点，从「${nodeTitleById.get(linkSourceNodeId) || linkSourceNodeId}」建立关系`
@@ -1063,18 +1695,19 @@ function CanvasBoardInner() {
               cancelLinkMode();
               setPendingLink(null);
             }}
-            className="shrink-0 font-medium text-white/80 hover:text-white cursor-pointer"
+            className="shrink-0 font-medium text-accent-primary-ink/80 hover:text-accent-primary-ink cursor-pointer"
           >
             Esc
           </button>
-        </div>
+        </motion.div>
       )}
 
-      {/* Edge Relation Picker / Editor Popover */}
+      {/* Edge Relation Picker / Editor Popover (contextually anchored near clicked edge) */}
       {pendingLink && (
         <EdgeRelationPopover
           srcNodeId={nodeTitleById.get(pendingLink.src) || pendingLink.src}
           dstNodeId={nodeTitleById.get(pendingLink.dst) || pendingLink.dst}
+          anchor={pendingLink.anchor}
           locale={locale}
           onCancel={() => {
             setPendingLink(null);
@@ -1128,13 +1761,18 @@ function CanvasBoardInner() {
             initialRelation={targetEdge.relation}
             initialRationale={targetEdge.rationale}
             peerEdges={peerEdges}
+            anchor={edgeAnchor}
             onSwitchEdge={(nextId) => setEditingEdgeId(nextId)}
             locale={locale}
-            onCancel={() => setEditingEdgeId(null)}
+            onCancel={() => {
+              setEditingEdgeId(null);
+              setEdgeAnchor(null);
+            }}
             onSelect={async (relation, rationale) => {
               const updated = await updateEdge(targetEdge.id, { relation, rationale });
               if (updated) {
                 setEditingEdgeId(null);
+                setEdgeAnchor(null);
                 pushToast(t.edgeRelations[relation], "success");
               }
             }}
@@ -1143,40 +1781,87 @@ function CanvasBoardInner() {
               const ok = await deleteEdge(targetEdge.id);
               if (ok) {
                 setEditingEdgeId(nextPeer ? nextPeer.id : null);
+                if (!nextPeer) setEdgeAnchor(null);
               }
             }}
           />
         );
       })()}
 
+      {contextMenu && contextMenuItems.length > 0 && (
+        <CanvasContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          ariaLabel={locale === "zh" ? "画布右键菜单" : "Canvas context menu"}
+          items={contextMenuItems}
+          onClose={() => setContextMenu(null)}
+        />
+      )}
+
       <CanvasEdgeRoutingContext.Provider value={edgeRoutingSnapshot}>
       <ReactFlow
         key={detail.canvas.id}
-        nodes={flowNodes}
-        edges={flowEdges}
+        nodes={renderedFlowNodes}
+        edges={renderedFlowEdges}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
+        connectionMode={ConnectionMode.Loose}
+        selectionKeyCode="Shift"
+        multiSelectionKeyCode={MULTI_SELECT_KEYS}
         zoomOnDoubleClick={false}
         nodesDraggable={!applyingHistory && !isReplay}
         nodesConnectable={!isReplay}
         onNodesChange={handleNodesChange}
+        onConnectStart={() => setIsConnecting(true)}
+        onConnectEnd={() => setIsConnecting(false)}
         onConnect={isReplay ? undefined : handleConnect}
-        onEdgeClick={isReplay ? undefined : (_, edge) => handleSelectEdge(edge.id)}
-        onNodeClick={(_, node) => {
+        onSelectionChange={handleSelectionChange}
+        onEdgeClick={
+          isReplay
+            ? undefined
+            : (ev, edge) => handleSelectEdge(edge.id, { x: ev.clientX, y: ev.clientY })
+        }
+        onNodeContextMenu={(ev, node) => {
+          ev.preventDefault();
+          setPendingLink(null);
           setEditingEdgeId(null);
+          if (!multiSelectedIds.includes(node.id)) {
+            setSelectedNodeId(node.id);
+            clearMultiSelection();
+          }
+          setContextMenu({ kind: "node", nodeId: node.id, x: ev.clientX, y: ev.clientY });
+        }}
+        onPaneContextMenu={(ev) => {
+          ev.preventDefault();
+          setPendingLink(null);
+          setEditingEdgeId(null);
+          const flowPos = screenToFlowPosition({ x: ev.clientX, y: ev.clientY });
+          setContextMenu({ kind: "pane", x: ev.clientX, y: ev.clientY, flowPos });
+        }}
+        onNodeClick={(ev, node) => {
+          setEditingEdgeId(null);
+          setContextMenu(null);
           if (!isReplay && linkSourceNodeId) {
             if (linkSourceNodeId !== node.id) {
-              setPendingLink({ src: linkSourceNodeId, dst: node.id });
+              setPendingLink({
+                src: linkSourceNodeId,
+                dst: node.id,
+                anchor: clientToViewportPoint({ x: ev.clientX, y: ev.clientY }),
+              });
             }
             return;
           }
+          if (ev.shiftKey || ev.metaKey || ev.ctrlKey) return;
+          clearMultiSelection();
           setSelectedNodeId(node.id);
           setRightPanelMode("auto");
         }}
         onNodeDoubleClick={(_, node) => {
           const nd = node.data as CanvasFlowNodeData;
+          if (nd.approvalState === "ghost-add") return;
           if (!isReplay && nd.node.kind === "capsule" && nd.capsule?.source_canvas_id) {
-            void drillIntoCanvas(nd.capsule.source_canvas_id);
+            const targetId = nd.capsule.source_canvas_id;
+            void runCanvasViewTransition("in", () => drillIntoCanvas(targetId));
           } else {
             setSelectedNodeId(node.id);
             setRightPanelMode("auto");
@@ -1207,8 +1892,11 @@ function CanvasBoardInner() {
           }
           lastPaneClickRef.current = { time: now, x: e.clientX, y: e.clientY };
           setSelectedNodeId(null);
+          clearMultiSelection();
           setPendingLink(null);
           setEditingEdgeId(null);
+          setEdgeAnchor(null);
+          setContextMenu(null);
           cancelLinkMode();
         }}
         fitView={!nodeFocusRequest}
@@ -1218,7 +1906,7 @@ function CanvasBoardInner() {
         }}
         minZoom={0.25}
         maxZoom={1.8}
-        proOptions={{ hideAttribution: true }}
+        proOptions={PRO_OPTIONS}
       >
         <Background variant={BackgroundVariant.Dots} gap={20} size={0.95} color="var(--color-canvas-dots)" />
         {blueprintZones.length > 0 && (
@@ -1333,7 +2021,7 @@ function CanvasBoardInner() {
       </ReactFlow>
       </CanvasEdgeRoutingContext.Provider>
 
-      {/* Bottom Dock OR Impact Banner OR Expand Drawer (hidden in read-only Replay mode) */}
+      {/* Bottom Dock OR Batch Toolbar OR Impact Banner OR Expand Drawer (hidden in read-only Replay mode) */}
       {isReplay ? null : expandedResult ? (
         <ExpandCapsuleDrawer
           expandedResult={expandedResult}
@@ -1352,6 +2040,61 @@ function CanvasBoardInner() {
           }
           locale={locale}
           onExit={clearImpact}
+        />
+      ) : multiSelectedIds.length >= 2 ? (
+        <CanvasBatchToolbar
+          locale={locale}
+          selectedCount={multiSelectedIds.length}
+          canCompact={canCompactSelection}
+          onCompact={async (title) => {
+            const ok = await compactSubcanvas({
+              node_ids: multiSelectedIds,
+              subcanvas_title: title,
+            });
+            if (ok) {
+              clearMultiSelection();
+              pushToast(
+                locale === "zh" ? `已折叠为子画布胶囊「${title}」` : `Packed into "${title}"`,
+                "success"
+              );
+            }
+          }}
+          onBatchSetZone={async (zone) => {
+            for (const nid of multiSelectedIds) {
+              await updateNodeMetadata(nid, { zone });
+            }
+            pushToast(locale === "zh" ? "已更新所选节点分区" : "Updated zone for selected nodes", "success");
+          }}
+          onBatchSetProgress={async (progress: NodeProgress) => {
+            for (const nid of multiSelectedIds) {
+              const target = nodeById.get(nid);
+              if (!target || target.kind === "capsule") continue;
+              await upsertNode({
+                node_id: target.id,
+                kind: target.kind,
+                title: target.title,
+                content: target.content,
+                source_ref: target.source_ref,
+                progress,
+                attachments: target.attachments,
+              });
+            }
+            pushToast(locale === "zh" ? "已更新所选节点进度" : "Updated progress for selected nodes", "success");
+          }}
+          onBatchArchive={async () => {
+            for (const nid of multiSelectedIds) {
+              await archiveNode(nid);
+            }
+            clearMultiSelection();
+            pushToast(
+              locale === "zh" ? "已归档所选节点（⌘Z 可撤销）" : "Archived selected nodes (⌘Z to undo)",
+              "info"
+            );
+          }}
+          onClearSelection={() => {
+            clearMultiSelection();
+            setSelectedNodeId(null);
+          }}
         />
       ) : (
         <CanvasBottomDock

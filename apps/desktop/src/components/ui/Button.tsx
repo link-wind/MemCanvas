@@ -13,7 +13,7 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 
 const VARIANT_CLASSES: Record<ButtonVariant, string> = {
   primary:
-    "bg-accent-primary text-white border border-transparent hover:bg-accent-primary-hover shadow-xs",
+    "bg-accent-primary text-accent-primary-ink border border-transparent hover:bg-accent-primary-hover shadow-xs",
   secondary:
     "bg-surface text-ink-primary border border-border-default hover:bg-surface-subtle hover:border-border-strong shadow-xs disabled:bg-surface-subtle disabled:text-ink-muted disabled:border-border-subtle disabled:shadow-none",
   ghost:

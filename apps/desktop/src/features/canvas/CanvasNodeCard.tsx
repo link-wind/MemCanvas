@@ -1,8 +1,16 @@
-import { Handle, Position, useStore, type NodeProps, type ReactFlowState } from "@xyflow/react";
+import {
+  Handle,
+  NodeToolbar,
+  Position,
+  useStore,
+  type NodeProps,
+  type ReactFlowState,
+} from "@xyflow/react";
 import {
   AlertTriangle,
   ArrowUpRight,
   BookOpen,
+  Bot,
   Box,
   Check,
   CheckCircle2,
@@ -14,28 +22,40 @@ import {
   HelpCircle,
   Layers,
   Lightbulb,
+  Link2,
   Maximize2,
   Paperclip,
+  Pin,
   Plug,
+  Trash2,
+  Zap,
 } from "lucide-react";
+import { motion } from "motion/react";
 import { memo, useState } from "react";
 
 import type { CapsuleModel, NodeKind, NodeModel, NodeZone } from "../../api/types";
-import { cn } from "../../components/ui";
+import { cn, FAST_TRANSITION, SPRING_SNAPPY } from "../../components/ui";
 import { TRANSLATIONS, type Locale } from "../../i18n/translations";
+import { useCanvasStore } from "../../stores/useCanvasStore";
 
 export type NodeImpactRole = "none" | "source" | "hit" | "dimmed";
+export type NodeCompileState = "included" | "omitted" | "hint";
 export type ReplayDiffStatus = "existing" | "added" | "modified";
+export type NodeApprovalState = "ghost-add" | "updating" | "removing";
 
 export interface CanvasFlowNodeData extends Record<string, unknown> {
   node: NodeModel;
   capsule?: CapsuleModel;
   capsuleSourceTitle?: string;
   isApprovalTarget?: boolean;
+  approvalState?: NodeApprovalState;
   impactRole?: NodeImpactRole;
+  compileState?: NodeCompileState;
   isStale?: boolean;
   isLinkSource?: boolean;
   isLinkTarget?: boolean;
+  isMultiSelected?: boolean;
+  isPinnedToContext?: boolean;
   replayMode?: boolean;
   replayDiffStatus?: ReplayDiffStatus;
   highlightExtensionPoints?: boolean;
@@ -47,6 +67,11 @@ export interface CanvasFlowNodeData extends Record<string, unknown> {
   onExpandCapsule?: (capsuleId: string) => void;
   onOpenSourceRef?: (sourceRef: string) => void;
   onInspectNode?: (nodeId: string) => void;
+  onStartLinkFromNode?: (nodeId: string) => void;
+  onAskAgentAboutNode?: (title: string, nodeId: string) => void;
+  onTraceImpactNode?: (nodeId: string) => void;
+  onTogglePinNode?: (nodeId: string) => void;
+  onArchiveNode?: (nodeId: string) => void;
   onDropFileOnNode?: (nodeId: string, file: File) => void;
 }
 
@@ -81,7 +106,6 @@ const selectZoomLod = (s: ReactFlowState): ZoomLod =>
 interface KindCardTheme {
   card: string;
   header: string;
-  dot: string;
   accentLeft: string;
   hoverBorder: string;
 }
@@ -90,72 +114,68 @@ const KIND_CARD_THEME: Record<NodeKind, KindCardTheme> = {
   module: {
     card: "bg-module-card border-module-border",
     header: "bg-module-bg border-module-border/70 text-module-ink",
-    dot: "bg-module-accent",
     accentLeft: "border-l-module-accent",
     hoverBorder: "hover:border-module-accent",
   },
   capsule: {
     card: "bg-capsule-card border-capsule-border",
     header: "bg-capsule-bg border-capsule-border/80 text-capsule-ink",
-    dot: "bg-capsule-accent",
     accentLeft: "border-l-capsule-accent",
     hoverBorder: "hover:border-capsule-accent",
   },
   artifact: {
     card: "bg-artifact-card border-artifact-border",
     header: "bg-artifact-bg border-artifact-border/70 text-artifact-ink",
-    dot: "bg-artifact-accent",
     accentLeft: "border-l-artifact-accent",
     hoverBorder: "hover:border-artifact-accent",
   },
   decision: {
     card: "bg-decision-card border-decision-border",
     header: "bg-decision-bg border-decision-border/70 text-decision-ink",
-    dot: "bg-decision-accent",
     accentLeft: "border-l-decision-accent",
     hoverBorder: "hover:border-decision-accent",
   },
   evidence: {
     card: "bg-evidence-card border-evidence-border",
     header: "bg-evidence-bg border-evidence-border/70 text-evidence-ink",
-    dot: "bg-evidence-accent",
     accentLeft: "border-l-evidence-accent",
     hoverBorder: "hover:border-evidence-accent",
   },
   claim: {
     card: "bg-claim-card border-claim-border",
     header: "bg-claim-bg border-claim-border/70 text-claim-ink",
-    dot: "bg-claim-accent",
     accentLeft: "border-l-claim-accent",
     hoverBorder: "hover:border-claim-accent",
   },
   question: {
     card: "bg-question-card border-question-border",
     header: "bg-question-bg border-question-border/70 text-question-ink",
-    dot: "bg-question-accent",
     accentLeft: "border-l-question-accent",
     hoverBorder: "hover:border-question-accent",
   },
   reference: {
     card: "bg-reference-card border-reference-border",
     header: "bg-reference-bg border-reference-border/70 text-reference-ink",
-    dot: "bg-reference-accent",
     accentLeft: "border-l-reference-accent",
     hoverBorder: "hover:border-reference-accent",
   },
 };
 
-export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected }: NodeProps) {
+export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected, dragging }: NodeProps) {
   const zoomLod = useStore(selectZoomLod);
   const {
     node,
     capsule,
     capsuleSourceTitle,
     isApprovalTarget = false,
+    approvalState,
     impactRole = "none",
+    compileState,
     isStale = false,
     isLinkSource,
     isLinkTarget,
+    isMultiSelected = false,
+    isPinnedToContext = false,
     replayMode = false,
     replayDiffStatus = "existing",
     highlightExtensionPoints = true,
@@ -166,9 +186,15 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected }: N
     resolveArtifactUrl,
     onExpandCapsule,
     onInspectNode,
+    onStartLinkFromNode,
+    onAskAgentAboutNode,
+    onTraceImpactNode,
+    onTogglePinNode,
+    onArchiveNode,
     onDropFileOnNode,
   } = data as CanvasFlowNodeData;
 
+  const isHoverLinked = useCanvasStore((s) => s.hoveredNodeId === node.id);
   const [dragOver, setDragOver] = useState(false);
   const t = TRANSLATIONS[locale || "zh"];
   const caveatCount = capsule ? capsule.system_caveat_refs.length : 0;
@@ -258,6 +284,23 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected }: N
                               ? cn(kindTheme.card, "border-dashed shadow-none", kindTheme.hoverBorder)
                               : cn(kindTheme.card, "shadow-xs hover:shadow-sm", kindTheme.hoverBorder);
 
+  const effectiveApprovalState: NodeApprovalState | undefined =
+    !replayMode
+      ? approvalState ?? (isApprovalTarget ? "updating" : undefined)
+      : undefined;
+  const isGhostPreview = effectiveApprovalState === "ghost-add";
+
+  const showNodeToolbar = Boolean(
+    selected &&
+      !dragging &&
+      !replayMode &&
+      !isGhostPreview &&
+      !isMultiSelected &&
+      !isLinkSource &&
+      !isLinkTarget &&
+      (onStartLinkFromNode || onAskAgentAboutNode || onTraceImpactNode || onArchiveNode)
+  );
+
   return (
     <div
       onDragOver={(e) => {
@@ -278,8 +321,11 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected }: N
         }
       }}
       data-selected={selected ? "true" : undefined}
+      data-hover-linked={isHoverLinked ? "true" : undefined}
+      data-compile-state={compileState}
+      data-approval-state={effectiveApprovalState}
       className={cn(
-        "mc-node group relative overflow-hidden rounded-md border text-ink-primary transition-[border-color,box-shadow,background-color] duration-150",
+        "mc-node group relative rounded-md border text-ink-primary transition-[border-color,box-shadow,background-color] duration-150",
         isCapsule || imageAtt ? "w-[292px]" : "w-[264px]",
         cardSurfaceClass,
         isAnnotation && "border-l-[3px]",
@@ -292,42 +338,102 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected }: N
         !replayMode && isLinkTarget && "cursor-crosshair hover:border-accent-link"
       )}
     >
-      <Handle id="top-tgt" type="target" position={Position.Top} className="mc-flow-handle" />
-      <Handle
-        id="top-src"
-        type="source"
-        position={Position.Top}
-        className="mc-flow-handle opacity-0"
-      />
-      <Handle
-        id="left-tgt"
-        type="target"
-        position={Position.Left}
-        isConnectable={false}
-        className="mc-flow-handle opacity-0"
-      />
-      <Handle
-        id="left-src"
-        type="source"
-        position={Position.Left}
-        isConnectable={false}
-        className="mc-flow-handle opacity-0"
-      />
-      <Handle
-        id="right-src"
-        type="source"
-        position={Position.Right}
-        isConnectable={false}
-        className="mc-flow-handle opacity-0"
-      />
-      <Handle
-        id="right-tgt"
-        type="target"
-        position={Position.Right}
-        isConnectable={false}
-        className="mc-flow-handle opacity-0"
-      />
+      <NodeToolbar nodeId={node.id} isVisible={showNodeToolbar} position={Position.Top} offset={10}>
+        <motion.div
+          initial={{ opacity: 0, y: 4, scale: 0.96 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          transition={{ ...SPRING_SNAPPY, opacity: FAST_TRANSITION }}
+          role="toolbar"
+          aria-label={locale === "zh" ? "节点快捷操作" : "Node quick actions"}
+          className="nodrag nopan flex items-center gap-0.5 rounded-full border border-border-default bg-surface p-1 shadow-sm"
+        >
+          {onStartLinkFromNode && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onStartLinkFromNode(node.id);
+              }}
+              title={locale === "zh" ? "从此节点连线 (L)" : "Link from node (L)"}
+              className="inline-flex h-7 items-center gap-1 rounded-full px-2 text-xs font-medium text-ink-secondary transition-colors hover:bg-surface-muted hover:text-ink-primary cursor-pointer"
+            >
+              <Link2 size={13} aria-hidden="true" />
+              <span>{locale === "zh" ? "连线" : "Link"}</span>
+            </button>
+          )}
+          {onAskAgentAboutNode && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onAskAgentAboutNode(node.title, node.id);
+              }}
+              title={locale === "zh" ? "围绕此节点提问 Agent" : "Ask Agent about node"}
+              className="inline-flex h-7 items-center gap-1 rounded-full px-2 text-xs font-medium text-ink-secondary transition-colors hover:bg-surface-muted hover:text-ink-primary cursor-pointer"
+            >
+              <Bot size={13} aria-hidden="true" />
+              <span>{locale === "zh" ? "问 Agent" : "Ask"}</span>
+            </button>
+          )}
+          {onTraceImpactNode && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onTraceImpactNode(node.id);
+              }}
+              title={locale === "zh" ? "波及影响分析" : "Trace impact"}
+              aria-label={locale === "zh" ? "波及影响分析" : "Trace impact"}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-full text-ink-secondary transition-colors hover:bg-impact-source-bg hover:text-impact-source-ink cursor-pointer"
+            >
+              <Zap size={13} aria-hidden="true" />
+            </button>
+          )}
+          {onTogglePinNode && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onTogglePinNode(node.id);
+              }}
+              title={locale === "zh" ? (isPinnedToContext ? "取消常驻上下文" : "常驻到上下文") : isPinnedToContext ? "Unpin from context" : "Pin to context"}
+              aria-label={locale === "zh" ? (isPinnedToContext ? "取消常驻上下文" : "常驻到上下文") : isPinnedToContext ? "Unpin from context" : "Pin to context"}
+              aria-pressed={isPinnedToContext}
+              className={cn(
+                "inline-flex h-7 w-7 items-center justify-center rounded-full transition-colors cursor-pointer",
+                isPinnedToContext
+                  ? "bg-evidence-bg text-accent-link"
+                  : "text-ink-secondary hover:bg-surface-muted hover:text-ink-primary"
+              )}
+            >
+              <Pin size={13} aria-hidden="true" />
+            </button>
+          )}
+          {onArchiveNode && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onArchiveNode(node.id);
+              }}
+              title={locale === "zh" ? "归档节点 (Delete)" : "Archive node (Delete)"}
+              aria-label={locale === "zh" ? "归档节点" : "Archive node"}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-danger-bg hover:text-danger-ink cursor-pointer"
+            >
+              <Trash2 size={13} aria-hidden="true" />
+            </button>
+          )}
+        </motion.div>
+      </NodeToolbar>
 
+      <Handle id="top-tgt" type="target" position={Position.Top} data-visible-handle="true" className="mc-flow-handle" />
+      <Handle id="top-src" type="source" position={Position.Top} className="mc-flow-handle" />
+      <Handle id="left-tgt" type="target" position={Position.Left} data-visible-handle="true" className="mc-flow-handle" />
+      <Handle id="left-src" type="source" position={Position.Left} className="mc-flow-handle" />
+      <Handle id="right-src" type="source" position={Position.Right} data-visible-handle="true" className="mc-flow-handle" />
+      <Handle id="right-tgt" type="target" position={Position.Right} className="mc-flow-handle" />
+
+      <div className="overflow-hidden rounded-[9px]">
       {/* Mineral Kind Header Strip (each of the 8 node kinds carries its own distinct mineral hue) */}
       <div
         className={cn(
@@ -338,13 +444,6 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected }: N
         )}
       >
         <span className="inline-flex min-w-0 items-center gap-1.5 font-mono font-semibold uppercase tracking-[0.03em]">
-          <span
-            className={cn(
-              "h-2 w-2 shrink-0 rounded-full",
-              isImpactDimmed ? "bg-border-strong" : kindTheme.dot
-            )}
-            aria-hidden="true"
-          />
           <KindIcon kind={node.kind} isExternal={isExternalService} />
           <span className="truncate">
             {isCapsule
@@ -422,9 +521,19 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected }: N
               {hiddenEvidenceCount}
             </span>
           )}
-          {!replayMode && isApprovalTarget && (
+          {effectiveApprovalState === "ghost-add" && (
+            <span className="rounded-[3px] border border-diff-added-border/60 bg-diff-added-bg px-1.5 py-0.5 text-[0.63rem] font-semibold leading-none text-diff-added-ink">
+              {locale === "zh" ? "+ 提案预览" : "+ Proposed"}
+            </span>
+          )}
+          {effectiveApprovalState === "updating" && (
             <span className="rounded-[3px] bg-warning-bg px-1.5 py-0.5 text-[0.63rem] font-semibold leading-none text-warning-ink">
-              {locale === "zh" ? "待审批" : "Pending"}
+              {locale === "zh" ? "~ 待审批" : "~ Pending"}
+            </span>
+          )}
+          {effectiveApprovalState === "removing" && (
+            <span className="rounded-[3px] border border-diff-removed-border/60 bg-diff-removed-bg px-1.5 py-0.5 text-[0.63rem] font-semibold leading-none text-diff-removed-ink">
+              {locale === "zh" ? "- 待移除" : "- Removing"}
             </span>
           )}
           {isCapsule && caveatCount > 0 && (
@@ -474,23 +583,17 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected }: N
           {displayTitle}
         </div>
 
-        {!isOverview &&
-          displayContent &&
-          !imageAtt &&
-          !htmlAtt &&
-          !codeAtt &&
-          !repoAtt &&
-          attachments.length === 0 && (
-            <p
-              className={cn(
-                "m-0 mt-1 whitespace-pre-line text-[12.5px] leading-[18px]",
-                isCompact ? "line-clamp-1" : "line-clamp-2",
-                isPlannedDimmed || isImpactDimmed ? "text-ink-muted" : "text-ink-secondary"
-              )}
-            >
-              {displayContent}
-            </p>
-          )}
+        {!isOverview && displayContent && (
+          <p
+            className={cn(
+              "m-0 mt-1 whitespace-pre-line text-[12.5px] leading-[18px]",
+              isCompact || attachments.length > 0 ? "line-clamp-1" : "line-clamp-2",
+              isPlannedDimmed || isImpactDimmed ? "text-ink-muted" : "text-ink-secondary"
+            )}
+          >
+            {displayContent}
+          </p>
+        )}
 
         {!isOverview && isCapsule && !replayMode && (
           <div className="mt-2 flex items-center justify-between border-t border-border-subtle pt-1.5 text-[11.5px] text-ink-muted">
@@ -611,14 +714,10 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected }: N
           <span className="truncate font-semibold">{extensionPointLabel}</span>
         </div>
       )}
+      </div>
 
-      <Handle id="bottom-src" type="source" position={Position.Bottom} className="mc-flow-handle" />
-      <Handle
-        id="bottom-tgt"
-        type="target"
-        position={Position.Bottom}
-        className="mc-flow-handle opacity-0"
-      />
+      <Handle id="bottom-src" type="source" position={Position.Bottom} data-visible-handle="true" className="mc-flow-handle" />
+      <Handle id="bottom-tgt" type="target" position={Position.Bottom} className="mc-flow-handle" />
     </div>
   );
 });

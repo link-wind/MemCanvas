@@ -9,7 +9,7 @@ export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
 }
 
 const FIELD_BASE =
-  "w-full rounded-sm border border-border-default bg-surface-subtle text-ink-primary placeholder:text-ink-placeholder transition-colors duration-150 focus:bg-surface focus:border-accent-link";
+  "rounded-sm border border-border-default bg-surface-subtle text-ink-primary placeholder:text-ink-placeholder transition-colors duration-150 focus:bg-surface focus:border-accent-link";
 
 const INPUT_SIZE_CLASSES: Record<InputFieldSize, string> = {
   xs: "h-7 px-2 text-xs",
@@ -18,13 +18,25 @@ const INPUT_SIZE_CLASSES: Record<InputFieldSize, string> = {
 };
 
 export function Input({ fieldSize = "md", className, ...props }: InputProps) {
-  return <input className={cn(FIELD_BASE, INPUT_SIZE_CLASSES[fieldSize], className)} {...props} />;
+  const hasExplicitWidth = /\b(?:!)?w-/.test(className ?? "");
+  return (
+    <input
+      className={cn(!hasExplicitWidth && "w-full", FIELD_BASE, INPUT_SIZE_CLASSES[fieldSize], className)}
+      {...props}
+    />
+  );
 }
 
 export function Textarea({ className, ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  const hasExplicitWidth = /\b(?:!)?w-/.test(className ?? "");
   return (
     <textarea
-      className={cn(FIELD_BASE, "px-2.5 py-2 text-[13.5px] leading-relaxed resize-y", className)}
+      className={cn(
+        !hasExplicitWidth && "w-full",
+        FIELD_BASE,
+        "px-2.5 py-2 text-[13.5px] leading-relaxed resize-y",
+        className
+      )}
       {...props}
     />
   );

@@ -27,6 +27,7 @@ export function CommandPalette() {
   const openWorkspaceTreeModal = useModalStore((s) => s.openWorkspaceTreeModal);
   const openSettingsModal = useModalStore((s) => s.openSettingsModal);
   const openWorkspaceModal = useModalStore((s) => s.openWorkspaceModal);
+  const openShortcutsModal = useModalStore((s) => s.openShortcutsModal);
   const openDriftSyncPanel = useModalStore((s) => s.openDriftSyncPanel);
 
   const locale = useWorkspaceStore((s) => s.locale);
@@ -42,6 +43,7 @@ export function CommandPalette() {
   const setLeftTab = useWorkspaceStore((s) => s.setLeftTab);
   const toggleMiniMap = useWorkspaceStore((s) => s.toggleMiniMap);
   const toggleLocale = useWorkspaceStore((s) => s.toggleLocale);
+  const toggleThemeQuick = useWorkspaceStore((s) => s.toggleThemeQuick);
 
   const detail = useCanvasStore((s) => s.detail);
   const activeCanvasId = useCanvasStore((s) => s.activeCanvasId);
@@ -148,6 +150,22 @@ export function CommandPalette() {
           setRightSidebarOpen(true);
         },
       },
+      ...(detail
+        ? [
+            {
+              id: "act-ai-context",
+              label:
+                locale === "zh"
+                  ? "预览发给 AI 的画布上下文"
+                  : "Preview AI Context (Sent Nodes & Budget)",
+              group: locale === "zh" ? "面板" : "View",
+              run: () => {
+                setRightPanelMode("context");
+                setRightSidebarOpen(true);
+              },
+            },
+          ]
+        : []),
       {
         id: "act-tab-assets",
         label: t.tabCorpus,
@@ -164,10 +182,22 @@ export function CommandPalette() {
         run: () => toggleMiniMap(),
       },
       {
+        id: "act-theme",
+        label: locale === "zh" ? "切换深色 / 浅色外观" : "Toggle Dark / Light Theme",
+        group: locale === "zh" ? "偏好" : "Settings",
+        run: () => toggleThemeQuick(),
+      },
+      {
         id: "act-locale",
         label: locale === "zh" ? "Switch to English" : "切换为中文",
         group: locale === "zh" ? "偏好" : "Settings",
         run: () => toggleLocale(),
+      },
+      {
+        id: "act-shortcuts",
+        label: locale === "zh" ? "查看键盘快捷键 (?)" : "Keyboard Shortcuts (?)",
+        group: locale === "zh" ? "帮助" : "Help",
+        run: () => openShortcutsModal(),
       },
     ];
 
@@ -241,6 +271,7 @@ export function CommandPalette() {
     openWorkspaceTreeModal,
     openWorkspaceModal,
     openSettingsModal,
+    openShortcutsModal,
     client,
     backupWorkspace,
     exportMarkdown,

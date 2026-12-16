@@ -1,6 +1,8 @@
-import { type KeyboardEvent, type ReactNode, useRef } from "react";
+import { motion } from "motion/react";
+import { type KeyboardEvent, type ReactNode, useId, useRef } from "react";
 
 import { cn } from "./cn";
+import { SPRING_SNAPPY } from "./motion";
 
 export interface SegmentedOption<T extends string = string> {
   value: T;
@@ -29,6 +31,7 @@ export function SegmentedControl<T extends string = string>({
   fullWidth = false,
   className,
 }: SegmentedControlProps<T>) {
+  const indicatorId = useId();
   const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const activeIdx = options.findIndex((o) => o.value === value);
   const isRadio = mode === "radio";
@@ -81,16 +84,26 @@ export function SegmentedControl<T extends string = string>({
             onClick={() => onChange(opt.value)}
             onKeyDown={(e) => handleKeyDown(e, idx)}
             className={cn(
-              "inline-flex items-center justify-center gap-1 rounded-[4px] font-medium transition-all select-none cursor-pointer",
+              "relative inline-flex items-center justify-center gap-1 rounded-[4px] font-medium transition-colors select-none cursor-pointer",
               fullWidth && "flex-1",
               size === "xs" ? "h-7 px-2.5 text-xs" : "h-8 px-3 text-[13px]",
               active
-                ? "bg-surface text-ink-primary shadow-xs"
+                ? "text-ink-primary"
                 : "bg-transparent text-ink-muted hover:text-ink-primary"
             )}
           >
-            {opt.icon}
-            <span className="truncate">{opt.label}</span>
+            {active && (
+              <motion.span
+                layoutId={indicatorId}
+                transition={SPRING_SNAPPY}
+                aria-hidden="true"
+                className="absolute inset-0 rounded-[4px] bg-surface shadow-xs"
+              />
+            )}
+            <span className="relative z-10 inline-flex items-center gap-1 min-w-0">
+              {opt.icon}
+              <span className="truncate">{opt.label}</span>
+            </span>
           </button>
         );
       })}

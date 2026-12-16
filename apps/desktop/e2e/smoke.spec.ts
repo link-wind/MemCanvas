@@ -85,7 +85,7 @@ async function stopServer(child: ChildProcess) {
 }
 
 async function switchToEnglish(page: Page) {
-  await page.getByRole("button", { name: "Workspace menu" }).click();
+  await page.getByRole("button", { name: /Workspace menu|工作区菜单/ }).click();
   await page.getByRole("menuitem", { name: "Switch to English" }).click();
 }
 
@@ -210,11 +210,11 @@ test("repository canvas, workspace settings, drift and a live coding run", async
     const toolbar = page.getByRole("toolbar", { name: "Canvas actions" });
     await toolbar.getByRole("button", { name: "Add", exact: true }).click();
     const quickAdd = page.getByRole("dialog", { name: "New Semantic Node" });
-    const nodeTypes = quickAdd.getByRole("tablist", { name: "Node type" });
-    await expect(nodeTypes.getByRole("tab")).toHaveCount(3);
-    await expect(quickAdd.getByRole("tab", { name: "Reference" })).toBeHidden();
+    const nodeTypes = quickAdd.getByRole("radiogroup", { name: "Node type" });
+    await expect(nodeTypes.getByRole("radio")).toHaveCount(3);
+    await expect(quickAdd.getByRole("radio", { name: "Reference" })).toBeHidden();
     await quickAdd.getByText("More types", { exact: true }).click();
-    await quickAdd.getByRole("tab", { name: "Reference" }).click();
+    await quickAdd.getByRole("radio", { name: "Reference" }).click();
     await quickAdd.getByPlaceholder("Node title...").fill(addedNodeTitle);
     await quickAdd.getByRole("button", { name: "Create Node" }).click();
     await expect(addedNode).toBeVisible();
@@ -402,4 +402,68 @@ test("opens a regular folder and previews an uploaded asset without showing Git 
   await page.getByRole("button", { name: "Toggle right panel" }).click();
   await expect(sidebar).toBeHidden();
   await expect(page.getByRole("complementary", { name: /Node details|Agent copilot/ })).toBeVisible();
+});
+
+test("supports dark mode persistence, resizable panels, node toolbar, context menu, and shortcuts", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  const pageErrors: string[] = [];
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+
+  await page.goto(baseURL);
+  await switchToEnglish(page);
+  await expect(page.locator(".react-flow__node").first()).toBeVisible();
+
+  // 1. OKLCH Dark Mode quick toggle + persistence across reload + clean revert to system
+  await page.getByRole("button", { name: "Switch to dark theme" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(page.locator('meta[name="color-scheme"]')).toHaveAttribute("content", "dark");
+
+  await page.reload();
+  await switchToEnglish(page);
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.getByRole("button", { name: "Switch to light theme" }).click();
+  await expect(page.locator("html")).not.toHaveAttribute("data-theme");
+  await expect(page.locator('meta[name="color-scheme"]')).toHaveAttribute("content", "light dark");
+
+  // 2. Resizable split pane keyboard resize & double-click reset
+  const leftSep = page.getByRole("separator", { name: /Resize left sidebar/ });
+  const beforeVal = Number(await leftSep.getAttribute("aria-valuenow"));
+  await leftSep.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(leftSep).toHaveAttribute("aria-valuenow", String(beforeVal + 16));
+  await leftSep.dblclick();
+  await expect(leftSep).toHaveAttribute("aria-valuenow", "264");
+
+  // 3. Live React Flow NodeToolbar on selected node + right-click CanvasContextMenu
+  const firstNode = page.locator(".react-flow__node").first();
+  await firstNode.click();
+  const nodeToolbar = page.getByRole("toolbar", { name: "Node quick actions" });
+  await expect(nodeToolbar).toBeVisible();
+  await nodeToolbar.getByRole("button", { name: "Ask" }).click();
+  await expect(page.getByRole("complementary", { name: "Agent copilot" })).toBeVisible();
+
+  await firstNode.click({ button: "right" });
+  await expect(page.getByRole("menu", { name: "Canvas context menu" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu", { name: "Canvas context menu" })).toBeHidden();
+
+  // 4. Contextual AI Context Preview inside Agent panel + Keyboard Shortcuts modal (?) + sidebar shortcut ([)
+  await page.getByRole("complementary", { name: "Agent copilot" }).getByRole("button", { name: "AI Context" }).click();
+  await expect(page.getByRole("region", { name: "Token budget allocation" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Copy for AI" })).toBeVisible();
+
+  await page.keyboard.press("?");
+  const shortcutsDialog = page.getByRole("dialog", { name: "Keyboard Shortcuts" });
+  await expect(shortcutsDialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(shortcutsDialog).toBeHidden();
+
+  const leftSidebar = page.getByRole("complementary", { name: "Canvases" });
+  await expect(leftSidebar).toBeVisible();
+  await page.keyboard.press("[");
+  await expect(leftSidebar).toBeHidden();
+  await page.keyboard.press("[");
+  await expect(leftSidebar).toBeVisible();
+
+  expect(pageErrors).toEqual([]);
 });

@@ -6,12 +6,14 @@ import {
   GitFork,
   Languages,
   Map as MapIcon,
+  Moon,
   PanelLeft,
   PanelRight,
   Search,
   Settings,
   ShieldAlert,
   ShieldCheck,
+  Sun,
   WifiOff,
 } from "lucide-react";
 
@@ -20,12 +22,24 @@ import { useEffect, useRef, useState } from "react";
 import type { CanvasLintFinding } from "../api/types";
 import { DriftSyncPanel, driftSyncPanelId } from "../features/canvas/DriftSyncPanel";
 import { TRANSLATIONS } from "../i18n/translations";
+import { isMacTauri } from "../platform/bridge";
 import { useCanvasStore } from "../stores/useCanvasStore";
 import { useInspectorStore } from "../stores/useInspectorStore";
 import { useModalStore } from "../stores/useModalStore";
 import { useWorkspaceStore } from "../stores/useWorkspaceStore";
 import { buildCanvasHierarchyTree } from "./canvasHierarchy";
-import { Badge, Button, cn, hasOpenModalOrMenu, IconButton, isImeComposing, SelectMenu, type SelectMenuOption } from "./ui";
+import {
+  Badge,
+  Button,
+  cn,
+  hasOpenModalOrMenu,
+  IconButton,
+  isImeComposing,
+  resolveTheme,
+  runCanvasViewTransition,
+  SelectMenu,
+  type SelectMenuOption,
+} from "./ui";
 
 const CRITICAL_LINT_CODES = new Set([
   "STALE_CODE_REF",
@@ -34,6 +48,10 @@ const CRITICAL_LINT_CODES = new Set([
   "DANGLING_EDGE",
   "STALE_CAPSULE_IMPORT",
   "UNREPORTED_CONTRADICTION",
+  "DIAMOND_VERSION_SKEW",
+  "CONSTRAINT_KEY_CONFLICT",
+  "UNSATISFIED_ASSUMPTION",
+  "SEMANTIC_CONTRACT_CONFLICT",
 ]);
 
 const LINT_CODE_LABELS: Record<string, { zh: string; en: string }> = {
@@ -43,6 +61,10 @@ const LINT_CODE_LABELS: Record<string, { zh: string; en: string }> = {
   DANGLING_EDGE: { zh: "悬空连线", en: "Dangling edge" },
   STALE_CAPSULE_IMPORT: { zh: "胶囊版本过期", en: "Outdated capsule" },
   UNREPORTED_CONTRADICTION: { zh: "未披露冲突", en: "Unreported conflict" },
+  DIAMOND_VERSION_SKEW: { zh: "菱形依赖版本冲突", en: "Diamond version skew" },
+  CONSTRAINT_KEY_CONFLICT: { zh: "跨胶囊约束冲突", en: "Constraint conflict" },
+  UNSATISFIED_ASSUMPTION: { zh: "前置假设未满足", en: "Unsatisfied assumption" },
+  SEMANTIC_CONTRACT_CONFLICT: { zh: "语义契约冲突", en: "Semantic conflict" },
   DUPLICATE_EDGE: { zh: "重复连线", en: "Duplicate edge" },
   SELF_LOOP_EDGE: { zh: "自环连线", en: "Self-loop edge" },
   SEMANTIC_RELATION_MISMATCH: { zh: "关系类型建议", en: "Relation mismatch" },
@@ -78,6 +100,10 @@ export function TopBar() {
   const toggleRightSidebar = useWorkspaceStore((s) => s.toggleRightSidebar);
   const toggleMiniMap = useWorkspaceStore((s) => s.toggleMiniMap);
   const toggleLocale = useWorkspaceStore((s) => s.toggleLocale);
+  const themePreference = useWorkspaceStore((s) => s.themePreference);
+  const systemTheme = useWorkspaceStore((s) => s.systemTheme);
+  const toggleThemeQuick = useWorkspaceStore((s) => s.toggleThemeQuick);
+  const resolvedTheme = resolveTheme(themePreference, systemTheme);
   const openWorkspaceDir = useWorkspaceStore((s) => s.openWorkspaceDir);
   const pushToast = useWorkspaceStore((s) => s.pushToast);
 
@@ -87,6 +113,7 @@ export function TopBar() {
   const lintResult = useCanvasStore((s) => s.lintResult);
   const selectCanvas = useCanvasStore((s) => s.selectCanvas);
   const focusCanvasNode = useCanvasStore((s) => s.focusCanvasNode);
+  const setHoveredNodeId = useCanvasStore((s) => s.setHoveredNodeId);
   const navigateBreadcrumb = useCanvasStore((s) => s.navigateBreadcrumb);
   const setRightSidebarOpen = useWorkspaceStore((s) => s.setRightSidebarOpen);
   const setRightPanelMode = useInspectorStore((s) => s.setRightPanelMode);
@@ -249,8 +276,16 @@ export function TopBar() {
     else if (action === "toggle_locale") toggleLocale();
   };
 
+  const macOverlay = isMacTauri();
+
   return (
-    <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border-subtle bg-surface px-3">
+    <header
+      data-tauri-drag-region={macOverlay ? "" : undefined}
+      className={cn(
+        "flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border-subtle bg-surface pr-3",
+        macOverlay ? "pl-[76px]" : "pl-3"
+      )}
+    >
       {/* Left: sidebar toggle + workspace menu + interactive drill-down breadcrumbs */}
       <div className="flex min-w-0 items-center gap-1.5">
         <IconButton
@@ -291,6 +326,7 @@ export function TopBar() {
 
         {detail && (
           <nav
+            data-tauri-drag-region={macOverlay ? "" : undefined}
             aria-label={locale === "zh" ? "画布层级导航" : "Canvas breadcrumb"}
             className="flex min-w-0 items-center gap-1"
           >
@@ -299,7 +335,7 @@ export function TopBar() {
               <span key={crumb.id} className="flex min-w-0 items-center gap-1">
                 <button
                   type="button"
-                  onClick={() => void navigateBreadcrumb(crumb.id)}
+                  onClick={() => void runCanvasViewTransition("out", () => navigateBreadcrumb(crumb.id))}
                   className="max-w-[180px] truncate rounded-sm px-2 py-1 text-[13.5px] font-medium text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink-primary cursor-pointer"
                 >
                   {crumb.title}
@@ -307,7 +343,11 @@ export function TopBar() {
                 <ChevronRight size={14} className="shrink-0 text-icon-muted" aria-hidden="true" />
               </span>
             ))}
-            <span aria-current="page" className="truncate px-1 text-[13.5px] font-semibold text-ink-primary">
+            <span
+              data-tauri-drag-region={macOverlay ? "" : undefined}
+              aria-current="page"
+              className="truncate px-1 text-[13.5px] font-semibold text-ink-primary"
+            >
               {detail.canvas.title}
             </span>
           </nav>
@@ -343,7 +383,7 @@ export function TopBar() {
               <span
                 aria-hidden="true"
                 className={cn(
-                  "mc-tabular absolute -right-1 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold leading-none text-white ring-2 ring-surface",
+                  "mc-tabular absolute -right-1 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold leading-none text-accent-primary-ink ring-2 ring-surface",
                   criticalFindings.length > 0
                     ? "bg-danger-accent"
                     : warningFindings.length > 0
@@ -409,7 +449,13 @@ export function TopBar() {
                           {group.items.map((f, idx) => (
                             <li
                               key={`${f.code}-${f.node_id ?? idx}-${idx}`}
-                              className="rounded-sm border border-border-subtle bg-surface-subtle p-2.5 text-xs"
+                              onMouseEnter={() => {
+                                if (f.node_id) setHoveredNodeId(f.node_id);
+                              }}
+                              onMouseLeave={() => {
+                                if (f.node_id) setHoveredNodeId(null);
+                              }}
+                              className="rounded-sm border border-border-subtle bg-surface-subtle p-2.5 text-xs transition-colors hover:border-border-default"
                             >
                               <div className="mb-1 flex items-center justify-between gap-2">
                                 <Badge
@@ -519,6 +565,41 @@ export function TopBar() {
           <Search size={14} aria-hidden="true" />
           <kbd className="font-mono text-xs text-ink-muted">⌘K</kbd>
         </button>
+
+        <IconButton
+          aria-label={
+            resolvedTheme === "dark"
+              ? locale === "zh"
+                ? "切换到浅色外观"
+                : "Switch to light theme"
+              : locale === "zh"
+                ? "切换到深色外观"
+                : "Switch to dark theme"
+          }
+          title={
+            resolvedTheme === "dark"
+              ? locale === "zh"
+                ? "切换到浅色外观"
+                : "Switch to light theme"
+              : locale === "zh"
+                ? "切换到深色外观"
+                : "Switch to dark theme"
+          }
+          size="sm"
+          onClick={(e) => {
+            const rect = e.currentTarget.getBoundingClientRect();
+            toggleThemeQuick({
+              x: rect.left + rect.width / 2,
+              y: rect.top + rect.height / 2,
+            });
+          }}
+        >
+          {resolvedTheme === "dark" ? (
+            <Sun size={15} aria-hidden="true" />
+          ) : (
+            <Moon size={15} aria-hidden="true" />
+          )}
+        </IconButton>
 
         <IconButton aria-label={settingsLabel} title={settingsLabel} size="sm" onClick={() => openSettings()}>
           <Settings size={16} aria-hidden="true" />

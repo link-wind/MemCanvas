@@ -10,7 +10,17 @@ import type {
   ProviderInfo,
   ProviderProbe,
 } from "../../api/types";
-import { Badge, Button, Dialog, Input, SegmentedControl, SelectMenu, Textarea } from "../../components/ui";
+import {
+  Badge,
+  Button,
+  Dialog,
+  Disclosure,
+  Input,
+  SegmentedControl,
+  SelectMenu,
+  Textarea,
+  type ThemePreference,
+} from "../../components/ui";
 import { isTauriRuntime, setSecret } from "../../platform/bridge";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import { useModalStore, type SettingsModalTab } from "../../stores/useModalStore";
@@ -426,19 +436,54 @@ function BackupTab({ t }: { t: Translate }) {
   );
 }
 
+function AppearanceSection({ t }: { t: Translate }) {
+  const themePreference = useWorkspaceStore((s) => s.themePreference);
+  const systemTheme = useWorkspaceStore((s) => s.systemTheme);
+  const setThemePreference = useWorkspaceStore((s) => s.setThemePreference);
+  const systemCurrent = systemTheme === "dark" ? t("当前深色", "Dark") : t("当前浅色", "Light");
+
+  return (
+    <section className={section}>
+      <h2 className={heading}>{t("外观主题", "Appearance")}</h2>
+      <p className={hint}>
+        {t(
+          "默认跟随系统外观，也可手动固定浅色或深色（OKLCH 矿物色板）。",
+          "Follows your OS color scheme by default, or pin Light / Dark explicitly."
+        )}
+      </p>
+      <SegmentedControl<ThemePreference>
+        ariaLabel={t("外观主题", "Appearance")}
+        value={themePreference}
+        onChange={(next) => setThemePreference(next)}
+        fullWidth
+        options={[
+          { value: "system", label: t(`跟随系统 (${systemCurrent})`, `System (${systemCurrent})`) },
+          { value: "light", label: t("浅色", "Light") },
+          { value: "dark", label: t("深色", "Dark") },
+        ]}
+      />
+    </section>
+  );
+}
+
 function AdvancedTab({ api, t }: TabProps) {
   const [codingOpened, setCodingOpened] = useState(false);
   return (
     <>
-      <BackupTab t={t} />
-      <details className="border-t border-border-subtle pt-3" onToggle={(event) => {
-        if (event.currentTarget.open) setCodingOpened(true);
-      }}>
-        <summary className="cursor-pointer rounded-sm text-sm font-semibold text-ink-primary">
-          {t("编码工具默认设置", "Coding CLI defaults")}
-        </summary>
+      <AppearanceSection t={t} />
+      <div className={divider}>
+        <BackupTab t={t} />
+      </div>
+      <Disclosure
+        className="border-t border-border-subtle pt-3"
+        onToggle={(event) => {
+          if (event.currentTarget.open) setCodingOpened(true);
+        }}
+        summary={t("编码工具默认设置", "Coding CLI defaults")}
+        summaryClassName="rounded-sm text-sm font-semibold text-ink-primary"
+      >
         {codingOpened && <div className="pt-3"><CodingTab api={api} t={t} /></div>}
-      </details>
+      </Disclosure>
     </>
   );
 }
