@@ -1,31 +1,61 @@
 ---
 name: memcanvas-memory
-description: Use MemCanvas as a universal progressive architecture, multimodal artifact, and auditable research memory workspace in Claude Code / Codex.
+description: Use MemCanvas MCP for project architecture, evidence, compositional memory and code drift in Claude Code or Codex.
 ---
 
-# MemCanvas Progressive Project & Research Workflow (Host Plugin)
+# MemCanvas v0.3
 
-Use your host tools to research, edit code, and verify changes. Use MemCanvas MCP tools to persist, lint, version, and trace structured project state and multimodal artifacts.
+Start with `memcanvas_compile(query="the current task")`. Omit `canvas_id` to auto-route across canvases in one call. Check the returned caveats and composition findings. Follow relevant `expansion_hints` with `memcanvas_expand` before relying on a capsule. Use `include_report=true` for the selection audit.
 
-1. **Orient first**: Call `memcanvas_overview` (without `canvas_id` to see all canvases/capsules, or with `canvas_id` to inspect current topology, mounted attachments, `progress`, and deterministic lint warnings including `STALE_CODE_REF` drift) and `memcanvas_compile` to load budgeted working context.
-2. **Respect Expansion Hints & Drift Warnings**:
-   - If `memcanvas_compile` surfaces `expansion_hints` on an imported capsule, call `memcanvas_expand` before making a final decision so hidden caveats are never missed.
-   - If `memcanvas_overview` reports `STALE_CODE_REF` on a mounted source file, call `memcanvas_sync_drift` to inspect affected modules, decisions, and Git changes.
-3. **Construct progressively with universal multimodal graphs (`memcanvas_mutate`)**:
-   - Decompose architecture or research pillars into `module` nodes (`progress`: `planned` -> `building` -> `verified` | `blocked`).
-   - Mount concrete deliverables as `artifact` nodes with `attachments`:
-     - Local source files (`type: "code_ref"`, a repo-relative URI in a bound workspace, and optional `line_start`/`line_end`). MemCanvas fingerprints the selected lines for drift detection.
-     - UI screenshots, HTML prototypes, model diagrams, or experiment curves (`type: "image"` or `"html"`).
-   - Mount open-source repositories (`type: "repo"`), docs (`type: "url"`), or papers as `reference` nodes.
-   - Record key architectural/methodological trade-offs as `decision` nodes, and targeted measurements/constraints/caveats as `evidence` nodes.
-   - Connect edges cleanly: `depends_on`, `implements`, `references`, `supports`, `qualifies`, `contradicts`, `supersedes`.
-4. **Pack completed subsystems**: Call `memcanvas_pack` when a sub-canvas reaches a milestone so the top-level architecture stays crisp and versioned. Resolve Contract Linter warnings before relying on the capsule downstream.
-5. **Invalidate minimally on change**: When a requirement, design, or mounted source file changes, call `memcanvas_trace_impact` to surface the exact downstream modules, artifacts, and dependent canvases to update.
+## Workspace and profiles
 
-## Coding sync
+Set the MemCanvas checkout path in `mcp.json` and launch from the target project. The template uses `uv run --project` to keep the caller's working directory. Without `--workspace`, the server prefers a local `.memcanvas/`, then a bound workspace, then `~/.memcanvas/<repo-slug>` for a Git repo. Outside a project it falls back to `~/.memcanvas/default_workspace`.
 
-1. Read persistent engineering rules with `memcanvas_memory` using `action: "read"`, or read the Markdown resource at `memcanvas://workspace/memory`.
-2. Call `memcanvas_compile` for the target canvas, then implement and verify the code changes in the repository.
-3. Call `memcanvas_sync_drift` with `canvas_id` and `action: "analyze"` to review stale or missing references, downstream impact, and Git changes.
-4. Use `memcanvas_mutate` for architecture changes. For reviewed source changes that preserve the architecture, use `memcanvas_sync_drift` with `action: "refresh_fingerprints"` and the affected `node_ids`. Set `mark_verified` when the affected nodes have been verified.
-5. Record durable decisions with `memcanvas_memory` using `action: "append"`, a `note`, and an optional `category`. Use `action: "replace"` with `content` when the whole memory document needs updating.
+The default full profile exposes ten tools. For `--profile slim`, append `"--profile", "slim"` to the server's `args` after `memcanvas-mcp`. Slim exposes only compile, overview, mutate, expand and sync_drift. Use the full profile for initialization, packing, impact tracing, workspace rules and proposals.
+
+## Build a four-zone blueprint
+
+Use `memcanvas_init_repo` to seed a new workspace. Inspect the scan against the real source files. Call `memcanvas_overview()` to find canvases and capsules, or pass `canvas_id` for node IDs, edges, lint and `working_rev`. Pass that revision as `expected_rev` when editing.
+
+Use `memcanvas_mutate` to create or update a batch of nodes and links atomically. Give architectural modules a `zone` based on their responsibility. Use `entry` for UI, CLI and API boundaries, `core` for domain logic, `external` for storage and integrations, and `crosscutting` for shared infrastructure, tests and tooling. Mark a supported extension with `extension_point` set to true or a short label.
+
+Example mutation arguments for a bound repository
+
+```json
+{
+  "canvas_id": "billing",
+  "expected_rev": 3,
+  "upsert_nodes": [
+    {
+      "temp_id": "$api", "kind": "module", "title": "Checkout API",
+      "zone": "entry", "extension_point": "Payment providers", "progress": "building",
+      "attachments": [
+        {"type": "code_ref", "title": "Routes", "uri": "src/api.py", "line_start": 1, "line_end": 24},
+        {"type": "html", "title": "Demo", "uri": "artifacts/demo.html"},
+        {"type": "image", "title": "Checkout", "uri": "artifacts/checkout.png"}
+      ]
+    },
+    {"temp_id": "$db", "kind": "module", "title": "Ledger", "zone": "external"}
+  ],
+  "link_edges": [{"src": "$api", "dst": "$db", "relation": "depends_on"}]
+}
+```
+
+Use real paths. A `code_ref` fingerprints the referenced source range. To update a node, send its `node_id` and only changed fields. Link `decision` nodes to supporting or qualifying `evidence`. Keep deliverables on `artifact` nodes and external sources on `reference` nodes.
+
+## Compose versioned capsules
+
+At a milestone, call `memcanvas_pack` with `canvas_id`, `purpose`, `expected_rev` and the relevant `exported_node_ids`. Supply typed v0.3 `CapsuleContract` fields directly as tool arguments.
+
+- Ground `key_claims` in `statement` and `evidence_node_ids`. Record caveats in `caveats_and_assumptions` with `condition` and `source_node_ids`.
+- Give `assumptions` a `statement`, `scope` and `source_node_ids`. Add `key`, `expected_value` and `required` for machine-checkable preconditions.
+- Give `constraints` a matching `scope`, `key`, string `value`, `severity` (`hard` or `soft`) and `source_node_ids`. Include a human-readable `statement` when useful. MCP maps `scope` to the contract's `domain`.
+- List `open_questions` as strings. Mounted dependencies are inferred. For explicit `dependencies`, give each upstream `capsule_id`, its numeric `version` and a `reason`.
+
+Check pack warnings. Mount the result with `memcanvas_mutate` using `import_capsule_id`, `import_zone` and optionally `import_extension_point`. Review `imported_capsule.composition_findings` and canvas lint. L1 flags incompatible dependency versions across paths. L2 checks conflicting constraints and unmet required assumptions. Resolve findings before relying on the composition.
+
+## Review and maintain memory
+
+- Stage tentative knowledge with `memcanvas_propose(action="propose", canvas_id=..., items=[...])`. Include `kind`, `title` and supporting `content`. Review deduplication and supersession matches with `list`, then use `accept` or `reject` with the `proposal_id` and current revision. Run `action="maintenance"` to inspect outstanding issues.
+- Read durable rules using `memcanvas_memory(action="read")` or `memcanvas://workspace/memory`. Append confirmed conventions with `action="append"` and a `note`.
+- After code changes, run `memcanvas_sync_drift(action="analyze", canvas_id=...)` and inspect downstream changes with `memcanvas_trace_impact`. Update changed architecture via `memcanvas_mutate`. Refresh reviewed, unchanged responsibilities with `action="refresh_fingerprints"` and the affected `node_ids`. Set `mark_verified` only after verification.

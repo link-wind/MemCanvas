@@ -4,11 +4,9 @@
       "command": "uv",
       "args": [
         "run",
-        "--directory",
+        "--project",
         "/ABSOLUTE/PATH/TO/MemCanvas",
-        "memcanvas-mcp",
-        "--workspace",
-        "~/.memcanvas/default_workspace"
+        "memcanvas-mcp"
       ]
     }
   }
