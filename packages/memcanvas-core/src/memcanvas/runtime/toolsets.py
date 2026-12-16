@@ -550,6 +550,23 @@ def run_epistemic_lint(
                     }
                 )
 
+    # Merge cross-capsule L1/L2 composition findings (avoid duplicating STALE_CAPSULE_IMPORT).
+    for comp_finding in workspace.composition.validator.validate_canvas(canvas_id):
+        if comp_finding.code == "STALE_CAPSULE_IMPORT":
+            continue
+        findings.append(
+            {
+                "code": comp_finding.code,
+                "tier": comp_finding.tier,
+                "severity": comp_finding.severity,
+                "node_id": comp_finding.node_ids[0] if comp_finding.node_ids else None,
+                "node_ids": comp_finding.node_ids,
+                "capsule_ids": comp_finding.capsule_ids,
+                "message": comp_finding.message,
+                "details": comp_finding.details,
+            }
+        )
+
     risk_edges = [e for e in edges if e.relation in {"contradicts", "qualifies", "supersedes"}]
     if nodes and not risk_edges:
         findings.append(
@@ -670,6 +687,11 @@ def build_epistemic_canvas_tools(
                     "source_ref": n.source_ref,
                     "status": n.status,
                     "progress": n.progress,
+                    **{
+                        key: n.metadata[key]
+                        for key in ("zone", "extension_point")
+                        if n.metadata.get(key)
+                    },
                     "attachments": [
                         {
                             "id": a.id,

@@ -200,6 +200,51 @@ class CompileContextRequest(BaseModel):
     enable_edges: bool = True
     enable_expansion_hints: bool = True
     enable_semantic: bool = True
+    focused_node_ids: list[str] = Field(default_factory=list)
+    pinned_node_ids: list[str] = Field(default_factory=list)
+    include_proposed: bool = False
+    use_cache: bool = True
+    actor_id: str = "human"
+
+
+class RouteCompileRequest(BaseModel):
+    query: str = ""
+    token_budget: int = 2000
+    max_canvases: int = Field(default=2, ge=1, le=5)
+    enable_edges: bool = True
+    enable_expansion_hints: bool = True
+    enable_semantic: bool = True
+    include_proposed: bool = False
+    actor_id: str = "human"
+
+
+class ValidateCompositionRequest(BaseModel):
+    enable_semantic_review: bool = False
+    provider: str | None = None
+    model: str = "deepseek-v3.2"
+    actor_id: str = "human"
+
+
+class ProposeMemoryItemRequest(BaseModel):
+    kind: NodeKind
+    title: str = Field(min_length=1)
+    content: str = ""
+    source_ref: str | None = None
+    progress: NodeProgress | None = None
+    attachments: list[Attachment] = Field(default_factory=list)
+    intent: Literal["auto", "create", "update", "supersede"] = "auto"
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class ProposeMemoryRequest(BaseModel):
+    items: list[ProposeMemoryItemRequest] = Field(min_length=1)
+    expected_rev: int | None = None
+    actor_id: str = "human"
+
+
+class ReviewProposalRequest(BaseModel):
+    decision: Literal["accept", "reject"]
+    expected_rev: int
     actor_id: str = "human"
 
 

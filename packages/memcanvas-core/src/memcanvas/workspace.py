@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from memcanvas.application.service import WorkspaceApplicationService
 from memcanvas.compiler.context_compiler import CompilerConfig, ContextCompiler
 from memcanvas.engine.canvas_engine import CanvasEngine
 from memcanvas.engine.composition import CompositionEngine
+from memcanvas.engine.consolidation import ConsolidationEngine
 from memcanvas.engine.scope import ScopeManager
 from memcanvas.storage.run_repo import RunRepository
 from memcanvas.storage.sqlite_store import SQLiteStore
@@ -32,7 +34,9 @@ class MemCanvasWorkspace:
         )
         self.canvas = CanvasEngine(self.store, self.scope)
         self.composition = CompositionEngine(self.store, self.scope)
+        self.consolidation = ConsolidationEngine(self.store, self.scope)
         self.compiler = ContextCompiler(self.store, self.scope, config=compiler_config)
+        self.service = WorkspaceApplicationService(self)
 
     def close(self) -> None:
         self.store.close()

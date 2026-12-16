@@ -177,14 +177,60 @@ class ContractCaveat(BaseModel):
     source_node_ids: list[str] = Field(default_factory=list)
 
 
+class ContractAssumption(BaseModel):
+    """Precondition assumed by a Capsule when composed into another Canvas."""
+
+    statement: str = Field(min_length=1)
+    domain: str | None = None
+    key: str | None = None
+    expected_value: str | None = None
+    required: bool = False
+    source_node_ids: list[str] = Field(default_factory=list)
+
+
+class ContractConstraint(BaseModel):
+    """Usage limit or invariant exported by a Capsule to downstream consumers."""
+
+    statement: str = Field(min_length=1)
+    domain: str | None = None
+    key: str | None = None
+    value: str | None = None
+    severity: Literal["hard", "soft"] = "hard"
+    source_node_ids: list[str] = Field(default_factory=list)
+
+
+class CapsuleDependency(BaseModel):
+    """Explicit upstream Capsule version dependency declared or inferred at pack time."""
+
+    capsule_id: str
+    source_canvas_id: str
+    source_version: int
+    reason: str = ""
+
+
 class CapsuleContract(BaseModel):
     """Agent-authored interface contract submitted during ``pack_canvas``."""
 
     purpose: str = Field(min_length=1)
     key_claims: list[ContractClaim] = Field(default_factory=list)
     caveats_and_assumptions: list[ContractCaveat] = Field(default_factory=list)
+    assumptions: list[ContractAssumption] = Field(default_factory=list)
+    constraints: list[ContractConstraint] = Field(default_factory=list)
+    dependencies: list[CapsuleDependency] = Field(default_factory=list)
     open_questions: list[str] = Field(default_factory=list)
     exported_node_ids: list[str] = Field(default_factory=list)
+
+
+class CompositionFinding(BaseModel):
+    """Cross-capsule compatibility finding emitted by L1/L2/L3 CompositionValidator."""
+
+    tier: Literal["L1", "L2", "L3"]
+    code: str
+    severity: Literal["warning", "error"] = "warning"
+    message: str
+    capsule_ids: list[str] = Field(default_factory=list)
+    node_ids: list[str] = Field(default_factory=list)
+    details: dict[str, Any] = Field(default_factory=dict)
 
 
 class LintWarning(BaseModel):
@@ -287,6 +333,57 @@ class ExpansionHint(BaseModel):
     reason: str
 
 
+class BudgetBucketUsage(BaseModel):
+    """Per-stratum token allocation summary inside a CompilationReport."""
+
+    bucket: Literal[
+        "header_and_conflicts",
+        "pinned",
+        "caveats_and_conflicts",
+        "decisions_and_modules",
+        "capsules",
+        "evidence_and_artifacts",
+        "relations_and_hints",
+    ]
+    tokens: int = 0
+    item_count: int = 0
+    floor_tokens: int = 0
+
+
+class NodeCompileDecision(BaseModel):
+    """Auditable inclusion/omission decision for a single Canvas node."""
+
+    node_ref: str
+    node_id: str
+    title: str
+    kind: NodeKind
+    bucket: str
+    tokens: int
+    score: float
+    decision: Literal["included", "omitted"]
+    reason: str
+
+
+class RoutedCanvasScore(BaseModel):
+    """Workspace-level routing attribution for a candidate Canvas."""
+
+    canvas_id: str
+    title: str
+    score: float
+    allocated_budget: int
+    reason: str
+
+
+class CompilationReport(BaseModel):
+    """Structured audit report attached to every CompiledContext."""
+
+    routed_canvases: list[RoutedCanvasScore] = Field(default_factory=list)
+    buckets: list[BudgetBucketUsage] = Field(default_factory=list)
+    node_decisions: list[NodeCompileDecision] = Field(default_factory=list)
+    composition_findings: list[CompositionFinding] = Field(default_factory=list)
+    cache_hit: bool = False
+
+
 class CompiledContext(BaseModel):
     canvas_id: str
     token_budget: int
@@ -296,6 +393,67 @@ class CompiledContext(BaseModel):
     omitted_refs: list[str] = Field(default_factory=list)
     expansion_hints: list[ExpansionHint] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    report: CompilationReport | None = None
+
+
+class MemoryProposalMatch(BaseModel):
+    """Similarity match against an existing active node during memory consolidation."""
+
+    node_id: str
+    title: str
+    kind: NodeKind
+    score: float
+    match_reason: str
+
+
+class MemoryProposalItem(BaseModel):
+    """Single staged candidate item inside a MemoryProposal changeset."""
+
+    staged_node_id: str
+    kind: NodeKind
+    title: str
+    content: str = ""
+    recommended_action: Literal["create", "update", "supersedes"]
+    target_node_id: str | None = None
+    staged_edge_id: str | None = None
+    matches: list[MemoryProposalMatch] = Field(default_factory=list)
+
+
+class MemoryProposal(BaseModel):
+    """Staged proposed-memory changeset awaiting acceptance or rejection."""
+
+    proposal_id: str
+    canvas_id: str
+    actor_id: str
+    status: Literal["pending", "accepted", "rejected"] = "pending"
+    working_rev: int
+    items: list[MemoryProposalItem] = Field(default_factory=list)
+    created_at: datetime = Field(default_factory=utc_now)
+
+
+class MemoryMaintenanceFinding(BaseModel):
+    """Zero-LLM memory hygiene diagnostic finding."""
+
+    code: Literal[
+        "UNARCHIVED_SUPERSEDED",
+        "STALE_CODE_REF",
+        "MISSING_CODE_REF",
+        "OUTDATED_CAPSULE_IMPORT",
+    ]
+    severity: Literal["warning", "error"] = "warning"
+    node_ids: list[str] = Field(default_factory=list)
+    message: str
+    suggested_action: str
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class MemoryMaintenanceReport(BaseModel):
+    """Deterministic hygiene audit report for a Canvas."""
+
+    canvas_id: str
+    working_rev: int
+    finding_count: int = 0
+    findings: list[MemoryMaintenanceFinding] = Field(default_factory=list)
 
 
 class ExpandResult(BaseModel):

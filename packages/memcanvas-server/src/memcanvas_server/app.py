@@ -104,6 +104,9 @@ from memcanvas_server.schemas import (
     OpenWorkspaceRequest,
     PackCanvasRequest,
     PingProviderRequest,
+    ProposeMemoryRequest,
+    ReviewProposalRequest,
+    RouteCompileRequest,
     SaveViewStateRequest,
     SearchCorpusRequest,
     SyncDriftRequest,
@@ -112,6 +115,7 @@ from memcanvas_server.schemas import (
     UpdateEdgeRequest,
     UpdateMemoryRequest,
     UpsertNodeRequest,
+    ValidateCompositionRequest,
 )
 from memcanvas_server.state import ServerState
 from memcanvas_server.toolsets import sanitize_artifact_filename
@@ -949,7 +953,7 @@ def create_app(
     def pack_canvas(canvas_id: str, req: PackCanvasRequest) -> dict[str, Any]:
         ws = state.workspace
         _ensure_canvas_role(ws, req.actor_id, canvas_id, "write")
-        cap, new_rev = ws.composition.pack_canvas(
+        cap, new_rev = ws.service.pack_capsule(
             req.actor_id,
             canvas_id,
             req.contract,
@@ -977,14 +981,39 @@ def create_app(
     def import_capsule(canvas_id: str, req: ImportCapsuleRequest) -> dict[str, Any]:
         ws = state.workspace
         _ensure_canvas_role(ws, req.actor_id, canvas_id, "write")
-        node, new_rev = ws.composition.import_capsule(
+        node, new_rev, findings = ws.service.import_capsule(
             req.actor_id,
             canvas_id,
             req.capsule_id,
             expected_rev=req.expected_rev,
             node_id=req.node_id,
         )
-        return {"node": node.model_dump(mode="json"), "working_rev": new_rev}
+        return {
+            "node": node.model_dump(mode="json"),
+            "working_rev": new_rev,
+            "composition_findings": [f.model_dump(mode="json") for f in findings],
+        }
+
+    @app.post("/api/canvases/{canvas_id}/validate-composition")
+    def validate_canvas_composition(
+        canvas_id: str, req: ValidateCompositionRequest
+    ) -> dict[str, Any]:
+        ws = state.workspace
+        _ensure_canvas_role(ws, req.actor_id, canvas_id, "read")
+        findings = ws.service.validate_composition(
+            req.actor_id,
+            canvas_id,
+            enable_semantic_review=req.enable_semantic_review,
+            gateway=state.gateway if req.enable_semantic_review else None,
+            model=req.model,
+            provider_name=req.provider,
+        )
+        return {
+            "canvas_id": canvas_id,
+            "semantic_review_enabled": req.enable_semantic_review,
+            "finding_count": len(findings),
+            "findings": [f.model_dump(mode="json") for f in findings],
+        }
 
     @app.post("/api/canvases/{canvas_id}/compile")
     def compile_context(canvas_id: str, req: CompileContextRequest) -> dict[str, Any]:
@@ -996,15 +1025,85 @@ def create_app(
             enable_semantic=req.enable_semantic,
         )
         embedder = _try_get_hybrid_embedder(state) if req.enable_semantic else None
-        compiled = ws.compiler.compile(
+        compiled = ws.service.compile_context(
             req.actor_id,
-            canvas_id,
+            canvas_id=canvas_id,
             query=req.query,
             token_budget=req.token_budget,
             config=cfg,
+            focused_node_ids=req.focused_node_ids,
+            pinned_node_ids=req.pinned_node_ids,
+            include_proposed=req.include_proposed,
+            use_cache=req.use_cache,
             embedder=embedder,
         )
         return compiled.model_dump(mode="json")
+
+    @app.post("/api/workspace/route-compile")
+    def route_compile_workspace(req: RouteCompileRequest) -> dict[str, Any]:
+        ws = state.workspace
+        cfg = CompilerConfig(
+            enable_edges=req.enable_edges,
+            enable_expansion_hints=req.enable_expansion_hints,
+            enable_semantic=req.enable_semantic,
+        )
+        embedder = _try_get_hybrid_embedder(state) if req.enable_semantic else None
+        compiled = ws.service.compile_context(
+            req.actor_id,
+            canvas_id=None,
+            query=req.query,
+            token_budget=req.token_budget,
+            max_canvases=req.max_canvases,
+            config=cfg,
+            include_proposed=req.include_proposed,
+            embedder=embedder,
+        )
+        return compiled.model_dump(mode="json")
+
+    @app.get("/api/canvases/{canvas_id}/proposals")
+    def list_canvas_proposals(canvas_id: str, actor_id: str = "human") -> dict[str, Any]:
+        ws = state.workspace
+        _ensure_canvas_role(ws, actor_id, canvas_id, "read")
+        proposals = ws.service.list_proposals(actor_id, canvas_id)
+        return {
+            "canvas_id": canvas_id,
+            "proposals": [p.model_dump(mode="json") for p in proposals],
+        }
+
+    @app.post("/api/canvases/{canvas_id}/proposals")
+    def propose_canvas_memory(canvas_id: str, req: ProposeMemoryRequest) -> dict[str, Any]:
+        ws = state.workspace
+        _ensure_canvas_role(ws, req.actor_id, canvas_id, "write")
+        embedder = _try_get_hybrid_embedder(state)
+        proposal = ws.service.propose_memory(
+            req.actor_id,
+            canvas_id,
+            [item.model_dump() for item in req.items],
+            expected_rev=req.expected_rev,
+            embedder=embedder,
+        )
+        return proposal.model_dump(mode="json")
+
+    @app.post("/api/canvases/{canvas_id}/proposals/{proposal_id}/review")
+    def review_canvas_proposal(
+        canvas_id: str, proposal_id: str, req: ReviewProposalRequest
+    ) -> dict[str, Any]:
+        ws = state.workspace
+        _ensure_canvas_role(ws, req.actor_id, canvas_id, "write")
+        return ws.service.review_proposal(
+            req.actor_id,
+            canvas_id,
+            proposal_id,
+            decision=req.decision,
+            expected_rev=req.expected_rev,
+        )
+
+    @app.get("/api/canvases/{canvas_id}/maintenance")
+    def canvas_maintenance(canvas_id: str, actor_id: str = "human") -> dict[str, Any]:
+        with state.repo_workspace() as (ws, directory):
+            _ensure_canvas_role(ws, actor_id, canvas_id, "read")
+            report = ws.service.maintenance_report(actor_id, canvas_id, base_dir=directory)
+            return report.model_dump(mode="json")
 
     @app.post("/api/canvases/{canvas_id}/trace-impact")
     def trace_impact(canvas_id: str, req: TraceImpactRequest) -> dict[str, Any]:
@@ -1499,7 +1598,11 @@ def create_app(
     # ------------------------------------------------------------------
 
     @app.websocket("/ws/events")
-    async def ws_events(websocket: WebSocket, token: str | None = None) -> None:
+    async def ws_events(
+        websocket: WebSocket,
+        token: str | None = None,
+        since_seq: int | None = None,
+    ) -> None:
         if not _is_allowed_ws_origin(
             websocket.headers.get("origin"), websocket.headers.get("host")
         ):
@@ -1510,7 +1613,12 @@ def create_app(
         ):
             await websocket.close(code=4401)
             return
-        await state.hub.connect(websocket)
+        replay_events = (
+            state.workspace.store.list_events(since_seq=since_seq, limit=500)
+            if since_seq is not None
+            else None
+        )
+        await state.hub.connect(websocket, replay_events=replay_events, since_seq=since_seq)
         try:
             while True:
                 # Keepalive receive loop (client can send "ping").

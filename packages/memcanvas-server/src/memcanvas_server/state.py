@@ -59,17 +59,33 @@ class WebSocketEventHub:
 
     def __init__(self) -> None:
         self._clients: set[WebSocket] = set()
+        self._client_last_seq: dict[WebSocket, int] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
 
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
 
-    async def connect(self, ws: WebSocket) -> None:
+    async def connect(
+        self,
+        ws: WebSocket,
+        *,
+        replay_events: list[EventRecord] | None = None,
+        since_seq: int | None = None,
+    ) -> None:
         await ws.accept()
+        last_sent = since_seq if since_seq is not None else 0
+        if replay_events:
+            for event in replay_events:
+                await ws.send_text(event.model_dump_json())
+                if event.seq is not None and event.seq > last_sent:
+                    last_sent = event.seq
         self._clients.add(ws)
+        if since_seq is not None or replay_events:
+            self._client_last_seq[ws] = last_sent
 
     def disconnect(self, ws: WebSocket) -> None:
         self._clients.discard(ws)
+        self._client_last_seq.pop(ws, None)
 
     @property
     def has_clients(self) -> bool:
@@ -79,26 +95,33 @@ class WebSocketEventHub:
         if not self._clients or self._loop is None or self._loop.is_closed():
             return
         payload = event.model_dump_json()
-        self._loop.call_soon_threadsafe(self._schedule_broadcast, payload)
+        self._loop.call_soon_threadsafe(self._schedule_broadcast, payload, event.seq)
 
     def publish_raw(self, payload_obj: dict[str, Any]) -> None:
         if not self._clients or self._loop is None or self._loop.is_closed():
             return
         payload = json.dumps(payload_obj, ensure_ascii=False)
-        self._loop.call_soon_threadsafe(self._schedule_broadcast, payload)
+        self._loop.call_soon_threadsafe(self._schedule_broadcast, payload, None)
 
-    def _schedule_broadcast(self, payload: str) -> None:
-        asyncio.create_task(self._broadcast(payload))
+    def _schedule_broadcast(self, payload: str, seq: int | None = None) -> None:
+        asyncio.create_task(self._broadcast(payload, seq=seq))
 
-    async def _broadcast(self, payload: str) -> None:
+    async def _broadcast(self, payload: str, *, seq: int | None = None) -> None:
         dead: list[WebSocket] = []
         for ws in list(self._clients):
+            if seq is not None:
+                min_seq = self._client_last_seq.get(ws)
+                if min_seq is not None and seq <= min_seq:
+                    continue
             try:
                 await ws.send_text(payload)
+                if seq is not None and ws in self._client_last_seq:
+                    self._client_last_seq[ws] = seq
             except Exception:
                 dead.append(ws)
         for ws in dead:
             self._clients.discard(ws)
+            self._client_last_seq.pop(ws, None)
 
 
 class ServerState:

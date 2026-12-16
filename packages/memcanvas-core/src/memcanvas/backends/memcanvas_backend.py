@@ -20,6 +20,7 @@ class AblationPolicy:
     """Feature flags enabling strict controlled ablations on the same underlying engine."""
 
     enable_edges: bool = True
+    enable_contracts: bool = True
     enable_lint: bool = True
     enable_detail_index: bool = True
     enable_expansion_hints: bool = True
@@ -40,13 +41,29 @@ class MemCanvasBackend:
         *,
         name: str = "memcanvas",
         policy: AblationPolicy | None = None,
+        enable_contracts: bool | None = None,
     ) -> None:
         self.workspace = workspace
         self.name = name
-        self.policy = policy or AblationPolicy()
+        base_policy = policy or AblationPolicy()
+        if enable_contracts is not None:
+            base_policy = AblationPolicy(
+                enable_edges=base_policy.enable_edges,
+                enable_contracts=enable_contracts,
+                enable_lint=base_policy.enable_lint and enable_contracts,
+                enable_detail_index=base_policy.enable_detail_index,
+                enable_expansion_hints=base_policy.enable_expansion_hints and enable_contracts,
+                conflict_aware_expand=base_policy.conflict_aware_expand and enable_contracts,
+                enable_lazy_expand=base_policy.enable_lazy_expand,
+                enable_session_aware_hint_suppression=(
+                    base_policy.enable_session_aware_hint_suppression
+                ),
+            )
+        self.policy = base_policy
         self._compiler_cfg = CompilerConfig(
             enable_edges=self.policy.enable_edges,
             enable_expansion_hints=self.policy.enable_expansion_hints,
+            enable_composition_conflicts=self.policy.enable_contracts,
         )
 
     def compile_working_context(
@@ -551,6 +568,10 @@ class MemCanvasBackend:
                 ]
                 contract_dict["exported_node_ids"] = active_nodes[:6]
 
+            if not self.policy.enable_contracts:
+                contract_dict["caveats_and_assumptions"] = []
+                contract_dict["assumptions"] = []
+                contract_dict["constraints"] = []
             contract = CapsuleContract.model_validate(contract_dict)
             cap, new_rev = self.workspace.composition.pack_canvas(
                 agent_id,
@@ -558,7 +579,7 @@ class MemCanvasBackend:
                 contract,
                 expected_rev=expected_rev,
                 commit_msg=args.get("commit_msg", "pack_canvas"),
-                enable_lint=self.policy.enable_lint,
+                enable_lint=self.policy.enable_lint and self.policy.enable_contracts,
                 enable_detail_index=self.policy.enable_detail_index,
             )
             return {
@@ -577,19 +598,26 @@ class MemCanvasBackend:
                 if args.get("expected_rev") is not None
                 else target_cvs.working_rev
             )
-            node, new_rev = self.workspace.composition.import_capsule(
+            (
+                node,
+                new_rev,
+                comp_findings,
+            ) = self.workspace.composition.import_capsule_with_diagnostics(
                 agent_id,
                 target_cvs.id,
                 args["capsule_id"],
                 expected_rev=expected_rev,
                 node_id=args.get("node_id"),
             )
-            return {
+            res: dict[str, Any] = {
                 "target_canvas_id": target_cvs.id,
                 "capsule_id": args["capsule_id"],
                 "node_id": node.id,
                 "revision": new_rev,
             }
+            if self.policy.enable_contracts:
+                res["composition_findings"] = [f.model_dump(mode="json") for f in comp_findings]
+            return res
 
         raise MemCanvasError(f"Unknown tool '{tool_name}'")
 
@@ -603,6 +631,7 @@ class ModularGraphBackend(MemCanvasBackend):
             name="modular_graph",
             policy=MemCanvasPolicy(
                 enable_edges=True,
+                enable_contracts=False,
                 enable_lint=False,
                 enable_detail_index=False,
                 enable_expansion_hints=False,

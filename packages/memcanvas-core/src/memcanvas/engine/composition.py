@@ -6,6 +6,7 @@ import math
 import re
 import uuid
 from collections import Counter, defaultdict, deque
+from typing import TYPE_CHECKING
 
 import networkx as nx
 
@@ -17,7 +18,9 @@ from memcanvas.domain.models import (
     CanvasSnapshot,
     Capsule,
     CapsuleContract,
+    CapsuleDependency,
     CapsuleImport,
+    CompositionFinding,
     Edge,
     EventRecord,
     ExpandResult,
@@ -26,8 +29,15 @@ from memcanvas.domain.models import (
     NodeRef,
 )
 from memcanvas.engine.canvas_engine import _DAG_EDGE_RELATIONS
+from memcanvas.engine.composition_validator import (
+    CompositionValidator,
+    SemanticReviewCallable,
+)
 from memcanvas.engine.scope import ScopeManager
 from memcanvas.storage.sqlite_store import SQLiteStore
+
+if TYPE_CHECKING:
+    from memcanvas.runtime.gateway import ProviderGateway
 
 _WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{2,}|[\u4e00-\u9fff]{2,}")
 _STOPWORDS = frozenset(
@@ -131,6 +141,31 @@ class CompositionEngine:
     def __init__(self, store: SQLiteStore, scope: ScopeManager) -> None:
         self._store = store
         self._scope = scope
+        self.validator = CompositionValidator(store)
+
+    def validate_composition(
+        self,
+        actor_id: str,
+        canvas_id: str,
+        *,
+        enable_semantic_review: bool = False,
+        gateway: ProviderGateway | None = None,
+        model: str = "deepseek-v3.2",
+        provider_name: str | None = None,
+        timeout_seconds: float = 15.0,
+        semantic_reviewer: SemanticReviewCallable | None = None,
+    ) -> list[CompositionFinding]:
+        """Validate cross-capsule composition compatibility (L1/L2 + optional L3)."""
+        self._scope.require(actor_id, canvas_id, "read")
+        return self.validator.validate_canvas(
+            canvas_id,
+            enable_semantic_review=enable_semantic_review,
+            gateway=gateway,
+            model=model,
+            provider_name=provider_name,
+            timeout_seconds=timeout_seconds,
+            semantic_reviewer=semantic_reviewer,
+        )
 
     def pack_canvas(
         self,
@@ -158,10 +193,15 @@ class CompositionEngine:
                 canvas_id, expected_rev, commit_msg=commit_msg
             )
 
+            # Auto-populate contract.dependencies from active nested Capsule nodes in snapshot.
+            enriched_contract = self._merge_inferred_dependencies(snapshot, contract)
+
             lint_warnings: list[LintWarning] = []
             system_caveat_refs: list[str] = []
             if enable_lint:
-                lint_warnings, system_caveat_refs = self._lint_contract(snapshot, contract)
+                lint_warnings, system_caveat_refs = self._lint_contract(
+                    snapshot, enriched_contract
+                )
                 system_caveat_refs = self._propagate_nested_caveats(snapshot, system_caveat_refs)
 
             detail_index = self._build_detail_index(snapshot) if enable_detail_index else {}
@@ -171,27 +211,28 @@ class CompositionEngine:
                 id=capsule_id or f"cap_{uuid.uuid4().hex[:10]}",
                 source_canvas_id=canvas_id,
                 source_version=snapshot.version,
-                contract=contract,
+                contract=enriched_contract,
                 lint_warnings=lint_warnings,
                 system_caveat_refs=system_caveat_refs,
                 detail_index=detail_index,
                 node_stats=node_stats,
             )
             self._store.save_capsule(cap)
-        self._store.append_event(
-            EventRecord(
-                run_id=run_id,
-                event_type="capsule.packed",
-                actor_id=actor_id,
-                canvas_id=canvas_id,
-                payload={
-                    "capsule_id": cap.id,
-                    "source_version": cap.source_version,
-                    "lint_warning_count": len(lint_warnings),
-                    "system_caveat_count": len(system_caveat_refs),
-                },
+            self._store.append_event(
+                EventRecord(
+                    run_id=run_id,
+                    event_type="capsule.packed",
+                    actor_id=actor_id,
+                    canvas_id=canvas_id,
+                    payload={
+                        "capsule_id": cap.id,
+                        "source_version": cap.source_version,
+                        "lint_warning_count": len(lint_warnings),
+                        "system_caveat_count": len(system_caveat_refs),
+                        "dependency_count": len(enriched_contract.dependencies),
+                    },
+                )
             )
-        )
         return cap, new_rev
 
     def import_capsule(
@@ -205,6 +246,27 @@ class CompositionEngine:
         run_id: str | None = None,
     ) -> tuple[Node, int]:
         """Attach an immutable Capsule as a node in target_canvas_id while rejecting DAG cycles."""
+        saved_node, new_rev, _ = self.import_capsule_with_diagnostics(
+            actor_id,
+            target_canvas_id,
+            capsule_id,
+            expected_rev=expected_rev,
+            node_id=node_id,
+            run_id=run_id,
+        )
+        return saved_node, new_rev
+
+    def import_capsule_with_diagnostics(
+        self,
+        actor_id: str,
+        target_canvas_id: str,
+        capsule_id: str,
+        *,
+        expected_rev: int,
+        node_id: str | None = None,
+        run_id: str | None = None,
+    ) -> tuple[Node, int, list[CompositionFinding]]:
+        """Attach an immutable Capsule and return non-blocking L1/L2 composition findings."""
         self._scope.require(actor_id, target_canvas_id, "write")
         self._scope.require_capsule_read(actor_id, capsule_id)
         capsule = self._store.get_capsule(capsule_id)
@@ -215,6 +277,14 @@ class CompositionEngine:
         if capsule.contract.key_claims:
             summary_lines.append(
                 "Key Claims: " + "; ".join(c.statement for c in capsule.contract.key_claims)
+            )
+        if capsule.contract.constraints:
+            summary_lines.append(
+                "Constraints: " + "; ".join(c.statement for c in capsule.contract.constraints)
+            )
+        if capsule.contract.assumptions:
+            summary_lines.append(
+                "Assumptions: " + "; ".join(a.statement for a in capsule.contract.assumptions)
             )
         if capsule.contract.caveats_and_assumptions:
             summary_lines.append(
@@ -250,23 +320,24 @@ class CompositionEngine:
                     capsule_id=capsule.id,
                 )
             )
-
-        self._store.append_event(
-            EventRecord(
-                run_id=run_id,
-                event_type="capsule.imported",
-                actor_id=actor_id,
-                canvas_id=target_canvas_id,
-                payload={
-                    "target_node_id": saved_node.id,
-                    "capsule_id": capsule.id,
-                    "source_canvas_id": capsule.source_canvas_id,
-                    "source_version": capsule.source_version,
-                    "rev": new_rev,
-                },
+            composition_findings = self.validator.validate_canvas(target_canvas_id)
+            self._store.append_event(
+                EventRecord(
+                    run_id=run_id,
+                    event_type="capsule.imported",
+                    actor_id=actor_id,
+                    canvas_id=target_canvas_id,
+                    payload={
+                        "target_node_id": saved_node.id,
+                        "capsule_id": capsule.id,
+                        "source_canvas_id": capsule.source_canvas_id,
+                        "source_version": capsule.source_version,
+                        "rev": new_rev,
+                        "composition_finding_count": len(composition_findings),
+                    },
+                )
             )
-        )
-        return saved_node, new_rev
+        return saved_node, new_rev, composition_findings
 
     def expand_capsule(
         self,
@@ -545,6 +616,37 @@ class CompositionEngine:
                 details={"canvas_id": canvas_id, "cycle": cycle_ids},
             )
 
+    def _merge_inferred_dependencies(
+        self,
+        snapshot: CanvasSnapshot,
+        contract: CapsuleContract,
+    ) -> CapsuleContract:
+        """Auto-record active imported Capsules from snapshot into contract.dependencies."""
+        deps = list(contract.dependencies)
+        seen_ids = {d.capsule_id for d in deps}
+        for node in snapshot.nodes:
+            if node.status != "active" or node.kind != "capsule":
+                continue
+            nested_id = node.metadata.get("capsule_id")
+            if not isinstance(nested_id, str) or nested_id in seen_ids:
+                continue
+            try:
+                nested_cap = self._store.get_capsule(nested_id)
+            except Exception:
+                continue
+            deps.append(
+                CapsuleDependency(
+                    capsule_id=nested_cap.id,
+                    source_canvas_id=nested_cap.source_canvas_id,
+                    source_version=nested_cap.source_version,
+                    reason=f"Imported in snapshot node '{node.id}'",
+                )
+            )
+            seen_ids.add(nested_cap.id)
+        if len(deps) == len(contract.dependencies):
+            return contract
+        return contract.model_copy(update={"dependencies": deps})
+
     @staticmethod
     def _validate_contract_refs(contract: CapsuleContract, valid_node_ids: set[str]) -> None:
         missing: list[str] = []
@@ -557,6 +659,14 @@ class CompositionEngine:
                     missing.append(nid)
         for caveat in contract.caveats_and_assumptions:
             for nid in caveat.source_node_ids:
+                if nid not in valid_node_ids:
+                    missing.append(nid)
+        for assumption in contract.assumptions:
+            for nid in assumption.source_node_ids:
+                if nid not in valid_node_ids:
+                    missing.append(nid)
+        for constraint in contract.constraints:
+            for nid in constraint.source_node_ids:
                 if nid not in valid_node_ids:
                     missing.append(nid)
         if missing:

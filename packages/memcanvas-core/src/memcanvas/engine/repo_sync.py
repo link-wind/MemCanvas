@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -602,6 +604,35 @@ def _module_for_file(file_path: str, module_paths: list[str]) -> str | None:
     return None
 
 
+def _infer_blueprint_zone(
+    module_path: str, *, is_root: bool = False
+) -> Literal["entry", "core", "external", "crosscutting"]:
+    """Prefer the most specific recognized component, including package suffixes."""
+    if is_root:
+        return "core"
+    for part in reversed(re.split(r"[/\\._-]+", module_path.lower())):
+        if part in {
+            "app", "apps", "desktop", "web", "ui", "frontend", "features", "views", "pages",
+            "screens", "cli", "cmd", "api", "server", "routes", "handlers", "controllers",
+            "gateway", "mcp",
+        }:
+            return "entry"
+        if part in {
+            "data", "storage", "db", "database", "protocols", "clients", "adapters", "providers",
+            "infra", "integrations", "network", "connectors", "repos", "repositories",
+        }:
+            return "external"
+        if part in {
+            "shared", "common", "utils", "util", "lib", "test", "tests", "docs", "scripts",
+            "benchmarks", "experiments", "android", "macos", "ios", "linux", "windows", "config",
+            "telemetry", "observability",
+        }:
+            return "crosscutting"
+        if part in {"core", "engine", "domain", "services", "compiler"}:
+            return "core"
+    return "core"
+
+
 def _build_onboarding_prompt(
     repo_root: Path,
     canvas_id: str,
@@ -610,28 +641,48 @@ def _build_onboarding_prompt(
     effective_mode: Literal["new", "existing"],
     recent_commits: list[str],
     dirty_count: int,
+    surface: Literal["desktop", "mcp"] = "desktop",
 ) -> str:
     if effective_mode == "new":
-        return (
+        intro = (
             f"We just initialized MemCanvas on `{repo_root.name}` (canvas `{canvas_id}`). "
             "Help define the initial system boundaries, key architecture decisions, "
             "engineering constraints in MEMORY.md, and first milestone modules."
         )
-    modules_str = ", ".join(m["path"] for m in scan["modules"][:8]) or "root files"
-    langs_str = ", ".join(f"{k}({v})" for k, v in scan["language_counts"].items()) or "unknown"
-    wip_note = (
-        f" There are currently {dirty_count} uncommitted file(s) in git."
-        if dirty_count
-        else ""
-    )
-    commits_note = (
-        f" Recent commits: {'; '.join(recent_commits[:3])}." if recent_commits else ""
-    )
+        if surface == "desktop":
+            return intro
+    else:
+        modules_str = ", ".join(m["path"] for m in scan["modules"][:8]) or "root files"
+        langs_str = ", ".join(f"{k}({v})" for k, v in scan["language_counts"].items()) or "unknown"
+        wip_note = (
+            f" There are currently {dirty_count} uncommitted file(s) in git."
+            if dirty_count
+            else ""
+        )
+        commits_note = (
+            f" Recent commits: {'; '.join(recent_commits[:3])}." if recent_commits else ""
+        )
+        intro = (
+            f"Analyze the bound repository `{repo_root.name}` and upgrade the initial static-scan "
+            f"skeleton on canvas `{canvas_id}` into an accurate, deep architecture map. "
+            f"Static scan detected languages [{langs_str}] and candidate modules [{modules_str}]."
+            f"{commits_note}{wip_note}"
+        )
+    if surface == "mcp":
+        return (
+            f"{intro}\n"
+            f"1. Call `memcanvas_overview` with canvas_id=`{canvas_id}` for IDs and working_rev. "
+            "Check the README, manifests and key entry files with host tools.\n"
+            "2. Use `memcanvas_mutate` with expected_rev to refine seeded nodes by node_id, "
+            "link dependencies and attach code_ref evidence. Assign each architectural module "
+            "and capsule a 4-zone blueprint `zone` (entry/core/external/crosscutting) and an "
+            "optional `extension_point`. For imports use import_zone and import_extension_point.\n"
+            "3. Stage tentative decisions with `memcanvas_propose` and record durable conventions "
+            "with `memcanvas_memory`. Use `memcanvas_pack` for verified subsystems, including "
+            "assumptions, constraints and open_questions. Review composition findings on import."
+        )
     return (
-        f"Analyze the bound repository `{repo_root.name}` and upgrade the initial static-scan "
-        f"skeleton on canvas `{canvas_id}` into an accurate, deep architecture map. "
-        f"Static scan detected languages [{langs_str}] and candidate modules [{modules_str}]."
-        f"{commits_note}{wip_note}\n"
+        f"{intro}\n"
         "Workflow:\n"
         "1. Spend at most 3-5 focused steps reading: call `get_canvas_overview` to inspect the "
         "seeded skeleton node IDs, then `list_repo_files` + `read_repo_file` on README.md, key "
@@ -730,7 +781,11 @@ def _seed_repo_graph(
         root_content,
         progress="planned" if mode == "new" else "building",
         attachments=mount(scan["root_entry_files"]) if mode == "existing" else [],
-        metadata={"repo_init_root": str(repo_root), "repo_init_mode": mode},
+        metadata={
+            "repo_init_root": str(repo_root),
+            "repo_init_mode": mode,
+            "zone": _infer_blueprint_zone(repo_root.name, is_root=True),
+        },
     )
     recent_commits: list[str] = []
     dirty_count = 0
@@ -788,6 +843,7 @@ def _seed_repo_graph(
                 " ".join(parts),
                 progress="building",
                 attachments=mount(module["entry_files"]),
+                metadata={"zone": _infer_blueprint_zone(mpath)},
             )
             module_ids[mpath] = module_id
             link(root_id, module_id, "depends_on")
@@ -908,6 +964,7 @@ def init_canvas_from_repo(
     title: str | None = None,
     mode: Literal["auto", "new", "existing"] = "auto",
     write_agent_guides: bool = False,
+    surface: Literal["desktop", "mcp"] = "desktop",
 ) -> dict[str, Any]:
     from memcanvas.runtime.toolsets import run_epistemic_lint
 
@@ -986,6 +1043,7 @@ def init_canvas_from_repo(
             effective_mode=effective_mode,
             recent_commits=recent_commits,
             dirty_count=dirty_count,
+            surface=surface,
         ),
     }
 
@@ -1027,6 +1085,106 @@ def find_project_workspace(start_dir: str | Path) -> Path | None:
         ):
             return ws
     return None
+
+
+def find_git_repo_root(start_dir: str | Path) -> Path | None:
+    """Walk upward from start_dir to find the enclosing Git repository root (excluding $HOME)."""
+    try:
+        current = Path(start_dir).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if current.is_file():
+        current = current.parent
+    home = Path.home().resolve()
+    for candidate in (current, *current.parents):
+        if candidate == candidate.parent or candidate == home:
+            break
+        if (candidate / ".git").exists():
+            return candidate
+    return None
+
+
+def find_bound_workspace(
+    start_dir: str | Path,
+    *,
+    workspaces_root: str | Path | None = None,
+) -> Path | None:
+    """Find an existing workspace under workspaces_root whose `repo.root` encloses start_dir."""
+    try:
+        current = Path(start_dir).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if current.is_file():
+        current = current.parent
+
+    root_dir = (
+        Path(workspaces_root).expanduser().resolve()
+        if workspaces_root is not None
+        else (Path.home() / PROJECT_WORKSPACE_DIRNAME).resolve()
+    )
+    if not root_dir.is_dir():
+        return None
+
+    best_match: tuple[int, int, Path] | None = None
+    for entry in sorted(root_dir.iterdir()):
+        if not entry.is_dir() or entry.is_symlink():
+            continue
+        meta_file = entry / "workspace.json"
+        if not meta_file.is_file():
+            continue
+        try:
+            meta = read_workspace_meta(entry)
+        except InvalidReferenceError:
+            continue
+        repo_cfg = meta.get("repo")
+        raw_root = repo_cfg.get("root") if isinstance(repo_cfg, dict) else None
+        if not isinstance(raw_root, str) or not raw_root.strip():
+            continue
+        try:
+            bound_root = Path(raw_root).expanduser().resolve()
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if current == bound_root or bound_root in current.parents:
+            # Prefer deepest matching repo root, and prefer named workspaces over default_workspace.
+            is_named = 1 if entry.name != "default_workspace" else 0
+            rank = (len(bound_root.parts), is_named)
+            if best_match is None or rank > (best_match[0], best_match[1]):
+                best_match = (rank[0], rank[1], entry)
+
+    return best_match[2] if best_match is not None else None
+
+
+def resolve_isolated_repo_workspace(
+    repo_root: str | Path,
+    *,
+    workspaces_root: str | Path | None = None,
+) -> Path:
+    """Derive a deterministic isolated workspace path under ~/.memcanvas/<repo-slug>."""
+    repo = Path(repo_root).expanduser().resolve()
+    root_dir = (
+        Path(workspaces_root).expanduser().resolve()
+        if workspaces_root is not None
+        else (Path.home() / PROJECT_WORKSPACE_DIRNAME).resolve()
+    )
+    slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", repo.name).strip(".-") or "project"
+    if slug == "default_workspace":
+        slug = "repo-default_workspace"
+    candidate = root_dir / slug
+    if candidate.is_dir() and (candidate / "workspace.json").is_file():
+        try:
+            meta = read_workspace_meta(candidate)
+        except InvalidReferenceError:
+            meta = {}
+        repo_cfg = meta.get("repo")
+        bound = repo_cfg.get("root") if isinstance(repo_cfg, dict) else None
+        if isinstance(bound, str) and bound.strip():
+            try:
+                if Path(bound).expanduser().resolve() != repo:
+                    short = hashlib.sha256(str(repo).encode("utf-8")).hexdigest()[:6]
+                    return root_dir / f"{slug}-{short}"
+            except (OSError, RuntimeError, ValueError):
+                pass
+    return candidate
 
 
 def init_project_workspace(

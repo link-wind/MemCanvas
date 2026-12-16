@@ -79,17 +79,18 @@ class CanvasEngine:
             description=description,
             owner_scope=owner_scope or actor_id,
         )
-        self._store.create_canvas(canvas)
-        self._scope.grant(actor_id, cid, "admin")
-        self._store.append_event(
-            EventRecord(
-                run_id=run_id,
-                event_type="canvas.created",
-                actor_id=actor_id,
-                canvas_id=cid,
-                payload={"title": title},
+        with self._store.transaction():
+            self._store.create_canvas(canvas)
+            self._scope.grant(actor_id, cid, "admin")
+            self._store.append_event(
+                EventRecord(
+                    run_id=run_id,
+                    event_type="canvas.created",
+                    actor_id=actor_id,
+                    canvas_id=cid,
+                    payload={"title": title},
+                )
             )
-        )
         return canvas
 
     def get_canvas(self, actor_id: str, canvas_id: str) -> Canvas:
@@ -104,16 +105,17 @@ class CanvasEngine:
         run_id: str | None = None,
     ) -> dict[str, str]:
         self._scope.require(actor_id, canvas_id, "write")
-        deleted = self._store.delete_canvas(canvas_id)
-        self._store.append_event(
-            EventRecord(
-                run_id=run_id,
-                event_type="canvas.deleted",
-                actor_id=actor_id,
-                canvas_id=canvas_id,
-                payload={"canvas_id": canvas_id, "title": deleted["title"]},
+        with self._store.transaction():
+            deleted = self._store.delete_canvas(canvas_id)
+            self._store.append_event(
+                EventRecord(
+                    run_id=run_id,
+                    event_type="canvas.deleted",
+                    actor_id=actor_id,
+                    canvas_id=canvas_id,
+                    payload={"canvas_id": canvas_id, "title": deleted["title"]},
+                )
             )
-        )
         return deleted
 
     def list_working_nodes(self, actor_id: str, canvas_id: str) -> list[Node]:
@@ -174,15 +176,15 @@ class CanvasEngine:
                 saved = saved_nodes[0]
             else:
                 saved, new_rev = self._store.upsert_working_node(node, expected_rev)
-        self._store.append_event(
-            EventRecord(
-                run_id=run_id,
-                event_type="canvas.node_upserted",
-                actor_id=actor_id,
-                canvas_id=canvas_id,
-                payload={"node_id": saved.id, "kind": saved.kind, "rev": new_rev},
+            self._store.append_event(
+                EventRecord(
+                    run_id=run_id,
+                    event_type="canvas.node_upserted",
+                    actor_id=actor_id,
+                    canvas_id=canvas_id,
+                    payload={"node_id": saved.id, "kind": saved.kind, "rev": new_rev},
+                )
             )
-        )
         return saved, new_rev
 
     def update_edge(
@@ -235,21 +237,22 @@ class CanvasEngine:
                     "status": next_status,
                 }
             )
-        saved, new_rev = self._store.upsert_working_edge(edge_to_save, expected_rev)
-        self._store.append_event(
-            EventRecord(
-                run_id=run_id,
-                event_type="canvas.edge_upserted",
-                actor_id=actor_id,
-                canvas_id=canvas_id,
-                payload={
-                    "edge_id": saved.id,
-                    "relation": str(saved.relation),
-                    "status": saved.status,
-                    "rev": new_rev,
-                },
+        with self._store.transaction():
+            saved, new_rev = self._store.upsert_working_edge(edge_to_save, expected_rev)
+            self._store.append_event(
+                EventRecord(
+                    run_id=run_id,
+                    event_type="canvas.edge_upserted",
+                    actor_id=actor_id,
+                    canvas_id=canvas_id,
+                    payload={
+                        "edge_id": saved.id,
+                        "relation": str(saved.relation),
+                        "status": saved.status,
+                        "rev": new_rev,
+                    },
+                )
             )
-        )
         return saved, new_rev
 
     def add_node_attachment(
@@ -349,19 +352,20 @@ class CanvasEngine:
                     metadata=item.get("metadata") or {},
                 )
             )
-        saved_list, new_rev = self._store.upsert_working_nodes_batch(
-            canvas_id, to_save, expected_rev
-        )
-        for saved in saved_list:
-            self._store.append_event(
-                EventRecord(
-                    run_id=run_id,
-                    event_type="canvas.node_upserted",
-                    actor_id=actor_id,
-                    canvas_id=canvas_id,
-                    payload={"node_id": saved.id, "kind": saved.kind, "rev": new_rev},
-                )
+        with self._store.transaction():
+            saved_list, new_rev = self._store.upsert_working_nodes_batch(
+                canvas_id, to_save, expected_rev
             )
+            for saved in saved_list:
+                self._store.append_event(
+                    EventRecord(
+                        run_id=run_id,
+                        event_type="canvas.node_upserted",
+                        actor_id=actor_id,
+                        canvas_id=canvas_id,
+                        payload={"node_id": saved.id, "kind": saved.kind, "rev": new_rev},
+                    )
+                )
         return saved_list, new_rev
 
     def link_nodes(
@@ -393,22 +397,23 @@ class CanvasEngine:
                 }
             ],
         )
-        saved, new_rev = self._store.upsert_working_edge(prepared[0], expected_rev)
-        self._store.append_event(
-            EventRecord(
-                run_id=run_id,
-                event_type="canvas.edge_linked",
-                actor_id=actor_id,
-                canvas_id=canvas_id,
-                payload={
-                    "edge_id": saved.id,
-                    "src_ref": saved.src_ref,
-                    "dst_ref": saved.dst_ref,
-                    "relation": saved.relation,
-                    "rev": new_rev,
-                },
+        with self._store.transaction():
+            saved, new_rev = self._store.upsert_working_edge(prepared[0], expected_rev)
+            self._store.append_event(
+                EventRecord(
+                    run_id=run_id,
+                    event_type="canvas.edge_linked",
+                    actor_id=actor_id,
+                    canvas_id=canvas_id,
+                    payload={
+                        "edge_id": saved.id,
+                        "src_ref": saved.src_ref,
+                        "dst_ref": saved.dst_ref,
+                        "relation": saved.relation,
+                        "rev": new_rev,
+                    },
+                )
             )
-        )
         return saved, new_rev
 
     def link_nodes_batch(
@@ -423,25 +428,26 @@ class CanvasEngine:
         """Atomically link multiple typed edges in a single optimistic revision bump."""
         self._scope.require(actor_id, canvas_id, "write")
         edges_to_save = self._prepare_validated_edges(actor_id, canvas_id, links)
-        saved, new_rev = self._store.upsert_working_edges_batch(
-            canvas_id, edges_to_save, expected_rev
-        )
-        for edge in saved:
-            self._store.append_event(
-                EventRecord(
-                    run_id=run_id,
-                    event_type="canvas.edge_linked",
-                    actor_id=actor_id,
-                    canvas_id=canvas_id,
-                    payload={
-                        "edge_id": edge.id,
-                        "src_ref": edge.src_ref,
-                        "dst_ref": edge.dst_ref,
-                        "relation": edge.relation,
-                        "rev": new_rev,
-                    },
-                )
+        with self._store.transaction():
+            saved, new_rev = self._store.upsert_working_edges_batch(
+                canvas_id, edges_to_save, expected_rev
             )
+            for edge in saved:
+                self._store.append_event(
+                    EventRecord(
+                        run_id=run_id,
+                        event_type="canvas.edge_linked",
+                        actor_id=actor_id,
+                        canvas_id=canvas_id,
+                        payload={
+                            "edge_id": edge.id,
+                            "src_ref": edge.src_ref,
+                            "dst_ref": edge.dst_ref,
+                            "relation": edge.relation,
+                            "rev": new_rev,
+                        },
+                    )
+                )
         return saved, new_rev
 
     def mutate_graph_batch(
@@ -505,35 +511,36 @@ class CanvasEngine:
                 ):
                     edges_to_save.append(existing_edge.model_copy(update={"status": "archived"}))
 
-        saved_nodes, saved_edges, new_rev = self._store.mutate_working_graph_batch(
-            canvas_id, nodes_to_save, edges_to_save, expected_rev
-        )
-        for saved in saved_nodes:
-            self._store.append_event(
-                EventRecord(
-                    run_id=run_id,
-                    event_type="canvas.node_upserted",
-                    actor_id=actor_id,
-                    canvas_id=canvas_id,
-                    payload={"node_id": saved.id, "kind": saved.kind, "rev": new_rev},
-                )
+        with self._store.transaction():
+            saved_nodes, saved_edges, new_rev = self._store.mutate_working_graph_batch(
+                canvas_id, nodes_to_save, edges_to_save, expected_rev
             )
-        for edge in saved_edges:
-            self._store.append_event(
-                EventRecord(
-                    run_id=run_id,
-                    event_type="canvas.edge_linked",
-                    actor_id=actor_id,
-                    canvas_id=canvas_id,
-                    payload={
-                        "edge_id": edge.id,
-                        "src_ref": edge.src_ref,
-                        "dst_ref": edge.dst_ref,
-                        "relation": edge.relation,
-                        "rev": new_rev,
-                    },
+            for saved in saved_nodes:
+                self._store.append_event(
+                    EventRecord(
+                        run_id=run_id,
+                        event_type="canvas.node_upserted",
+                        actor_id=actor_id,
+                        canvas_id=canvas_id,
+                        payload={"node_id": saved.id, "kind": saved.kind, "rev": new_rev},
+                    )
                 )
-            )
+            for edge in saved_edges:
+                self._store.append_event(
+                    EventRecord(
+                        run_id=run_id,
+                        event_type="canvas.edge_linked",
+                        actor_id=actor_id,
+                        canvas_id=canvas_id,
+                        payload={
+                            "edge_id": edge.id,
+                            "src_ref": edge.src_ref,
+                            "dst_ref": edge.dst_ref,
+                            "relation": edge.relation,
+                            "rev": new_rev,
+                        },
+                    )
+                )
         return saved_nodes, saved_edges, new_rev
 
     def read_node(
@@ -634,18 +641,23 @@ class CanvasEngine:
         run_id: str | None = None,
     ) -> tuple[CanvasSnapshot, int]:
         self._scope.require(actor_id, canvas_id, "write")
-        snapshot, new_rev = self._store.commit_snapshot(
-            canvas_id, expected_rev, commit_msg=commit_msg
-        )
-        self._store.append_event(
-            EventRecord(
-                run_id=run_id,
-                event_type="canvas.snapshot_committed",
-                actor_id=actor_id,
-                canvas_id=canvas_id,
-                payload={"version": snapshot.version, "rev": new_rev, "commit_msg": commit_msg},
+        with self._store.transaction():
+            snapshot, new_rev = self._store.commit_snapshot(
+                canvas_id, expected_rev, commit_msg=commit_msg
             )
-        )
+            self._store.append_event(
+                EventRecord(
+                    run_id=run_id,
+                    event_type="canvas.snapshot_committed",
+                    actor_id=actor_id,
+                    canvas_id=canvas_id,
+                    payload={
+                        "version": snapshot.version,
+                        "rev": new_rev,
+                        "commit_msg": commit_msg,
+                    },
+                )
+            )
         return snapshot, new_rev
 
     def upsert_view_state(self, actor_id: str, view: NodeViewState) -> NodeViewState:
