@@ -43,7 +43,7 @@ import { TRANSLATIONS } from "../../i18n/translations";
 import { isTauriRuntime, openExternalUrl, openProjectPdf } from "../../platform/bridge";
 import { SafeHtmlFrame } from "./SafeHtmlFrame";
 import { useNodeDraft } from "./useNodeDraft";
-import { useCanvasStore } from "../../stores/useCanvasStore";
+import { isCanvasReadOnly, useCanvasStore } from "../../stores/useCanvasStore";
 import { useInspectorStore } from "../../stores/useInspectorStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 
@@ -76,7 +76,6 @@ export function NodeInspectorTab() {
 
   const detail = useCanvasStore((s) => s.detail);
   const replaySnapshot = useCanvasStore((s) => s.replaySnapshot);
-  const loadingReplay = useCanvasStore((s) => s.loadingReplay);
   const lintResult = useCanvasStore((s) => s.lintResult);
   const selectedNodeId = useCanvasStore((s) => s.selectedNodeId);
   const focusTitleToken = useCanvasStore((s) => s.focusTitleToken);
@@ -100,7 +99,7 @@ export function NodeInspectorTab() {
 
   const t = TRANSLATIONS[locale];
 
-  const isReplay = replaySnapshot !== null || loadingReplay;
+  const isReplay = useCanvasStore(isCanvasReadOnly);
   const activeNodes = useMemo(
     () =>
       replaySnapshot

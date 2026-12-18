@@ -52,6 +52,25 @@ export function isCanvasReplayReadOnly(state: Pick<CanvasState, "replaySnapshot"
   return state.replaySnapshot !== null || state.loadingReplay;
 }
 
+export function isCanvasReadOnly(state: CanvasState): boolean {
+  return isCanvasReplayReadOnly(state) || state.unfoldedCapsuleNodeIds.length > 0;
+}
+
+export function capsuleIdForNode(detail: CanvasDetailResponse, node: NodeModel) {
+  if (node.kind !== "capsule") return undefined;
+  return typeof node.metadata.capsule_id === "string"
+    ? node.metadata.capsule_id
+    : detail.imports.find((entry) => entry.target_node_id === node.id)?.capsule_id;
+}
+
+export function unfoldableCapsuleIds(detail: CanvasDetailResponse | null): string[] {
+  if (!detail?.imported_capsule_previews) return [];
+  return detail.nodes.filter((node) => {
+    const id = capsuleIdForNode(detail, node);
+    return node.status === "active" && id && detail.imported_capsule_previews?.[id]?.nodes.length;
+  }).map((node) => node.id);
+}
+
 export function canvasBreadcrumbs(
   canvasId: string,
   canvases: CanvasModel[],
@@ -203,7 +222,11 @@ interface CanvasState {
   reset: () => Promise<void>;
 
   selectCanvas: (canvasId: string | null, opts?: { parentCanvasId?: string }) => Promise<void>;
-  drillIntoCanvas: (targetCanvasId: string) => Promise<void>;
+  unfoldedCapsuleNodeIds: string[];
+  toggleUnfoldCapsuleNode: (nodeId: string) => void;
+  unfoldAllCapsules: () => void;
+  foldAllCapsules: () => void;
+  drillIntoCanvas: (targetCanvasId: string, focusNodeId?: string) => Promise<void>;
   navigateBreadcrumb: (canvasId: string) => Promise<void>;
   refreshActiveCanvas: () => Promise<void>;
   refreshLint: () => Promise<void>;
@@ -356,7 +379,7 @@ function createCanvasHistory(set: CanvasStoreApi["setState"], get: CanvasStoreAp
     const from = undo ? undoStack : redoStack;
     const entry = from.at(-1);
     const detail = currentDetail();
-    if (!client || !detail || !entry || get().isApplyingHistory || isCanvasReplayReadOnly(get()) || pendingWrites) return;
+    if (!client || !detail || !entry || get().isApplyingHistory || isCanvasReadOnly(get()) || pendingWrites) return;
     const scope = selectCanvasRequestSeq;
     const { id: canvasId, working_rev: expected_rev } = detail.canvas;
     const missing = locale === "zh" ? "找不到原操作的节点或连线" : "The original node or edge is missing";
@@ -485,6 +508,7 @@ const createCanvasState = (
   history: ReturnType<typeof createCanvasHistory>,
 ): CanvasState => ({
   activeCanvasId: null,
+  unfoldedCapsuleNodeIds: [],
   breadcrumbs: [],
   detail: null,
   loadingCanvas: false,
@@ -523,6 +547,7 @@ const createCanvasState = (
     if (!canvasId) {
       set({
         activeCanvasId: null,
+        unfoldedCapsuleNodeIds: [],
         loadingCanvas: false,
         breadcrumbs: [],
         detail: null,
@@ -544,6 +569,7 @@ const createCanvasState = (
     if (!client) return;
     set((state) => ({
       activeCanvasId: canvasId,
+      unfoldedCapsuleNodeIds: [],
       detail: canvasId === state.detail?.canvas.id ? state.detail : null,
       breadcrumbs: canvasBreadcrumbs(canvasId, canvases, workspace?.hierarchy_edges, opts?.parentCanvasId),
       loadingCanvas: true,
@@ -577,10 +603,37 @@ const createCanvasState = (
     }
   },
 
-  drillIntoCanvas: async (targetCanvasId) => {
+  toggleUnfoldCapsuleNode: (nodeId) => set((state) => {
+    if (isCanvasReplayReadOnly(state) || !unfoldableCapsuleIds(state.detail).includes(nodeId)) return state;
+    const ids = state.unfoldedCapsuleNodeIds;
+    return {
+      unfoldedCapsuleNodeIds: ids.includes(nodeId) ? ids.filter((id) => id !== nodeId) : [...ids, nodeId],
+      linkSourceNodeId: null,
+      impactResult: null,
+      expandedResult: null,
+    };
+  }),
+  unfoldAllCapsules: () => set((state) => isCanvasReplayReadOnly(state) ? state : {
+    unfoldedCapsuleNodeIds: unfoldableCapsuleIds(state.detail),
+    linkSourceNodeId: null,
+    impactResult: null,
+    expandedResult: null,
+  }),
+  foldAllCapsules: () => set({ unfoldedCapsuleNodeIds: [] }),
+
+  drillIntoCanvas: async (targetCanvasId, focusNodeId) => {
     const current = get().detail?.canvas;
     if (!current || current.id === targetCanvasId) return;
-    await get().selectCanvas(targetCanvasId, { parentCanvasId: current.id });
+    const selection = get().selectCanvas(targetCanvasId, { parentCanvasId: current.id });
+    const scope = selectCanvasRequestSeq;
+    await selection;
+    const { detail, activeCanvasId } = get();
+    if (scope !== selectCanvasRequestSeq || activeCanvasId !== targetCanvasId ||
+        detail?.canvas.id !== targetCanvasId || !focusNodeId) return;
+    const target = detail.nodes.find((n) => n.id === focusNodeId && n.status !== "archived");
+    if (!target) return;
+    if (target.kind === "evidence" || target.kind === "reference") set({ cleanArchitectureMode: false });
+    get().focusCanvasNode(target.id);
   },
 
   navigateBreadcrumb: async (canvasId) => {
@@ -603,7 +656,11 @@ const createCanvasState = (
     ]);
     if (reqSeq !== refreshCanvasRequestSeq || get().activeCanvasId !== canvasId) return;
     if (det.canvas.working_rev < (get().detail?.canvas.working_rev ?? 0)) return;
-    set({ detail: det, lintResult: lint, snapshots });
+    const available = new Set(unfoldableCapsuleIds(det));
+    set((state) => ({
+      detail: det, lintResult: lint, snapshots,
+      unfoldedCapsuleNodeIds: state.unfoldedCapsuleNodeIds.filter((id) => available.has(id)),
+    }));
   },
 
   loadSnapshots: async (canvasId) => {
@@ -617,6 +674,7 @@ const createCanvasState = (
   },
 
   enterSnapshotReplay: async (version) => {
+    get().foldAllCapsules();
     if (version === null) {
       set({ replaySnapshot: null, loadingReplay: false });
       return;
@@ -650,7 +708,7 @@ const createCanvasState = (
   createMilestoneSnapshot: async (commitMsg) => {
     const { client, pushToast, locale } = useWorkspaceStore.getState();
     const detail = get().detail;
-    if (!client || !detail || isCanvasReplayReadOnly(get())) return false;
+    if (!client || !detail || isCanvasReadOnly(get())) return false;
     const scope = selectCanvasRequestSeq;
     try {
       const res = await client.createSnapshot(
@@ -707,7 +765,7 @@ const createCanvasState = (
     history.write(async () => {
       const { client, pushToast } = useWorkspaceStore.getState();
       const detail = history.currentDetail();
-      if (!client || !detail || get().isApplyingHistory || isCanvasReplayReadOnly(get())) return null;
+      if (!client || !detail || get().isApplyingHistory || isCanvasReadOnly(get())) return null;
       const existing = detail.nodes.find((n) => n.id === nodeId);
       if (!existing) return null;
       const scope = selectCanvasRequestSeq;
@@ -768,13 +826,13 @@ const createCanvasState = (
   setActiveCompileHighlight: (activeCompileHighlight) => set({ activeCompileHighlight }),
   clearActiveCompileHighlight: () => set({ activeCompileHighlight: null }),
   startLinkMode: (linkSourceNodeId) => {
-    if (isCanvasReplayReadOnly(get())) return;
+    if (isCanvasReadOnly(get())) return;
     set({ linkSourceNodeId, impactResult: null });
   },
   cancelLinkMode: () => set({ linkSourceNodeId: null }),
 
   createNodeAt: async (pos, payload) => {
-    if (isCanvasReplayReadOnly(get())) return null;
+    if (isCanvasReadOnly(get())) return null;
     const scope = selectCanvasRequestSeq;
     const created = await get().upsertNode({
       kind: payload.kind,
@@ -803,7 +861,7 @@ const createCanvasState = (
   upsertNode: (payload) => history.write(async () => {
     const { client, pushToast } = useWorkspaceStore.getState();
     const detail = history.currentDetail();
-    if (!client || !detail || get().isApplyingHistory || isCanvasReplayReadOnly(get())) return null;
+    if (!client || !detail || get().isApplyingHistory || isCanvasReadOnly(get())) return null;
     const scope = selectCanvasRequestSeq;
     const previous = detail.nodes.find((node) => node.id === payload.node_id);
     try {
@@ -852,8 +910,8 @@ const createCanvasState = (
   },
 
   saveNodeFields: (target, base, dirty) => history.write(async () => {
-    if (isCanvasReplayReadOnly(get())) {
-      throw new Error("Canvas is in read-only replay mode.");
+    if (isCanvasReadOnly(get())) {
+      throw new Error("Canvas is in read-only mode.");
     }
     const { client, workspace } = useWorkspaceStore.getState();
     if (!client || (workspace?.workspace_dir ?? null) !== target.workspaceDir) {
@@ -889,7 +947,7 @@ const createCanvasState = (
   archiveNode: async (nodeId) => {
     const { client, pushToast, refreshWorkspaceLists, locale } = useWorkspaceStore.getState();
     const detail = get().detail;
-    if (!client || !detail || isCanvasReplayReadOnly(get())) return false;
+    if (!client || !detail || isCanvasReadOnly(get())) return false;
     const target = detail.nodes.find((n) => n.id === nodeId);
     if (!target) return false;
     try {
@@ -920,7 +978,7 @@ const createCanvasState = (
   attachNodeArtifact: async (nodeId, attachment) => {
     const { client, pushToast, refreshWorkspaceLists } = useWorkspaceStore.getState();
     const detail = get().detail;
-    if (!client || !detail || isCanvasReplayReadOnly(get())) return null;
+    if (!client || !detail || isCanvasReadOnly(get())) return null;
     try {
       const res = await client.attachNodeArtifact(
         detail.canvas.id,
@@ -949,7 +1007,7 @@ const createCanvasState = (
   detachNodeArtifact: async (nodeId, attachmentId) => {
     const { client, pushToast } = useWorkspaceStore.getState();
     const detail = get().detail;
-    if (!client || !detail || isCanvasReplayReadOnly(get())) return false;
+    if (!client || !detail || isCanvasReadOnly(get())) return false;
     try {
       const res = await client.detachNodeArtifact(
         detail.canvas.id,
@@ -978,7 +1036,7 @@ const createCanvasState = (
   linkEdge: ({ srcNodeId, dstNodeId, relation, rationale }) => history.write(async () => {
     const { client, pushToast } = useWorkspaceStore.getState();
     const detail = history.currentDetail();
-    if (!client || !detail || get().isApplyingHistory || isCanvasReplayReadOnly(get())) return null;
+    if (!client || !detail || get().isApplyingHistory || isCanvasReadOnly(get())) return null;
     const scope = selectCanvasRequestSeq;
     const canvasId = detail.canvas.id;
     try {
@@ -1009,7 +1067,7 @@ const createCanvasState = (
   }),
 
   saveViewStates: (requested, opts) => {
-    if (get().isApplyingHistory || isCanvasReplayReadOnly(get()) || !requested.length) return Promise.resolve();
+    if (get().isApplyingHistory || isCanvasReadOnly(get()) || !requested.length) return Promise.resolve();
     const scope = selectCanvasRequestSeq;
     return history.queueLayout(async () => {
       const { client, pushToast } = useWorkspaceStore.getState();
@@ -1060,7 +1118,7 @@ const createCanvasState = (
 
   toggleNodePinToContext: async (nodeId) => {
     const detail = get().detail;
-    if (!detail || isCanvasReplayReadOnly(get())) return;
+    if (!detail || isCanvasReadOnly(get())) return;
     const prev = detail.view_states.find((v) => v.node_id === nodeId);
     const nextPinned = !Boolean(prev?.pinned_to_context);
     await get().saveViewStates([
@@ -1077,7 +1135,7 @@ const createCanvasState = (
   packActiveCanvas: async (contract) => {
     const { client, refreshWorkspaceLists, pushToast } = useWorkspaceStore.getState();
     const detail = get().detail;
-    if (!client || !detail || isCanvasReplayReadOnly(get())) return false;
+    if (!client || !detail || isCanvasReadOnly(get())) return false;
     try {
       await client.packCanvas(detail.canvas.id, detail.canvas.working_rev, contract);
       await Promise.all([refreshWorkspaceLists(), get().refreshActiveCanvas()]);
@@ -1091,7 +1149,7 @@ const createCanvasState = (
   compactSubcanvas: async (payload) => {
     const { client, refreshWorkspaceLists, pushToast, locale } = useWorkspaceStore.getState();
     const detail = get().detail;
-    if (!client || !detail || isCanvasReplayReadOnly(get())) return false;
+    if (!client || !detail || isCanvasReadOnly(get())) return false;
     try {
       const res = await client.compactSubcanvas(detail.canvas.id, {
         ...payload,
@@ -1140,7 +1198,7 @@ const createCanvasState = (
     const { client, pushToast } = useWorkspaceStore.getState();
     const detail = history.currentDetail();
     const previous = detail?.edges.find((edge) => edge.id === edgeId);
-    if (!client || !detail || !previous || get().isApplyingHistory || isCanvasReplayReadOnly(get())) return null;
+    if (!client || !detail || !previous || get().isApplyingHistory || isCanvasReadOnly(get())) return null;
     const scope = selectCanvasRequestSeq;
     try {
       const result = await client.updateEdge(detail.canvas.id, edgeId, {
@@ -1166,7 +1224,7 @@ const createCanvasState = (
     const { client, pushToast, locale } = useWorkspaceStore.getState();
     const detail = history.currentDetail();
     const edge = detail?.edges.find((item) => item.id === edgeId && item.status !== "archived");
-    if (!client || !detail || !edge || get().isApplyingHistory || isCanvasReplayReadOnly(get())) return false;
+    if (!client || !detail || !edge || get().isApplyingHistory || isCanvasReadOnly(get())) return false;
     const scope = selectCanvasRequestSeq;
     try {
       const result = await client.deleteEdge(detail.canvas.id, edgeId, detail.canvas.working_rev);
@@ -1185,7 +1243,7 @@ const createCanvasState = (
   importCapsule: async (capsuleId, targetNodeId) => {
     const { client, refreshWorkspaceLists, pushToast } = useWorkspaceStore.getState();
     const detail = get().detail;
-    if (!client || !detail || isCanvasReplayReadOnly(get())) return false;
+    if (!client || !detail || isCanvasReadOnly(get())) return false;
     try {
       await client.importCapsule(
         detail.canvas.id,
@@ -1322,16 +1380,20 @@ const createCanvasState = (
             payloadNode.status === "archived" && state.selectedNodeId === payloadNode.id
               ? null
               : state.selectedNodeId;
+          const detail = {
+            ...state.detail,
+            canvas: newRev !== null
+              ? { ...state.detail.canvas, working_rev: newRev }
+              : state.detail.canvas,
+            nodes: nextNodes,
+          };
+          const unfolded = state.unfoldedCapsuleNodeIds;
           return {
             selectedNodeId: nextSelected,
-            detail: {
-              ...state.detail,
-              canvas:
-                newRev !== null
-                  ? { ...state.detail.canvas, working_rev: newRev }
-                  : state.detail.canvas,
-              nodes: nextNodes,
-            },
+            detail,
+            unfoldedCapsuleNodeIds: unfolded.includes(payloadNode.id) && !unfoldableCapsuleIds(detail).includes(payloadNode.id)
+              ? unfolded.filter((id) => id !== payloadNode.id)
+              : unfolded,
           };
         });
         return;
@@ -1375,7 +1437,7 @@ const createCanvasState = (
           if (nextId) {
             void get().selectCanvas(nextId);
           } else {
-            set({ activeCanvasId: null, detail: null, lintResult: null });
+            set({ activeCanvasId: null, unfoldedCapsuleNodeIds: [], detail: null, lintResult: null });
           }
         }
       });

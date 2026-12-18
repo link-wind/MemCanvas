@@ -25,7 +25,7 @@ import { SettingsModal } from "./features/modals/SettingsModal";
 import { WorkspaceModal } from "./features/modals/WorkspaceModal";
 import { WorkspaceTreeModal } from "./features/modals/WorkspaceTreeModal";
 import { TRANSLATIONS } from "./i18n/translations";
-import { isCanvasReplayReadOnly, useCanvasStore } from "./stores/useCanvasStore";
+import { isCanvasReadOnly, useCanvasStore } from "./stores/useCanvasStore";
 import { useModalStore } from "./stores/useModalStore";
 import { useWorkspaceStore } from "./stores/useWorkspaceStore";
 
@@ -140,7 +140,7 @@ export function App() {
           (focused instanceof HTMLElement && focused.isContentEditable) ||
           document.querySelector("dialog[open]")) return;
         const history = useCanvasStore.getState();
-        if (history.isApplyingHistory || isCanvasReplayReadOnly(history) || !(undo ? history.canUndo : history.canRedo)) return;
+        if (history.isApplyingHistory || isCanvasReadOnly(history) || !(undo ? history.canUndo : history.canRedo)) return;
         e.preventDefault();
         void (undo ? history.undo() : history.redo());
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {

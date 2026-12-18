@@ -402,7 +402,46 @@ export interface LintWarning {
   node_ids: string[];
 }
 
+export interface CapsulePreviewNode {
+  id: string;
+  kind: NodeKind;
+  title: string;
+  content: string;
+  progress: NodeProgress | null;
+  zone: NodeZone | null;
+  extension_point: boolean | string | null;
+  exported: boolean;
+  attachment_count: number;
+  primary_code_ref: string | null;
+}
+
+export interface CapsulePreviewEdge {
+  id: string;
+  src_id: string;
+  dst_id: string;
+  relation: EdgeRelation;
+  rationale: string;
+}
+
+export interface CapsulePreviewData {
+  capsule_id: string;
+  source_canvas_id: string;
+  source_version: number;
+  node_count: number;
+  edge_count: number;
+  nodes: CapsulePreviewNode[];
+  edges: CapsulePreviewEdge[];
+}
+
 export interface CapsuleContract {
+  constraints?: Array<{
+    statement?: string;
+    domain?: string | null;
+    key?: string | null;
+    value?: string | null;
+    severity?: "hard" | "soft";
+    source_node_ids?: string[];
+  }>;
   purpose: string;
   key_claims: Array<{ statement: string; evidence_node_ids: string[] }>;
   caveats_and_assumptions: Array<{ condition: string; source_node_ids: string[] }>;
@@ -427,6 +466,7 @@ export interface CanvasDetailResponse {
   edges: EdgeModel[];
   imports: Array<{ target_canvas_id: string; target_node_id: string; capsule_id: string }>;
   imported_capsules: Record<string, CapsuleModel>;
+  imported_capsule_previews?: Record<string, CapsulePreviewData>;
   view_states: ViewStateModel[];
 }
 

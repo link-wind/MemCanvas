@@ -1,4 +1,4 @@
-import type { EdgeModel, NodeModel, NodeZone, ViewStateModel } from "../../api/types";
+import type { CapsulePreviewData, EdgeModel, NodeModel, NodeZone, ViewStateModel } from "../../api/types";
 
 type ElkInstance = {
   layout: (graph: Record<string, unknown>) => Promise<{
@@ -145,18 +145,25 @@ export function classifyArchTier(node: NodeModel): number {
   return 2;
 }
 
-export function estimateNodeDimensions(node: NodeModel): NodeDimensions {
+export function estimateNodeDimensions(
+  node: NodeModel,
+  capsulePreview?: CapsulePreviewData,
+  hasConstraints = false
+): NodeDimensions {
   const hasImage = Boolean(node.attachments?.some((a) => a.type === "image"));
   const attCount = node.attachments?.length ?? 0;
   const isCapsule = node.kind === "capsule";
   const hasExt = Boolean(node.metadata?.extension_point);
 
-  const width = isCapsule || hasImage ? 292 : 264;
+  const tileRows = isCapsule ? Math.ceil(Math.min(5, capsulePreview?.nodes.length ?? 0) / 2) : 0;
+  const width = tileRows ? 328 : isCapsule || hasImage ? 292 : 264;
   let height = 118;
-  if (hasImage) {
+  if (isCapsule) {
+    height = 178 + (tileRows ? 18 + tileRows * 28 : 0) + (hasConstraints ? 28 : 0);
+    if (hasImage) height += 200;
+    else if (attCount) height += 38;
+  } else if (hasImage) {
     height = 292;
-  } else if (isCapsule) {
-    height = 178;
   } else {
     if (attCount > 0) height += 28;
     if ((node.content?.length ?? 0) > 52) height += 14;
@@ -829,7 +836,47 @@ const ZONE_NODE_VGAP = 28;
 const ZONE_NODE_HGAP = 28;
 const ZONE_BOTTOM_GAP = 92;
 
-function sortZoneNodes(nodes: NodeModel[]): NodeModel[] {
+interface ZoneOrderContext {
+  parsedEdges: ParsedCanvasEdge[];
+  positioned: Map<string, PositionedPoint>;
+  dimsById: Map<string, NodeDimensions>;
+}
+
+function sortZoneNodes(
+  nodes: NodeModel[],
+  { parsedEdges, positioned, dimsById }: ZoneOrderContext,
+  axis: "x" | "y" = "y"
+) {
+  const ids = new Set(nodes.map((node) => node.id));
+  const parents = new Map<string, Set<string>>();
+  const neighbors = new Map<string, Set<string>>();
+  for (const { srcId, dstId, relation } of parsedEdges) {
+    if (ids.has(srcId) && ids.has(dstId)) {
+      if (axis === "y" && relation === "depends_on") {
+        const incoming = parents.get(dstId) ?? new Set<string>();
+        incoming.add(srcId);
+        parents.set(dstId, incoming);
+      }
+      continue;
+    }
+    // Count each placed neighbor once, regardless of edge direction or bundle size.
+    const [id, other] = ids.has(srcId) ? [srcId, dstId] : [dstId, srcId];
+    if (!ids.has(id) || !positioned.has(other)) continue;
+    const linked = neighbors.get(id) ?? new Set<string>();
+    linked.add(other);
+    neighbors.set(id, linked);
+  }
+
+  const anchors = new Map<string, number>();
+  for (const [id, linked] of neighbors) {
+    let sum = 0;
+    for (const other of linked) {
+      const dim = dimsById.get(other)!;
+      sum += positioned.get(other)![axis] + (axis === "y" ? dim.height : dim.width) / 2;
+    }
+    anchors.set(id, sum / linked.size);
+  }
+
   const kindRank: Record<NodeModel["kind"], number> = {
     module: 0,
     capsule: 1,
@@ -840,24 +887,45 @@ function sortZoneNodes(nodes: NodeModel[]): NodeModel[] {
     evidence: 6,
     reference: 7,
   };
-  return [...nodes].sort((a, b) => {
-    const kr = kindRank[a.kind] - kindRank[b.kind];
-    if (kr !== 0) return kr;
-    return a.title.localeCompare(b.title) || a.id.localeCompare(b.id);
+  const remaining = [...nodes].sort((a, b) => {
+    const kind = kindRank[a.kind] - kindRank[b.kind];
+    const aCenter = anchors.get(a.id) ?? Infinity;
+    const bCenter = anchors.get(b.id) ?? Infinity;
+    const anchor = aCenter === bCenter ? 0 : aCenter - bCenter;
+    const priority = axis === "x" ? anchor || kind : kind || anchor;
+    return priority || a.title.localeCompare(b.title) || a.id.localeCompare(b.id);
   });
+  if (parents.size === 0) return { ordered: remaining, anchors };
+
+  // Kahn's algorithm, taking the first ready node in the stable tie-break order.
+  const ordered: NodeModel[] = [];
+  while (remaining.length > 0) {
+    let next = remaining.findIndex(({ id }) => !parents.get(id)?.size);
+    if (next < 0) {
+      // Release a cycle member rather than an unrelated downstream node.
+      next = remaining.findIndex(({ id }) =>
+        [...(parents.get(id) ?? [])].some((parent) => hasLayoutPath(parents, parent, id))
+      );
+    }
+    const [node] = remaining.splice(next, 1);
+    parents.delete(node.id);
+    for (const incoming of parents.values()) incoming.delete(node.id);
+    ordered.push(node);
+  }
+  return { ordered, anchors };
 }
 
 function stackZoneColumn(
   nodes: NodeModel[],
   startX: number,
   startY: number,
-  dimsById: Map<string, NodeDimensions>
+  context: ZoneOrderContext
 ): { positions: Map<string, PositionedPoint>; maxX: number; maxY: number } {
   const positions = new Map<string, PositionedPoint>();
   let cursorY = startY;
   let maxX = startX;
-  for (const node of sortZoneNodes(nodes)) {
-    const dim = dimsById.get(node.id) ?? estimateNodeDimensions(node);
+  for (const node of sortZoneNodes(nodes, context).ordered) {
+    const dim = context.dimsById.get(node.id) ?? estimateNodeDimensions(node);
     positions.set(node.id, { x: Math.round(startX), y: Math.round(cursorY) });
     maxX = Math.max(maxX, startX + dim.width);
     cursorY += dim.height + ZONE_NODE_VGAP;
@@ -899,12 +967,13 @@ async function computeZoneAwareLayout(
   }
 
   const computed = new Map<string, PositionedPoint>();
+  const order: ZoneOrderContext = { parsedEdges, positioned: computed, dimsById };
   const topY = 64;
   let cursorX = 48;
   let upperMaxY = topY + 180;
 
   if (entryNodes.length > 0) {
-    const col = stackZoneColumn(entryNodes, cursorX, topY, dimsById);
+    const col = stackZoneColumn(entryNodes, cursorX, topY, order);
     for (const [id, pt] of col.positions) computed.set(id, pt);
     upperMaxY = Math.max(upperMaxY, col.maxY);
     cursorX = col.maxX + ZONE_COLUMN_GAP;
@@ -912,7 +981,7 @@ async function computeZoneAwareLayout(
 
   if (coreNodes.length > 0) {
     if (coreNodes.length <= 2) {
-      const col = stackZoneColumn(coreNodes, cursorX, topY, dimsById);
+      const col = stackZoneColumn(coreNodes, cursorX, topY, order);
       for (const [id, pt] of col.positions) computed.set(id, pt);
       upperMaxY = Math.max(upperMaxY, col.maxY);
       cursorX = col.maxX + ZONE_COLUMN_GAP;
@@ -936,7 +1005,7 @@ async function computeZoneAwareLayout(
       }
       const coreRaw = await runElkLayered(
         `${canvasId}:zone-core`,
-        sortZoneNodes(coreNodes),
+        sortZoneNodes(coreNodes, order).ordered,
         elkEdges,
         dimsById,
         new Set()
@@ -960,7 +1029,7 @@ async function computeZoneAwareLayout(
   }
 
   if (externalNodes.length > 0) {
-    const col = stackZoneColumn(externalNodes, cursorX, topY, dimsById);
+    const col = stackZoneColumn(externalNodes, cursorX, topY, order);
     for (const [id, pt] of col.positions) computed.set(id, pt);
     upperMaxY = Math.max(upperMaxY, col.maxY);
   }
@@ -968,9 +1037,12 @@ async function computeZoneAwareLayout(
   if (crosscuttingNodes.length > 0) {
     let stripX = 48;
     const stripY = Math.round(upperMaxY + ZONE_BOTTOM_GAP);
-    for (const n of sortZoneNodes(crosscuttingNodes)) {
+    const { ordered, anchors } = sortZoneNodes(crosscuttingNodes, order, "x");
+    for (const n of ordered) {
       const dim = dimsById.get(n.id) ?? estimateNodeDimensions(n);
-      computed.set(n.id, { x: Math.round(stripX), y: stripY });
+      const anchor = anchors.get(n.id);
+      if (anchor !== undefined) stripX = Math.max(stripX, Math.round(anchor - dim.width / 2));
+      computed.set(n.id, { x: stripX, y: stripY });
       stripX += dim.width + ZONE_NODE_HGAP;
     }
   }

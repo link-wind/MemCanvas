@@ -49,6 +49,8 @@ from memcanvas.domain.errors import (
 from memcanvas.domain.models import (
     AttachmentType,
     CanvasSnapshot,
+    Capsule,
+    Node,
     NodeRef,
     NodeViewState,
     ScopeRole,
@@ -281,7 +283,7 @@ def create_app(
                 await state.run_manager.stop_workspace_runs()
                 state.close()
 
-    app = FastAPI(title="MemCanvas Local Server", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="MemCanvas Local Server", version="0.3.0", lifespan=lifespan)
     app.state.memcanvas = state
 
     @app.middleware("http")
@@ -339,7 +341,7 @@ def create_app(
 
     @app.get("/api/health")
     def health(request: Request) -> dict[str, Any]:
-        payload: dict[str, Any] = {"status": "ok", "version": "0.1.0"}
+        payload: dict[str, Any] = {"status": "ok", "version": "0.3.0"}
         if _is_valid_bearer_header(request.headers.get("Authorization"), state.auth_token):
             payload["workspace"] = state.workspace_info()
         return payload
@@ -620,6 +622,83 @@ def create_app(
         deleted = ws.canvas.delete_canvas(actor_id, canvas_id)
         return {"deleted": True, **deleted}
 
+    def _preview_node(node: Node, exported: bool) -> dict[str, Any]:
+        zone = node.metadata.get("zone")
+        extension = node.metadata.get("extension_point")
+        code_ref = next(
+            (att.title or Path(att.uri).name for att in node.attachments if att.type == "code_ref"),
+            None,
+        )
+        return {
+            "id": node.id,
+            "kind": node.kind,
+            "title": node.title,
+            "content": node.content,
+            "progress": node.progress,
+            "zone": zone if zone in ("entry", "core", "external", "crosscutting") else None,
+            "extension_point": extension if isinstance(extension, (bool, str)) else None,
+            "exported": exported,
+            "attachment_count": len(node.attachments),
+            "primary_code_ref": code_ref,
+        }
+
+    def _preview_node_tier(node: dict[str, Any]) -> int:
+        if node["kind"] in ("module", "capsule", "artifact"):
+            return 0 if node["exported"] else 1
+        return 2 if node["kind"] in ("decision", "claim", "question") else 3
+
+    def _build_capsule_previews(
+        ws: MemCanvasWorkspace, capsules: dict[str, Capsule]
+    ) -> dict[str, Any]:
+        previews = {}
+        for capsule_id, cap in capsules.items():
+            try:
+                snapshot = ws.store.get_snapshot(cap.source_canvas_id, cap.source_version)
+            except (NotFoundError, InvalidReferenceError):
+                # The store also validates edge refs while loading the snapshot.
+                continue
+
+            exported = set(cap.contract.exported_node_ids)
+            nodes = [
+                _preview_node(n, n.id in exported) for n in snapshot.nodes if n.status != "archived"
+            ]
+            nodes.sort(key=_preview_node_tier)
+            active_ids = {n["id"] for n in nodes}
+            edges = []
+            for edge in snapshot.edges:
+                if edge.status != "active":
+                    continue
+                try:
+                    src = NodeRef.parse(edge.src_ref)
+                    dst = NodeRef.parse(edge.dst_ref)
+                except InvalidReferenceError:
+                    continue
+                if (
+                    src.canvas_id == cap.source_canvas_id
+                    and dst.canvas_id == cap.source_canvas_id
+                    and src.node_id in active_ids
+                    and dst.node_id in active_ids
+                ):
+                    edges.append(
+                        {
+                            "id": edge.id,
+                            "src_id": src.node_id,
+                            "dst_id": dst.node_id,
+                            "relation": edge.relation,
+                            "rationale": edge.rationale,
+                        }
+                    )
+            previews[capsule_id] = {
+                "capsule_id": cap.id,
+                "source_canvas_id": cap.source_canvas_id,
+                "source_version": cap.source_version,
+                "node_count": len(nodes),
+                "edge_count": len(edges),
+                "nodes": nodes,
+                "edges": edges,
+            }
+        return previews
+
     @app.get("/api/canvases/{canvas_id}")
     def get_canvas_detail(canvas_id: str, actor_id: str = "human") -> dict[str, Any]:
         ws = state.workspace
@@ -629,16 +708,15 @@ def create_app(
         edges = ws.canvas.list_working_edges(actor_id, canvas_id)
         imports = ws.store.list_canvas_imports(canvas_id)
         views = ws.store.list_view_states(canvas_id)
-        capsules_by_id = {
-            imp.capsule_id: ws.store.get_capsule(imp.capsule_id).model_dump(mode="json")
-            for imp in imports
-        }
+        capsules = {imp.capsule_id: ws.store.get_capsule(imp.capsule_id) for imp in imports}
+        capsules_by_id = {cid: cap.model_dump(mode="json") for cid, cap in capsules.items()}
         return {
             "canvas": canvas.model_dump(mode="json"),
             "nodes": [n.model_dump(mode="json") for n in nodes],
             "edges": [e.model_dump(mode="json") for e in edges],
             "imports": [i.model_dump(mode="json") for i in imports],
             "imported_capsules": capsules_by_id,
+            "imported_capsule_previews": _build_capsule_previews(ws, capsules),
             "view_states": [v.model_dump(mode="json") for v in views],
         }
 

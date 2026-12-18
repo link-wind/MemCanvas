@@ -33,10 +33,12 @@ import {
 import { motion } from "motion/react";
 import { memo, useState } from "react";
 
-import type { CapsuleModel, NodeKind, NodeModel, NodeZone } from "../../api/types";
+import type { CapsuleModel, CapsulePreviewData, NodeKind, NodeModel } from "../../api/types";
 import { cn, FAST_TRANSITION, SPRING_SNAPPY } from "../../components/ui";
 import { TRANSLATIONS, type Locale } from "../../i18n/translations";
 import { useCanvasStore } from "../../stores/useCanvasStore";
+import { CAPSULE_ZONE_THEME, CHILD_DOT, previewPriority } from "./capsuleTheme";
+import { getNodeZone } from "./layout";
 
 export type NodeImpactRole = "none" | "source" | "hit" | "dimmed";
 export type NodeCompileState = "included" | "omitted" | "hint";
@@ -46,6 +48,11 @@ export type NodeApprovalState = "ghost-add" | "updating" | "removing";
 export interface CanvasFlowNodeData extends Record<string, unknown> {
   node: NodeModel;
   capsule?: CapsuleModel;
+  capsulePreview?: CapsulePreviewData;
+  isCapsuleUnfolded?: boolean;
+  onToggleUnfoldCapsule?: (nodeId: string) => void;
+  onOpenCapsuleChildNode?: (sourceCanvasId: string, childNodeId: string) => void;
+  onOpenCapsule?: (sourceCanvasId: string) => void;
   capsuleSourceTitle?: string;
   isApprovalTarget?: boolean;
   approvalState?: NodeApprovalState;
@@ -167,6 +174,11 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected, dra
     node,
     capsule,
     capsuleSourceTitle,
+    capsulePreview,
+    isCapsuleUnfolded,
+    onToggleUnfoldCapsule,
+    onOpenCapsuleChildNode,
+    onOpenCapsule,
     isApprovalTarget = false,
     approvalState,
     impactRole = "none",
@@ -201,14 +213,17 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected, dra
   const capsuleId =
     capsule?.id ||
     (typeof node.metadata.capsule_id === "string" ? node.metadata.capsule_id : undefined);
-  const zoneRaw = node.metadata?.zone;
-  const zone: NodeZone | null =
-    typeof zoneRaw === "string" &&
-    ["entry", "core", "external", "crosscutting"].includes(zoneRaw)
-      ? (zoneRaw as NodeZone)
-      : null;
-
+  const zone = getNodeZone(node);
   const isCapsule = node.kind === "capsule";
+  const zoneTheme = isCapsule && zone ? CAPSULE_ZONE_THEME[zone] : undefined;
+  const sourceId = capsulePreview?.source_canvas_id ?? capsule?.source_canvas_id;
+  const version = capsulePreview?.source_version ?? capsule?.source_version;
+  const preview = isCapsule && !isCapsuleUnfolded && !replayMode && capsulePreview?.nodes.length
+    ? capsulePreview : undefined;
+  const constraints = isCapsule && !replayMode ? capsule?.contract.constraints
+    ?.filter((item) => item.severity !== "soft")
+    .map((item) => item.statement?.trim() || (item.key && item.value != null ? `${item.key}=${item.value}` : ""))
+    .filter(Boolean).slice(0, 2) : undefined;
   const isAnnotation = node.kind === "evidence" || node.kind === "reference";
   const isExternalService = zone === "external" && node.kind === "module";
 
@@ -304,7 +319,7 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected, dra
   return (
     <div
       onDragOver={(e) => {
-        if (!replayMode && e.dataTransfer.types.includes("Files")) {
+        if (!replayMode && onDropFileOnNode && e.dataTransfer.types.includes("Files")) {
           e.preventDefault();
           e.stopPropagation();
           setDragOver(true);
@@ -326,8 +341,10 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected, dra
       data-approval-state={effectiveApprovalState}
       className={cn(
         "mc-node group relative rounded-md border text-ink-primary transition-[border-color,box-shadow,background-color] duration-150",
-        isCapsule || imageAtt ? "w-[292px]" : "w-[264px]",
+        preview ? "w-[328px]" : isCapsule || imageAtt ? "w-[292px]" : "w-[264px]",
         cardSurfaceClass,
+        zoneTheme && "border-l-[3px]",
+        zoneTheme?.accentLeft,
         isAnnotation && "border-l-[3px]",
         isAnnotation &&
           (isNodeStale
@@ -440,20 +457,23 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected, dra
           "flex items-center justify-between gap-2 border-b px-3 py-1.5 text-[11px] leading-4",
           isImpactDimmed
             ? "border-border-subtle bg-surface-muted/70 text-ink-muted"
-            : kindTheme.header
+            : zoneTheme?.header ?? kindTheme.header
         )}
       >
         <span className="inline-flex min-w-0 items-center gap-1.5 font-mono font-semibold uppercase tracking-[0.03em]">
           <KindIcon kind={node.kind} isExternal={isExternalService} />
           <span className="truncate">
             {isCapsule
-              ? `${t.nodeKinds.capsule}${capsule ? ` v${capsule.source_version}` : ""}`
+              ? t.nodeKinds.capsule
               : isExternalService
                 ? locale === "zh"
                   ? "外部服务"
                   : "EXTERNAL"
                 : t.nodeKinds[node.kind]}
           </span>
+          {isCapsule && version != null && (
+            <span className="rounded-full bg-surface/70 px-1.5 normal-case">v{version}</span>
+          )}
         </span>
 
         <div className="flex shrink-0 items-center gap-1">
@@ -545,7 +565,7 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected, dra
               {caveatCount}
             </span>
           )}
-          {isCapsule && capsuleId && (
+          {isCapsule && capsuleId && onExpandCapsule && (
             <button
               type="button"
               title={t.expandBtn}
@@ -576,6 +596,7 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected, dra
         <div
           className={cn(
             "font-semibold",
+            isCapsule && "line-clamp-2 break-words",
             isOverview ? "text-[15px] leading-[21px]" : "text-[14px] leading-[20px]",
             isImpactDimmed ? "text-ink-muted" : "text-ink-primary"
           )}
@@ -595,15 +616,73 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected, dra
           </p>
         )}
 
-        {!isOverview && isCapsule && !replayMode && (
-          <div className="mt-2 flex items-center justify-between border-t border-border-subtle pt-1.5 text-[11.5px] text-ink-muted">
-            <span className="truncate font-medium">
-              {capsuleSourceTitle || (locale === "zh" ? "子画布模块" : "Subsystem")}
-            </span>
-            <span className="inline-flex shrink-0 items-center gap-0.5 font-medium text-ink-secondary group-hover:text-accent-link">
-              <span>{locale === "zh" ? "双击展开" : "Open"}</span>
-              <ArrowUpRight size={11} aria-hidden="true" />
-            </span>
+        {!isOverview && preview && (
+          <div className="mt-2 grid grid-cols-2 gap-1 rounded-[6px] border border-border-subtle/80 bg-surface-subtle/60 p-1.5">
+            {[...preview.nodes].sort((a, b) => previewPriority(a) - previewPriority(b)).slice(0, 5).map((child) => (
+              <button
+                key={child.id}
+                type="button"
+                title={[child.title, child.primary_code_ref].filter(Boolean).join(" · ")}
+                className="nodrag nopan flex h-6 min-w-0 cursor-pointer items-center gap-1.5 rounded border border-border-subtle bg-surface px-1.5 text-[11.5px] font-medium text-ink-secondary hover:border-accent-link hover:text-accent-link"
+                onDoubleClick={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenCapsuleChildNode?.(preview.source_canvas_id, child.id);
+                }}
+              >
+                <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", CHILD_DOT[child.kind])} />
+                <span className="truncate">{child.title}</span>
+              </button>
+            ))}
+            {preview.nodes.length > 5 && (
+              <span className="place-self-center rounded-full bg-surface-muted px-2 text-[11px] font-medium text-ink-secondary">
+                +{preview.nodes.length - 5}
+              </span>
+            )}
+          </div>
+        )}
+
+        {!isOverview && Boolean(constraints?.length) && (
+          <div className="mt-1.5 flex gap-1">
+            {constraints?.map((text, index) => (
+              <span key={index} title={text} className="inline-flex min-w-0 items-center gap-1 rounded-full border border-warning-border bg-warning-bg px-1.5 py-0.5 text-[11px] leading-4 text-warning-ink">
+                <AlertTriangle size={10} className="shrink-0" aria-hidden="true" />
+                <span className="truncate">{text}</span>
+              </span>
+            ))}
+          </div>
+        )}
+
+        {isCapsule && !replayMode && (!isOverview || preview) && (
+          <div className="mt-2 flex items-center gap-1 border-t border-border-subtle pt-1.5 text-[11.5px] font-medium text-ink-muted">
+            <span className="mr-auto truncate">{capsuleSourceTitle || (locale === "zh" ? "子画布模块" : "Subsystem")}</span>
+            {preview && onToggleUnfoldCapsule && (
+              <button
+                type="button"
+                className="nodrag nopan h-6 shrink-0 cursor-pointer rounded border border-capsule-border bg-surface px-2 text-capsule-ink hover:bg-capsule-bg"
+                onDoubleClick={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleUnfoldCapsule(node.id);
+                }}
+              >
+                {t.unfold}
+              </button>
+            )}
+            {sourceId && onOpenCapsule && (
+              <button
+                type="button"
+                className="nodrag nopan inline-flex h-6 shrink-0 cursor-pointer items-center gap-0.5 rounded px-1 text-ink-secondary hover:bg-surface hover:text-accent-link"
+                onDoubleClick={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenCapsule(sourceId);
+                }}
+              >
+                {t.openCanvas}
+                <ArrowUpRight size={11} aria-hidden="true" />
+              </button>
+            )}
           </div>
         )}
 

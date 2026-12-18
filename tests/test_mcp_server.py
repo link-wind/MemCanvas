@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from memcanvas.domain.errors import InvalidReferenceError
 from memcanvas.engine.repo_sync import _infer_blueprint_zone
+from memcanvas.runtime.toolsets import run_epistemic_lint
 from memcanvas.workspace import MemCanvasWorkspace
 from memcanvas_mcp import MemCanvasMCPServer
 from memcanvas_server.demo import seed_scientific_demo
@@ -598,3 +599,87 @@ def test_init_repo_blueprint_and_mcp_onboarding(tmp_path: Path, mode: str) -> No
         assert "get_canvas_overview" not in prompt and "list_repo_files" not in prompt
     finally:
         mcp.workspace.close()
+
+
+def test_init_repo_reduces_transitive_module_imports(tmp_path: Path) -> None:
+    repo = tmp_path / "billing"
+    for path, content in {
+        "src/api/routes.py": "from src.db.store import save\nfrom src.service.orders import buy\n",
+        "src/service/orders.py": "from src.db.store import save\ndef buy(): save()\n",
+        "src/db/store.py": "def save(): pass\n",
+        "src/cli/main.py": "def main(): pass\n",
+    }.items():
+        target = repo / path
+        target.parent.mkdir(parents=True)
+        target.write_text(content, encoding="utf-8")
+
+    mcp = MemCanvasMCPServer.from_workspace_dir(tmp_path / "workspace")
+    try:
+        result = mcp.call_tool("memcanvas_init_repo", {"repo_root": str(repo)})
+        cid = result["canvas_id"]
+        store = mcp.workspace.store
+        titles = {f"{cid}@HEAD:{n.id}": n.title for n in store.list_working_nodes(cid)}
+        dependencies = {
+            (titles[e.src_ref], titles[e.dst_ref])
+            for e in store.list_working_edges(cid)
+            if e.relation == "depends_on"
+        }
+        assert dependencies == {
+            ("billing", "src/api"),
+            ("billing", "src/cli"),
+            ("src/api", "src/service"),
+            ("src/service", "src/db"),
+        }
+    finally:
+        mcp.workspace.close()
+
+
+@pytest.mark.parametrize(
+    ("size", "shortcut_count", "expect_hint"),
+    [
+        (6, 0, False),
+        (6, 1, False),
+        (6, 4, False),
+        (6, 5, True),
+        (6, 10, True),
+        (11, 1, True),
+        (12, 0, False),
+    ],
+)
+def test_lint_transitive_dependencies(
+    mcp: MemCanvasMCPServer, size: int, shortcut_count: int, expect_hint: bool
+) -> None:
+    ws = mcp.workspace
+    cid = ws.canvas.create_canvas("human", "Architecture").id
+    chain = [(i, i + 1) for i in range(size - 1)]
+    shortcuts = [(i, j) for i in range(size) for j in range(i + 2, size)][:shortcut_count]
+    links = [
+        {"src_ref": f"{cid}@HEAD:m{i}", "dst_ref": f"{cid}@HEAD:m{j}", "relation": "depends_on"}
+        for i, j in chain + shortcuts
+    ]
+    # A caveat keeps the canvas packable and contributes to the active edge threshold.
+    links.append(
+        {"src_ref": f"{cid}@HEAD:m1", "dst_ref": f"{cid}@HEAD:m0", "relation": "qualifies"}
+    )
+    _, edges, _ = ws.canvas.mutate_graph_batch(
+        "human",
+        cid,
+        expected_rev=0,
+        nodes=[{"node_id": f"m{i}", "kind": "module", "title": f"M{i}"} for i in range(size)],
+        links=links,
+    )
+    lint = run_epistemic_lint(ws, "human", cid)
+    assert lint["ready_to_pack"] is True
+    hints = [f for f in lint["findings"] if f["code"] == "REDUNDANT_TRANSITIVE_EDGE"]
+    if not expect_hint:
+        assert not hints
+        return
+    (hint,) = hints
+    assert hint["severity"] == "info" and hint["node_id"] is None
+    ids = {(e.src_ref, e.dst_ref): e.id for e in edges}
+    assert hint["edge_ids"] == [
+        ids[f"{cid}@HEAD:m{i}", f"{cid}@HEAD:m{j}"] for i, j in shortcuts[:8]
+    ]
+    assert hint["message"].count(" -> ") == min(shortcut_count, 4)
+    for i, j in shortcuts[:4]:
+        assert f"m{i} -> m{j}" in hint["message"]

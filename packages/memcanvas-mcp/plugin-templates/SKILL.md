@@ -19,6 +19,9 @@ Use `memcanvas_init_repo` to seed a new workspace. Inspect the scan against the 
 
 Use `memcanvas_mutate` to create or update a batch of nodes and links atomically. Give architectural modules a `zone` based on their responsibility. Use `entry` for UI, CLI and API boundaries, `core` for domain logic, `external` for storage and integrations, and `crosscutting` for shared infrastructure, tests and tooling. Mark a supported extension with `extension_point` set to true or a short label.
 
+- Aim for ~1.2–1.6 edges per node on the top-level graph. Omit transitive `depends_on` shortcuts like `A->C` when `A->B->C` exists.
+- Link `decision` and `crosscutting` cards only to their primary carrier modules.
+
 Example mutation arguments for a bound repository
 
 ```json

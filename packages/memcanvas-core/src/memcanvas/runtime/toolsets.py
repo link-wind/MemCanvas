@@ -243,6 +243,8 @@ def run_epistemic_lint(
     findings: list[dict[str, Any]] = []
     seen_edge_keys: set[tuple[str, str, str]] = set()
     dag = nx.DiGraph()
+    check_shortcuts = len(edges) >= 12 or len(edges) > max(8, int(len(nodes) * 1.8))
+    dependency_ids: dict[tuple[str, str], str] = {}
 
     for e in edges:
         src = NodeRef.parse(e.src_ref)
@@ -349,6 +351,8 @@ def run_epistemic_lint(
         outgoing_by_src.setdefault(src.node_id, []).append((dst.node_id, e.relation))
         if str(e.relation) in _DAG_EDGE_RELATIONS:
             dag.add_edge(src.node_id, dst.node_id)
+        if check_shortcuts and e.relation == "depends_on":
+            dependency_ids[src.node_id, dst.node_id] = e.id
 
     if dag.number_of_edges() > 0 and not nx.is_directed_acyclic_graph(dag):
         cycle = nx.find_cycle(dag, orientation="original")
@@ -365,6 +369,34 @@ def run_epistemic_lint(
                 ),
             }
         )
+
+    if dependency_ids:
+        dependencies = nx.DiGraph()
+        dependencies.add_edges_from(dependency_ids)
+        # Check only plausible shortcuts, even when a malformed canvas contains cycles.
+        shortcuts = []
+        for src, dst in sorted(dependency_ids):
+            if dependencies.out_degree(src) < 2 or dependencies.in_degree(dst) < 2:
+                continue
+            alternate = nx.restricted_view(dependencies, [], [(src, dst)])
+            if nx.has_path(alternate, src, dst):
+                shortcuts.append((src, dst))
+                if len(shortcuts) == 8:
+                    break
+        if shortcuts:
+            examples = ", ".join(f"{src} -> {dst}" for src, dst in shortcuts[:4])
+            findings.append(
+                {
+                    "code": "REDUNDANT_TRANSITIVE_EDGE",
+                    "severity": "info",
+                    "node_id": None,
+                    "edge_ids": [dependency_ids[pair] for pair in shortcuts],
+                    "message": (
+                        "Remove transitive depends_on shortcuts to keep the architecture "
+                        f"graph readable (e.g. {examples})."
+                    ),
+                }
+            )
 
     has_hierarchy = any(n.kind == "capsule" for n in nodes) or len(nodes) >= 4
     latest_capsule_by_canvas: dict[str, Any] = {}

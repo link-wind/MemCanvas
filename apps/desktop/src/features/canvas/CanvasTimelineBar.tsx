@@ -19,7 +19,7 @@ import {
   SegmentedControl,
   SPRING_SNAPPY,
 } from "../../components/ui";
-import type { Locale } from "../../i18n/translations";
+import { TRANSLATIONS, type Locale } from "../../i18n/translations";
 
 interface CanvasTimelineBarProps {
   locale: Locale;
@@ -30,6 +30,12 @@ interface CanvasTimelineBarProps {
   cleanArchitectureMode: boolean;
   canFilterArchitecture?: boolean;
   hasNodes: boolean;
+  capsuleView?: {
+    unfolded: number;
+    total: number;
+    foldAll: () => void;
+    unfoldAll: () => void;
+  };
   onSelectVersion: (version: number | null) => void;
   onCreateMilestone: (commitMsg: string) => Promise<boolean>;
   onToggleCleanMode: () => void;
@@ -43,6 +49,7 @@ export function CanvasTimelineBar({
   cleanArchitectureMode,
   canFilterArchitecture = false,
   hasNodes,
+  capsuleView,
   onSelectVersion,
   onCreateMilestone,
   onToggleCleanMode,
@@ -51,6 +58,8 @@ export function CanvasTimelineBar({
   const [commitMsg, setCommitMsg] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
+  const t = TRANSLATIONS[locale];
+  const projecting = Boolean(capsuleView?.unfolded);
   const isReplay = replaySnapshot !== null;
   const currentIdx = isReplay
     ? snapshots.findIndex((s) => s.version === replaySnapshot.version)
@@ -209,7 +218,7 @@ export function CanvasTimelineBar({
               </span>
             )}
 
-            {!isReplay && hasNodes && !creating && (
+            {!isReplay && !projecting && hasNodes && !creating && (
               <button
                 type="button"
                 onClick={() => setCreating(true)}
@@ -225,7 +234,7 @@ export function CanvasTimelineBar({
               </button>
             )}
 
-            {!isReplay && creating && (
+            {!isReplay && !projecting && creating && (
               <form
                 onSubmit={(e) => void handleSubmitMilestone(e)}
                 className="flex items-center gap-1"
@@ -271,9 +280,24 @@ export function CanvasTimelineBar({
           </div>
         )}
 
+        {capsuleView && (
+          <div className="pointer-events-auto ml-auto rounded-md border border-border-default bg-surface p-0.5 shadow-xs">
+            <SegmentedControl
+              ariaLabel={t.capsuleView}
+              mode="radio"
+              size="xs"
+              value={capsuleView.unfolded === capsuleView.total ? "panorama" : projecting ? "partial" : "layered"}
+              onChange={(value) => value === "panorama" ? capsuleView.unfoldAll() : capsuleView.foldAll()}
+              options={[
+                { value: "layered", label: t.layered },
+                { value: "panorama", label: t.panorama },
+              ]}
+            />
+          </div>
+        )}
         {/* Top-right floating view scope filter (shown ONLY when auxiliary evidence/reference nodes exist) */}
         {(canFilterArchitecture || cleanArchitectureMode) && (
-          <div className="pointer-events-auto ml-auto rounded-md border border-border-default bg-surface p-0.5 shadow-xs">
+          <div className={cn("pointer-events-auto rounded-md border border-border-default bg-surface p-0.5 shadow-xs", !capsuleView && "ml-auto")}>
             <SegmentedControl
               ariaLabel={locale === "zh" ? "视图范围" : "View scope"}
               mode="radio"
@@ -292,6 +316,15 @@ export function CanvasTimelineBar({
           </div>
         )}
       </div>
+
+      {projecting && capsuleView && (
+        <div role="status" className="pointer-events-auto flex w-fit max-w-full items-center gap-3 self-end rounded-full border border-capsule-border bg-capsule-card px-3 py-1.5 text-xs text-capsule-ink shadow-xs">
+          <span>{t.panoramaHint}</span>
+          <button type="button" className="shrink-0 cursor-pointer font-semibold hover:underline" onClick={capsuleView.foldAll}>
+            {t.foldAll}
+          </button>
+        </div>
+      )}
 
       {/* Contextual Replay Diff Floating Strip (shown ONLY when replaying a historical snapshot) */}
       {isReplay && (

@@ -10,6 +10,7 @@ import {
 } from "./layout";
 import {
   computeObstacleAvoidRoute,
+  summarizeEdgeRationale,
   type NodeBox,
   type Point2D,
   type RoutedEdgeResult,
@@ -56,7 +57,7 @@ function expectClearRoute(
   }
 }
 
-function expectHorizontalRoute(boxes: NodeBox[], reverse: boolean, laneCount = 1) {
+function expectHorizontalRoute(boxes: NodeBox[], reverse: boolean, laneCount = 1, laneIndex = laneCount - 1) {
   const [left, right] = boxes;
   const leftPort = { x: left.x + left.width, y: left.y + left.height / 2 };
   const rightPort = { x: right.x, y: right.y + right.height / 2 };
@@ -72,7 +73,7 @@ function expectHorizontalRoute(boxes: NodeBox[], reverse: boolean, laneCount = 1
     targetPosition: reverse ? Position.Right : Position.Left,
     nodeBoxes: boxes,
     laneCount,
-    laneIndex: laneCount - 1,
+    laneIndex,
   });
   expectClearRoute(route, boxes, source, target);
 
@@ -128,6 +129,44 @@ describe("SmartAvoidEdge", () => {
       { id: "right", x: 470, y: 0, width: 120, height: 160 },
       { id: "block", x: 159, y: -40, width: 270, height: 240 },
     ], reverse, 9);
+  });
+
+  it.each([-30, 30])("separates entry → external lanes around the core at y=%i", (coreY) => {
+    const boxes = [
+      { id: "entry", x: 0, y: 0, width: 264, height: 118 },
+      { id: "external", x: 744, y: 0, width: 264, height: 118 },
+      { id: "core", x: 372, y: coreY, width: 264, height: 118 },
+    ];
+    const lanes = Array.from({ length: 4 }, (_, index) =>
+      expectHorizontalRoute(boxes, false, 4, index).waypoints
+    );
+    for (const points of lanes) {
+      expect(points).toHaveLength(6);
+      const corridorY = points[2].y;
+      if (coreY > 0) expect(corridorY).toBeLessThan(coreY - 20);
+      else expect(corridorY).toBeGreaterThan(coreY + boxes[2].height + 20);
+    }
+    expect(new Set(lanes.map((points) => points[1].x)).size).toBe(4);
+    expect(new Set(lanes.map((points) => points[2].y)).size).toBe(4);
+    expect(new Set(lanes.map((points) => points[4].x)).size).toBe(4);
+  });
+
+  it("keeps the bypass clear of wider neighbors above and below the source", () => {
+    expectHorizontalRoute([
+      { id: "entry", x: 0, y: 0, width: 264, height: 118 },
+      { id: "external", x: 744, y: 0, width: 264, height: 118 },
+      { id: "core", x: 372, y: -150, width: 264, height: 420 },
+      { id: "above", x: 0, y: -206, width: 292, height: 178 },
+      { id: "below", x: 0, y: 146, width: 292, height: 178 },
+    ], false);
+  });
+
+  it("still clears the card when a manual gap is narrower than the routing padding", () => {
+    expectHorizontalRoute([
+      { id: "entry", x: 0, y: 0, width: 264, height: 118 },
+      { id: "external", x: 560, y: 0, width: 264, height: 118 },
+      { id: "core", x: 280, y: 0, width: 264, height: 118 },
+    ], false);
   });
 
   it("preserves orthogonal segments for fractional port offsets", () => {
@@ -205,6 +244,48 @@ function expectRightZone(
 }
 
 describe("computeAutoLayout", () => {
+  it("orders blueprint dependencies before title and aligns later zones with their neighbors", async () => {
+    const zoned = (id: string, zone: string, title = id) => ({
+      ...node(id, "module", title), metadata: { zone },
+    });
+    const nodes = [
+      zoned("features", "entry", "功能页面 (lib/features)"),
+      zoned("app", "entry", "应用入口 (lib/app)"),
+      zoned("api", "core", "Z API"),
+      zoned("domain", "core", "A Domain"),
+      zoned("storage", "external", "A Storage"),
+      zoned("cloud", "external", "Z Cloud"),
+      zoned("cache", "external", "A Cache"),
+      zoned("logging", "crosscutting", "A Logging"),
+      zoned("spec", "crosscutting", "Z Spec"),
+    ];
+    const edges = [
+      edge("app", "depends_on", "features"),
+      edge("api", "depends_on", "domain"),
+      edge("cloud", "depends_on", "cache"),
+      edge("cloud", "references", "api"),
+      edge("domain", "references", "storage"),
+      edge("spec", "references", "app"),
+      edge("cloud", "references", "logging"),
+    ];
+    const pos = await computeAutoLayout(CANVAS_ID, nodes, edges, [], true);
+    expect(pos.app.y).toBeLessThan(pos.features.y);
+    expect(pos.api.y).toBeLessThan(pos.domain.y);
+    expect(pos.cloud.y).toBeLessThan(pos.cache.y);
+    expect(pos.cloud.y).toBeLessThan(pos.storage.y);
+    expect(pos.spec.x).toBe(pos.app.x);
+    expect(pos.logging.x).toBe(pos.cloud.x);
+    expect(await computeAutoLayout(CANVAS_ID, nodes.reverse(), edges.reverse(), [], true)).toEqual(pos);
+  });
+
+  it("breaks dependency cycles deterministically before placing downstream nodes", async () => {
+    const nodes = ["a", "b", "c"].map((id) => ({ ...node(id, "module"), metadata: { zone: "entry" } }));
+    const edges = [edge("b", "depends_on", "c"), edge("c", "depends_on", "b"), edge("c", "depends_on", "a")];
+    const pos = await computeAutoLayout(CANVAS_ID, nodes, edges, []);
+    expect(pos.b.y).toBeLessThan(pos.c.y);
+    expect(pos.c.y).toBeLessThan(pos.a.y);
+  });
+
   it("lays out layered nodes with measured height clearance and zero box overlap", async () => {
     const nodes = ["n1", "n2", "n3", "n4"].map((id) => node(id, "module"));
     const edges = [
@@ -423,4 +504,13 @@ describe("computeAutoLayout", () => {
     expect(full.desktop).not.toEqual(partial.desktop);
     expect(full.decision).not.toEqual(partial.decision);
   });
+});
+
+it("summarizes only long clauses, trims punctuation and preserves Unicode code points", () => {
+  expect(summarizeEdgeRationale("  核验身份，分配权限。 ")).toBe("核验身份，分配权限");
+  for (const sep of ["；", "。", ";", "，", ",", "："]) {
+    expect(summarizeEdgeRationale("核验身份" + sep + "分配权限与令牌", 6)).toBe("核验身份");
+  }
+  expect(summarizeEdgeRationale("核验🔑与令牌", 3)).toBe("核验🔑…");
+  expect(summarizeEdgeRationale("  ")).toBe("");
 });

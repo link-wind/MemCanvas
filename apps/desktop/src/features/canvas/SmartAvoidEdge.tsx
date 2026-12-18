@@ -10,6 +10,15 @@ import {
   type EdgeProps,
 } from "@xyflow/react";
 
+export function summarizeEdgeRationale(rationale: string, maxChars = 16): string {
+  const clean = (rationale ?? "").trim().replace(/[\s；。;，,：:.!?！？…]+$/u, "");
+  if (maxChars <= 0) return "";
+  if (Array.from(clean).length <= maxChars) return clean;
+  const clause = clean.split(/[；。;，,：\n]/u, 1)[0].trim() || clean;
+  const chars = Array.from(clause);
+  return chars.length > maxChars ? chars.slice(0, maxChars).join("").trimEnd() + "…" : clause;
+}
+
 export interface EdgeRoutingSnapshot {
   nodeBoxes: NodeBox[];
   anyDragging: boolean;
@@ -53,6 +62,7 @@ export interface SmartAvoidEdgeData extends Record<string, unknown> {
 }
 
 const OBSTACLE_PAD = 20;
+const ENDPOINT_PAD = 8;
 const STUB_LEN = 26;
 const CORNER_RADIUS = 12;
 
@@ -64,6 +74,14 @@ function inflateBox(box: NodeBox, pad: number): NodeBox {
     width: box.width + pad * 2,
     height: box.height + pad * 2,
   };
+}
+
+// Largest uniform padding that leaves the point outside the rectangle.
+function portClearance(point: Point2D, box: NodeBox): number {
+  return Math.max(
+    0, box.x - point.x, point.x - box.x - box.width,
+    box.y - point.y, point.y - box.y - box.height
+  );
 }
 
 function segmentOverlapLength(a: Point2D, b: Point2D, rect: NodeBox): number {
@@ -176,11 +194,14 @@ function scoreCandidate(
   labelPt: Point2D,
   blockingRects: NodeBox[],
   endpointRects: NodeBox[]
-): number {
+) {
   let overlap = 0;
+  let blocked = false;
   for (let i = 1; i < pts.length; i++) {
     for (const r of blockingRects) {
-      overlap += segmentOverlapLength(pts[i - 1], pts[i], r);
+      const length = segmentOverlapLength(pts[i - 1], pts[i], r);
+      if (length > 0) blocked = true;
+      overlap += length;
     }
     // Skip first/last stub when checking endpoint self-overlap
     if (i > 1 && i < pts.length - 1) {
@@ -193,7 +214,7 @@ function scoreCandidate(
   for (const r of [...blockingRects, ...endpointRects]) {
     if (pointInsideRect(labelPt, r)) labelPenalty += 5000;
   }
-  return overlap * 1000 + labelPenalty + manhattanLength(pts) + pts.length * 8;
+  return { blocked, score: overlap * 1000 + labelPenalty + manhattanLength(pts) + pts.length * 8 };
 }
 
 function pickLabelPoint(
@@ -272,35 +293,57 @@ export function computeObstacleAvoidRoute(params: {
   const pStart: Point2D = { x: sourceX, y: sourceY };
   const pEnd: Point2D = { x: targetX, y: targetY };
 
-  const blockingRects = nodeBoxes
-    .filter((b) => b.id !== sourceId && b.id !== targetId)
-    .map((b) => inflateBox(b, OBSTACLE_PAD));
-  const endpointRects = nodeBoxes
-    .filter((b) => b.id === sourceId || b.id === targetId)
-    .map((b) => inflateBox(b, 8));
-  const allPaddedRects = [...blockingRects, ...endpointRects];
-
-  const candidates: Point2D[][] = [];
   const isHorizontal =
     (sourcePosition === Position.Left || sourcePosition === Position.Right) &&
     (targetPosition === Position.Left || targetPosition === Position.Right);
 
+  const blockingRects = nodeBoxes
+    .filter((b) => b.id !== sourceId && b.id !== targetId)
+    .map((box) => {
+      // Leave room for a turn even when a manually placed card nearly touches a port.
+      const pad = isHorizontal
+        ? Math.min(OBSTACLE_PAD, portClearance(pStart, box) / 2, portClearance(pEnd, box) / 2)
+        : OBSTACLE_PAD;
+      return inflateBox(box, pad);
+    });
+  const endpointRects = nodeBoxes
+    .filter((b) => b.id === sourceId || b.id === targetId)
+    .map((b) => inflateBox(b, ENDPOINT_PAD));
+  const allPaddedRects = [...blockingRects, ...endpointRects];
+
+  const candidates: Point2D[][] = [];
   if (isHorizontal) {
     const exitDirX = sourcePosition === Position.Left ? -1 : 1;
     const entryDirX = targetPosition === Position.Right ? 1 : -1;
     const portGap = (targetX - sourceX) * exitDirX;
     const facingEachOther = exitDirX !== entryDirX && portGap > 0;
-    const stubLength = STUB_LEN + Math.abs(laneOffset) * 0.25;
-    const maxStubLength = facingEachOther ? Math.min(stubLength, portGap / 2) : stubLength;
+    // Keep signed lane order even for symmetric pairs. Compress the whole fan
+    // in narrow gutters instead of clamping multiple lanes onto one coordinate.
+    const lane = laneOffset / Math.max(36, (laneCount - 1) * 9);
     const stubX = (point: Point2D, direction: number) => {
-      let distance = maxStubLength;
+      let min = ENDPOINT_PAD;
+      let max = facingEachOther ? portGap / 2 : Infinity;
+      let portGapLimit = max;
       for (const rect of blockingRects) {
-        if (point.y <= rect.y || point.y >= rect.y + rect.height) continue;
         const nearSide = direction > 0 ? rect.x : rect.x + rect.width;
         const gap = (nearSide - point.x) * direction;
-        if (gap > 0) distance = Math.min(distance, gap / 2);
+        // An adjacent card in the same column can overhang this port.
+        if (gap <= 0) {
+          min = Math.max(min, gap + rect.width);
+        } else {
+          max = Math.min(max, gap);
+          if (point.y > rect.y && point.y < rect.y + rect.height) {
+            portGapLimit = Math.min(portGapLimit, gap);
+          }
+        }
       }
-      return point.x + direction * distance;
+      if (min >= max) {
+        min = Math.min(ENDPOINT_PAD, portGapLimit / 2);
+        max = portGapLimit;
+      }
+      const center = Math.min(min + STUB_LEN - ENDPOINT_PAD, (min + max) / 2);
+      const spread = Math.min(14, (max - min) * 0.4);
+      return point.x + direction * (center + lane * spread);
     };
     const exitX = stubX(pStart, exitDirX);
     const entryX = stubX(pEnd, entryDirX);
@@ -310,11 +353,9 @@ export function computeObstacleAvoidRoute(params: {
       candidates.push([pStart, pEnd]);
     }
     if (facingEachOther) {
+      const midOffset = lane * Math.min(24, Math.abs(entryX - exitX) * 0.2);
       for (const frac of [0.5, 0.36, 0.64, 0.24, 0.76]) {
-        const midX = Math.max(
-          Math.min(exitX, entryX),
-          Math.min(Math.max(exitX, entryX), exitX + (entryX - exitX) * frac + laneOffset * 0.65)
-        );
+        const midX = exitX + (entryX - exitX) * frac + midOffset;
         candidates.push([
           pStart,
           { x: midX, y: sourceY },
@@ -325,11 +366,11 @@ export function computeObstacleAvoidRoute(params: {
     }
 
     // 2. Corridor-avoiding 5-segment horizontal routes through clear vertical gaps or outer margins
-    const spanMinX = Math.min(exitX, entryX, sourceX, targetX) - 24;
-    const spanMaxX = Math.max(exitX, entryX, sourceX, targetX) + 24;
-    const relevantObstacles = nodeBoxes
-      .filter((b) => b.x + b.width >= spanMinX && b.x <= spanMaxX)
-      .map((b) => inflateBox(b, OBSTACLE_PAD));
+    const spanMinX = Math.min(exitX, entryX);
+    const spanMaxX = Math.max(exitX, entryX);
+    const relevantObstacles = allPaddedRects.filter(
+      (b) => b.x + b.width > spanMinX && b.x < spanMaxX
+    );
 
     const yIntervals = relevantObstacles
       .map((b) => ({ top: b.y, bottom: b.y + b.height }))
@@ -345,29 +386,19 @@ export function computeObstacleAvoidRoute(params: {
       }
     }
 
-    const corridorYs = new Set<number>();
+    const corridorYs: number[] = [];
     if (mergedY.length === 0) {
-      corridorYs.add((sourceY + targetY) / 2 + STUB_LEN);
-    }
-    if (mergedY.length > 0) {
-      corridorYs.add(mergedY[0].top - 26 - Math.abs(laneOffset));
-      corridorYs.add(mergedY[mergedY.length - 1].bottom + 26 + Math.abs(laneOffset));
+      corridorYs.push((sourceY + targetY) / 2 + STUB_LEN + lane * 18);
+    } else {
+      // Nest the outermost bypasses closest to their ports on both sides.
+      const clearance = 24 - lane * 18;
+      corridorYs.push(mergedY[0].top - clearance, mergedY[mergedY.length - 1].bottom + clearance);
       for (let i = 0; i < mergedY.length - 1; i++) {
         const gapStart = mergedY[i].bottom;
         const gapEnd = mergedY[i + 1].top;
-        if (gapEnd - gapStart >= 14) {
-          const clamped = Math.max(
-            gapStart + 6,
-            Math.min(gapEnd - 6, (gapStart + gapEnd) / 2 + laneOffset * 0.45)
-          );
-          corridorYs.add(clamped);
-        }
+        const halfGap = (gapEnd - gapStart) / 2;
+        corridorYs.push(gapStart + halfGap + lane * Math.min(18, halfGap * 0.8));
       }
-    }
-
-    for (const r of relevantObstacles) {
-      corridorYs.add(r.y - 16 - Math.abs(laneOffset) * 0.4);
-      corridorYs.add(r.y + r.height + 16 + Math.abs(laneOffset) * 0.4);
     }
 
     for (const cy of corridorYs) {
@@ -462,13 +493,17 @@ export function computeObstacleAvoidRoute(params: {
 
   let bestWaypoints = candidates[0];
   let bestScore = Infinity;
+  let bestBlocked = true;
 
   for (const raw of candidates) {
     const pts = simplifyPolyline(raw);
     const labelPt = pickLabelPoint(pts, allPaddedRects, laneOffset);
-    const sc = scoreCandidate(pts, labelPt, blockingRects, endpointRects);
-    if (sc < bestScore) {
-      bestScore = sc;
+    const { blocked, score } = scoreCandidate(pts, labelPt, blockingRects, endpointRects);
+    // A shorter route or a better label must never win over a clear path.
+    if (blocked && !bestBlocked) continue;
+    if (blocked !== bestBlocked || score < bestScore) {
+      bestBlocked = blocked;
+      bestScore = score;
       bestWaypoints = pts;
     }
   }

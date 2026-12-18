@@ -23,7 +23,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { NodeModel } from "../../api/types";
 import { Button, cn, Disclosure, IconButton, isImeComposing, SegmentedControl, SelectMenu } from "../../components/ui";
 import { TRANSLATIONS } from "../../i18n/translations";
-import { useCanvasStore } from "../../stores/useCanvasStore";
+import { isCanvasReadOnly, useCanvasStore } from "../../stores/useCanvasStore";
 import {
   codingRunOptions,
   type AgentPermissionMode,
@@ -56,7 +56,7 @@ export function AgentRunTab() {
   const activeCanvasId = useCanvasStore((s) => s.activeCanvasId);
   const selectCanvas = useCanvasStore((s) => s.selectCanvas);
   const detail = useCanvasStore((s) => s.detail);
-  const isReplay = useCanvasStore((s) => s.replaySnapshot !== null || s.loadingReplay);
+  const isReplay = useCanvasStore(isCanvasReadOnly);
   const selectedNodeId = useCanvasStore((s) => s.selectedNodeId);
   const setSelectedNodeId = useCanvasStore((s) => s.setSelectedNodeId);
   const setHoveredNodeId = useCanvasStore((s) => s.setHoveredNodeId);

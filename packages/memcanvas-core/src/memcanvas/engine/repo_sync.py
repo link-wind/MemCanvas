@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict
 from uuid import uuid4
 
+import networkx as nx
 from pydantic import BaseModel, Field, ValidationError
 
 from memcanvas.atomic_files import atomic_write_text
@@ -581,22 +582,6 @@ def _readme_excerpt(repo_root: Path, max_chars: int = 280) -> str:
     return summary[:max_chars] + ("…" if len(summary) > max_chars else "") if summary else ""
 
 
-def _creates_cycle(adjacency: dict[str, set[str]], src: str, dst: str) -> bool:
-    if src == dst:
-        return True
-    stack = [dst]
-    seen: set[str] = set()
-    while stack:
-        cur = stack.pop()
-        if cur == src:
-            return True
-        if cur in seen:
-            continue
-        seen.add(cur)
-        stack.extend(adjacency.get(cur, ()))
-    return False
-
-
 def _module_for_file(file_path: str, module_paths: list[str]) -> str | None:
     for mod in module_paths:
         if file_path == mod or file_path.startswith(f"{mod}/"):
@@ -649,8 +634,6 @@ def _build_onboarding_prompt(
             "Help define the initial system boundaries, key architecture decisions, "
             "engineering constraints in MEMORY.md, and first milestone modules."
         )
-        if surface == "desktop":
-            return intro
     else:
         modules_str = ", ".join(m["path"] for m in scan["modules"][:8]) or "root files"
         langs_str = ", ".join(f"{k}({v})" for k, v in scan["language_counts"].items()) or "unknown"
@@ -668,6 +651,10 @@ def _build_onboarding_prompt(
             f"Static scan detected languages [{langs_str}] and candidate modules [{modules_str}]."
             f"{commits_note}{wip_note}"
         )
+    intro += (
+        " Keep module dependencies minimal. Omit transitive shortcuts and avoid linking "
+        "one hub to every module."
+    )
     if surface == "mcp":
         return (
             f"{intro}\n"
@@ -681,6 +668,8 @@ def _build_onboarding_prompt(
             "with `memcanvas_memory`. Use `memcanvas_pack` for verified subsystems, including "
             "assumptions, constraints and open_questions. Review composition findings on import."
         )
+    if effective_mode == "new":
+        return intro
     return (
         f"{intro}\n"
         "Workflow:\n"
@@ -715,7 +704,6 @@ def _seed_repo_graph(
 ) -> tuple[list[str], list[str], int]:
     nodes: list[dict[str, Any]] = []
     links: list[dict[str, Any]] = []
-    dep_adj: dict[str, set[str]] = {}
 
     def add_node(kind: str, title: str, content: str, **fields: Any) -> str:
         node_id = f"n_{uuid4().hex[:10]}"
@@ -725,10 +713,6 @@ def _seed_repo_graph(
         return node_id
 
     def link(src: str, dst: str, relation: str, rationale: str = "") -> None:
-        if relation in {"depends_on", "implements", "supersedes"}:
-            if _creates_cycle(dep_adj, src, dst):
-                return
-            dep_adj.setdefault(src, set()).add(dst)
         item: dict[str, Any] = {
             "src_ref": NodeRef(canvas_id=canvas_id, node_id=src).to_uri(),
             "dst_ref": NodeRef(canvas_id=canvas_id, node_id=dst).to_uri(),
@@ -846,21 +830,25 @@ def _seed_repo_graph(
                 metadata={"zone": _infer_blueprint_zone(mpath)},
             )
             module_ids[mpath] = module_id
-            link(root_id, module_id, "depends_on")
 
-        # Add real cross-module dependency edges detected from static imports (strictly acyclic).
-        for (src_mod, dst_mod), weight in sorted(
-            mod_dep_counts.items(), key=lambda item: (-item[1], item[0])
-        ):
-            src_id = module_ids.get(src_mod)
-            dst_id = module_ids.get(dst_mod)
-            if src_id and dst_id:
-                link(
-                    src_id,
-                    dst_id,
-                    "depends_on",
-                    rationale=f"Detected {weight} static import(s) from {src_mod} to {dst_mod}",
-                )
+        # Prefer stronger imports when breaking cycles, then reduce the complete module DAG.
+        imports = nx.DiGraph()
+        imports.add_nodes_from(module_ids)
+        for src, dst in sorted(mod_dep_counts, key=lambda pair: (-mod_dep_counts[pair], pair)):
+            if not nx.has_path(imports, dst, src):
+                imports.add_edge(src, dst)
+        reduced = nx.transitive_reduction(imports)
+        for path, module_id in module_ids.items():
+            if reduced.in_degree(path) == 0:
+                link(root_id, module_id, "depends_on")
+        for src, dst in sorted(reduced.edges):
+            weight = mod_dep_counts[src, dst]
+            link(
+                module_ids[src],
+                module_ids[dst],
+                "depends_on",
+                rationale=f"Detected {weight} static import(s) from {src} to {dst}",
+            )
 
         if scan["manifests"]:
             ref_id = add_node(

@@ -45,7 +45,7 @@ import {
   SPRING_SNAPPY,
 } from "../../components/ui";
 import { TRANSLATIONS } from "../../i18n/translations";
-import { useCanvasStore } from "../../stores/useCanvasStore";
+import { capsuleIdForNode, unfoldableCapsuleIds, useCanvasStore } from "../../stores/useCanvasStore";
 import { useInspectorStore } from "../../stores/useInspectorStore";
 import { useModalStore } from "../../stores/useModalStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
@@ -65,7 +65,9 @@ import { CanvasTimelineBar } from "./CanvasTimelineBar";
 import { EdgeRelationPopover } from "./EdgeRelationPopover";
 import { ExpandCapsuleDrawer } from "./ExpandCapsuleDrawer";
 import { ImpactRippleBanner } from "./ImpactRippleBanner";
-import { CanvasEdgeRoutingContext, SmartAvoidEdge, type NodeBox } from "./SmartAvoidEdge";
+import { panoramaZone, projectPanorama, rootDimensions } from "./panoramaProjection";
+import { SubsystemChildNode, SubsystemGroupNode } from "./SubsystemNodes";
+import { CanvasEdgeRoutingContext, SmartAvoidEdge, summarizeEdgeRationale, type NodeBox } from "./SmartAvoidEdge";
 import { bundleCanvasEdges, parseIntraCanvasEdge, undirectedPairKey } from "./edgeBundling";
 import {
   computeArchitecturalZones,
@@ -77,6 +79,8 @@ import {
   isStructuralNode,
   type NodeDimensions,
 } from "./layout";
+
+const SECONDARY_RELATIONS = new Set<EdgeRelation>(["implements", "references", "cites"]);
 
 const EDGE_STYLE_MAP: Record<
   EdgeRelation,
@@ -220,7 +224,7 @@ const BLUEPRINT_ZONE_META: Record<
   },
 };
 
-const nodeTypes = { memNode: CanvasNodeCard };
+const nodeTypes = { memNode: CanvasNodeCard, subsystemGroup: SubsystemGroupNode, subsystemChild: SubsystemChildNode };
 const edgeTypes = { smartAvoid: SmartAvoidEdge };
 const MULTI_SELECT_KEYS = ["Meta", "Control", "Shift"];
 const PRO_OPTIONS = { hideAttribution: true };
@@ -285,7 +289,17 @@ function CanvasBoardInner() {
   const openPackModal = useModalStore((s) => s.openPackModal);
   const openShortcutsModal = useModalStore((s) => s.openShortcutsModal);
 
+  const unfoldedIds = useCanvasStore((s) => s.unfoldedCapsuleNodeIds);
+  const toggleUnfold = useCanvasStore((s) => s.toggleUnfoldCapsuleNode);
+  const unfoldAll = useCanvasStore((s) => s.unfoldAllCapsules);
+  const foldAll = useCanvasStore((s) => s.foldAllCapsules);
+  const availableIds = useMemo(() => unfoldableCapsuleIds(detail), [detail]);
   const isReplay = replaySnapshot !== null;
+  const projecting = !isReplay && unfoldedIds.length > 0;
+  const readOnly = projecting || isReplay || loadingReplay;
+  const openCapsule = useCallback((canvasId: string, childId?: string) => {
+    void runCanvasViewTransition("in", () => drillIntoCanvas(canvasId, childId));
+  }, [drillIntoCanvas]);
   const sourceEdges = useMemo(
     () => (replaySnapshot ? replaySnapshot.edges : detail ? detail.edges : []),
     [replaySnapshot, detail]
@@ -394,7 +408,24 @@ function CanvasBoardInner() {
   }, [pendingApproval, approvalCanvasId, detail]);
 
   const t = TRANSLATIONS[locale];
-  const [flowNodes, setFlowNodes] = useState<Node<CanvasFlowNodeData>[]>([]);
+  const [baseNodes, setBaseNodes] = useState<Node<CanvasFlowNodeData>[]>([]);
+  const projection = useMemo(
+    () => projecting ? projectPanorama(baseNodes, unfoldedIds) : null,
+    [projecting, baseNodes, unfoldedIds]
+  );
+  // Only root boxes participate in global routing, zone guides and layout.
+  const flowNodes = projection?.roots ?? baseNodes;
+  const capsuleDimensions = useMemo(() => {
+    const dims: Record<string, NodeDimensions> = {};
+    if (!detail || isReplay) return dims;
+    for (const node of activeNodes) {
+      const id = capsuleIdForNode(detail, node);
+      if (!id) continue;
+      dims[node.id] = estimateNodeDimensions(node, detail.imported_capsule_previews?.[id],
+        Boolean(detail.imported_capsules[id]?.contract.constraints?.length));
+    }
+    return dims;
+  }, [activeNodes, detail, isReplay]);
   const [isLayoutAnimating, setIsLayoutAnimating] = useState(false);
   const layoutAnimationTimer = useRef<number | undefined>(undefined);
   const layoutScope = useRef(0);
@@ -404,8 +435,22 @@ function CanvasBoardInner() {
       layoutScope.current += 1;
       window.clearTimeout(layoutAnimationTimer.current);
     };
-  }, [detail?.canvas.id, workspaceDir]);
+  }, [detail?.canvas.id, workspaceDir, projecting]);
   const nodesInitialized = useNodesInitialized();
+  const scopeKey = projecting ? JSON.stringify(unfoldedIds) : "";
+  const fittedScope = useRef("");
+  useEffect(() => {
+    if (fittedScope.current === scopeKey || !nodesInitialized || !flowNodes.length) return;
+    const frame = window.requestAnimationFrame(() => {
+      fittedScope.current = scopeKey;
+      void fitView({
+        padding: { top: "108px", right: "48px", bottom: "96px", left: "48px" },
+        maxZoom: 1,
+        duration: prefersReducedMotion() ? 0 : 220,
+      });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [scopeKey, nodesInitialized, flowNodes, fitView]);
   const lastNodeFocus = useRef<typeof nodeFocusRequest>(null);
   const hasFocusTarget = flowNodes.some((node) => node.id === nodeFocusRequest?.nodeId);
   useEffect(() => {
@@ -487,19 +532,19 @@ function CanvasBoardInner() {
   }, [detail?.canvas.id, clearMultiSelection]);
 
   useEffect(() => {
-    if (isReplay) {
+    if (readOnly) {
       setPendingLink(null);
       setEditingEdgeId(null);
       setEdgeAnchor(null);
       clearMultiSelection();
       setContextMenu(null);
     }
-  }, [isReplay, clearMultiSelection]);
+  }, [readOnly, clearMultiSelection]);
 
   const topologySig = useMemo(() => {
     if (!detail) return "";
     const nodeSig = activeNodes
-      .map((n) => `${n.id}:${n.kind}:${getNodeZone(n) ?? ""}:${isOverviewRootNode(n) ? 1 : 0}`)
+      .map((n) => `${n.id}:${n.kind}:${getNodeZone(n) ?? ""}:${isOverviewRootNode(n) ? 1 : 0}:${capsuleDimensions[n.id]?.height ?? ""}`)
       .sort()
       .join(",");
     const edgeSig = sourceEdges
@@ -508,7 +553,7 @@ function CanvasBoardInner() {
       .sort()
       .join(",");
     return `${detail.canvas.id}|${replaySnapshot ? `v${replaySnapshot.version}` : "HEAD"}|${nodeSig}|${edgeSig}`;
-  }, [detail, activeNodes, sourceEdges, replaySnapshot]);
+  }, [detail, activeNodes, sourceEdges, replaySnapshot, capsuleDimensions]);
 
   const handleDropFileOnNode = useCallback(
     async (nodeId: string, file: File) => {
@@ -532,7 +577,7 @@ function CanvasBoardInner() {
 
   useEffect(() => {
     if (!detail) {
-      setFlowNodes([]);
+      setBaseNodes([]);
       return;
     }
     let cancelled = false;
@@ -550,11 +595,11 @@ function CanvasBoardInner() {
     }
 
     const shouldAutoLayout =
-      !applyingHistory &&
+      !projecting && !loadingReplay && !applyingHistory &&
       activeNodes.length > 0 &&
       (missingNodes.length > 0 || (!isReplay && topologyChanged && hasUnpinned));
 
-    if (!shouldAutoLayout && !applyingHistory) {
+    if (!shouldAutoLayout && !applyingHistory && !projecting && !loadingReplay) {
       lastAutoLaidOutSigRef.current = topologySig;
     }
 
@@ -575,7 +620,8 @@ function CanvasBoardInner() {
             activeNodes,
             sourceEdges,
             detail.view_states,
-            false
+            false,
+            capsuleDimensions
           );
         } catch (error) {
           if (!cancelled) console.warn("Canvas auto-layout failed", error);
@@ -633,8 +679,7 @@ function CanvasBoardInner() {
             ? { x: vs.x, y: vs.y }
             : autoPt || { x: vs.x, y: vs.y }
           : autoPt || cached || { x: 60 + (idx % 3) * 320, y: 60 + Math.floor(idx / 3) * 220 };
-        const capId =
-          typeof n.metadata.capsule_id === "string" ? n.metadata.capsule_id : undefined;
+        const capId = capsuleIdForNode(detail, n);
         const importedCapsule = capId ? detail.imported_capsules[capId] : undefined;
         const capsuleSourceTitle = importedCapsule
           ? canvases.find((c) => c.id === importedCapsule.source_canvas_id)?.title
@@ -678,6 +723,10 @@ function CanvasBoardInner() {
           data: {
             node: n,
             capsule: importedCapsule,
+            capsulePreview: !isReplay && capId ? detail.imported_capsule_previews?.[capId] : undefined,
+            onToggleUnfoldCapsule: availableIds.includes(n.id) ? toggleUnfold : undefined,
+            onOpenCapsuleChildNode: openCapsule,
+            onOpenCapsule: openCapsule,
             capsuleSourceTitle,
             isApprovalTarget: !isReplay && approvalTargetIds.has(n.id),
             impactRole,
@@ -695,21 +744,21 @@ function CanvasBoardInner() {
             hiddenCaveatCount: hiddenCounts?.caveat ?? 0,
             locale,
             resolveArtifactUrl: client ? (uri) => client.artifactRawUrl(uri) : undefined,
-            onExpandCapsule: (cid) => void expandCapsule(cid),
+            onExpandCapsule: projecting ? undefined : (cid) => void expandCapsule(cid),
             onOpenSourceRef: (ref) => void resolveSourceRef(ref),
             onInspectNode: (nid) => {
               setSelectedNodeId(nid);
               setRightPanelMode("auto");
               setRightSidebarOpen(true);
             },
-            onStartLinkFromNode: isReplay ? undefined : (nid) => startLinkMode(nid),
+            onStartLinkFromNode: readOnly ? undefined : (nid) => startLinkMode(nid),
             onAskAgentAboutNode: (title, nid) => {
               askAgentAboutNode(title, nid);
               setRightSidebarOpen(true);
             },
-            onTraceImpactNode: (nid) => void runTraceImpact(nid),
-            onTogglePinNode: isReplay ? undefined : (nid) => void toggleNodePinToContext(nid),
-            onArchiveNode: isReplay
+            onTraceImpactNode: readOnly ? undefined : (nid) => void runTraceImpact(nid),
+            onTogglePinNode: readOnly ? undefined : (nid) => void toggleNodePinToContext(nid),
+            onArchiveNode: readOnly
               ? undefined
               : (nid) => {
                   void archiveNode(nid).then((ok) => {
@@ -721,11 +770,11 @@ function CanvasBoardInner() {
                     }
                   });
                 },
-            onDropFileOnNode: isReplay ? undefined : (nid, file) => void handleDropFileOnNode(nid, file),
+            onDropFileOnNode: readOnly ? undefined : (nid, file) => void handleDropFileOnNode(nid, file),
           },
         };
       });
-      setFlowNodes(built);
+      setBaseNodes(built);
       if (persistedAny && isInitialLoad) {
         window.requestAnimationFrame(() => {
           const current = useCanvasStore.getState();
@@ -749,6 +798,13 @@ function CanvasBoardInner() {
     replaySnapshot,
     isReplay,
     hiddenCountsByNodeId,
+    capsuleDimensions,
+    projecting,
+    loadingReplay,
+    readOnly,
+    toggleUnfold,
+    availableIds,
+    openCapsule,
     topologySig,
     applyingHistory,
     approvalTargetIds,
@@ -781,30 +837,26 @@ function CanvasBoardInner() {
     if (flowNodes.length === 0) return [];
     const boxes = flowNodes.map((fn) => {
       const node = fn.data.node;
-      const est = estimateNodeDimensions(node);
       return {
-        zone: getNodeZone(node),
+        zone: projecting ? panoramaZone(fn) : getNodeZone(node),
         x: fn.position.x,
         y: fn.position.y,
-        width: fn.measured?.width ?? est.width,
-        height: fn.measured?.height ?? est.height,
+        ...rootDimensions(fn),
       };
     });
     return computeBlueprintZoneFrames(boxes);
-  }, [flowNodes]);
+  }, [flowNodes, projecting]);
 
   const zoneGuide = useMemo(() => {
     if (blueprintZones.length > 0 || flowNodes.length < 2) return null;
     const boxes = flowNodes.map((fn) => {
       const node = fn.data.node;
-      const est = estimateNodeDimensions(node);
       return {
         id: fn.id,
         kind: node.kind,
         x: fn.position.x,
         y: fn.position.y,
-        width: fn.measured?.width ?? est.width,
-        height: fn.measured?.height ?? est.height,
+        ...rootDimensions(fn),
       };
     });
     return computeArchitecturalZones(boxes);
@@ -829,6 +881,8 @@ function CanvasBoardInner() {
     const impactEdgeIds = new Set(impactResult?.affected_edge_ids ?? []);
     const hasImpact = !isReplay && Boolean(impactResult);
     const bundled = bundleCanvasEdges(detail.canvas.id, sourceEdges, validIds);
+    const focusedNodeId = hasImpact ? null : selectedNodeId;
+    const dense = bundled.length >= 12;
     const reducedMotion = prefersReducedMotion();
 
     const items = bundled
@@ -840,7 +894,18 @@ function CanvasBoardInner() {
         const cfg = EDGE_STYLE_MAP[primaryRel] || EDGE_STYLE_MAP.cites;
         const isImpactEdge =
           hasImpact && bundle.items.some((item) => impactEdgeIds.has(item.edge.id));
-        const dimEdge = hasImpact && !isImpactEdge;
+        const incident = bundle.source === focusedNodeId || bundle.target === focusedNodeId;
+        const dimEdge = hasImpact ? !isImpactEdge : Boolean(focusedNodeId) && !incident;
+        const strokeWidth = primaryRel === "contradicts" || isImpactEdge ? 1.85 : 1.35;
+        let opacity = 0.9;
+        if (hasImpact) {
+          opacity = isImpactEdge ? 0.9 : 0.2;
+        } else if (focusedNodeId) {
+          opacity = incident ? 1 : 0.16;
+        } else if (dense) {
+          // A merged wire still carries a backbone relation even if its primary is secondary.
+          opacity = bundle.items.every(({ edge }) => SECONDARY_RELATIONS.has(edge.relation)) ? 0.55 : 0.88;
+        }
         const labelItems = bundle.items.map((item) => {
           const itemCfg = EDGE_STYLE_MAP[item.edge.relation] || EDGE_STYLE_MAP.cites;
           return {
@@ -851,11 +916,13 @@ function CanvasBoardInner() {
             direction: item.direction,
           };
         });
-        const showLabel =
+        const persistentLabel =
           bundle.items.length > 1 ||
           primaryRel === "contradicts" ||
           primaryRel === "qualifies" ||
           primaryRel === "supersedes";
+        const phrase = persistentLabel ? "" : summarizeEdgeRationale(bundle.primary.rationale);
+        const relation = labelItems.map((item) => item.text).join(" · ");
         const markerType = cfg.marker ?? MarkerType.ArrowClosed;
         const strokeColor = isImpactEdge ? "var(--color-impact-hit-border)" : cfg.stroke;
         return {
@@ -866,8 +933,8 @@ function CanvasBoardInner() {
           isImpactEdge,
           dimEdge,
           labelItems,
-          labelText: labelItems.map((item) => item.text).join(" · "),
-          showLabel,
+          labelText: phrase ? `${relation} · ${phrase}` : relation,
+          showLabel: persistentLabel || incident,
           animated: !reducedMotion && (Boolean(cfg.animated) || isImpactEdge),
           markerStart: bundle.bidirectional
             ? { type: markerType, width: 14, height: 14, color: strokeColor }
@@ -875,16 +942,16 @@ function CanvasBoardInner() {
           markerEnd: { type: markerType, width: 14, height: 14, color: strokeColor },
           style: {
             stroke: strokeColor,
-            strokeWidth: primaryRel === "contradicts" || isImpactEdge ? 1.85 : 1.35,
+            strokeWidth: incident ? Math.max(strokeWidth, 2) : strokeWidth,
             strokeDasharray: cfg.dasharray,
-            opacity: dimEdge ? 0.2 : 0.9,
+            opacity,
           },
         };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
 
     return { items };
-  }, [detail, activeNodes, sourceEdges, isReplay, impactResult, t]);
+  }, [detail, activeNodes, sourceEdges, isReplay, impactResult, selectedNodeId, t]);
 
   const anyDragging = useMemo(() => flowNodes.some((n) => n.dragging), [flowNodes]);
   const lastPlacedEdgesRef = useRef<{ topology: typeof edgeTopology; edges: Edge[] }>({
@@ -905,9 +972,7 @@ function CanvasBoardInner() {
       { x: number; y: number; width: number; height: number; cx: number; cy: number }
     >();
     for (const fn of flowNodes) {
-      const est = estimateNodeDimensions(fn.data.node);
-      const width = fn.measured?.width ?? est.width;
-      const height = fn.measured?.height ?? est.height;
+      const { width, height } = rootDimensions(fn);
       boxById.set(fn.id, {
         x: fn.position.x,
         y: fn.position.y,
@@ -923,6 +988,7 @@ function CanvasBoardInner() {
       sourceHandle: string;
       targetHandle: string;
       isHorizontal: boolean;
+      canUseBezier: boolean;
     }> = [];
 
     for (const item of edgeTopology.items) {
@@ -932,6 +998,7 @@ function CanvasBoardInner() {
       let sourceHandle = "bottom-src";
       let targetHandle = "top-tgt";
       let isHorizontal = false;
+      let canUseBezier = false;
 
       if (srcBox && dstBox) {
         const srcZone = getNodeZone(srcNode);
@@ -954,6 +1021,26 @@ function CanvasBoardInner() {
           const goingRight = dstBox.cx >= srcBox.cx;
           sourceHandle = goingRight ? "right-src" : "left-src";
           targetHandle = goingRight ? "left-tgt" : "right-tgt";
+
+          const skipsCore =
+            (srcZone === "entry" && dstZone === "external") ||
+            (srcZone === "external" && dstZone === "entry");
+          // A horizontal Bézier stays inside the rectangle spanned by its two ports.
+          const left = goingRight ? srcBox : dstBox;
+          const right = goingRight ? dstBox : srcBox;
+          const top = Math.min(left.cy, right.cy);
+          const bottom = Math.max(left.cy, right.cy);
+          canUseBezier = !skipsCore;
+          if (canUseBezier) {
+            for (const box of boxById.values()) {
+              if (box === left || box === right) continue;
+              if (box.x < right.x && box.x + box.width > left.x + left.width &&
+                  box.y <= bottom && box.y + box.height >= top) {
+                canUseBezier = false;
+                break;
+              }
+            }
+          }
         } else {
           const goingUp = srcBox.cy > dstBox.cy + 20;
           sourceHandle = goingUp ? "top-src" : "bottom-src";
@@ -961,7 +1048,7 @@ function CanvasBoardInner() {
         }
       }
 
-      placedBundles.push({ item, sourceHandle, targetHandle, isHorizontal });
+      placedBundles.push({ item, sourceHandle, targetHandle, isHorizontal, canUseBezier });
     }
 
     // Group outgoing & incoming bundled wires per (node, handle) so lanes stagger cleanly.
@@ -1006,7 +1093,7 @@ function CanvasBoardInner() {
       });
     }
 
-    const result: Edge[] = placedBundles.map(({ item, sourceHandle, targetHandle, isHorizontal }) => {
+    const result: Edge[] = placedBundles.map(({ item, sourceHandle, targetHandle, canUseBezier }) => {
       const lane = laneMeta.get(item.bundle.id) ?? { laneIndex: 0, laneCount: 1 };
       return {
         id: item.bundle.id,
@@ -1028,24 +1115,30 @@ function CanvasBoardInner() {
           dimmed: item.dimEdge,
           laneIndex: lane.laneIndex,
           laneCount: lane.laneCount,
-          curveMode: isHorizontal ? "bezier" : "ortho",
+          curveMode: canUseBezier && lane.laneCount === 1 ? "bezier" : "ortho",
           showLabel: item.showLabel,
-          onSelectEdge: isReplay ? undefined : handleSelectEdge,
+          onSelectEdge: readOnly ? undefined : handleSelectEdge,
         },
       };
     });
 
     lastPlacedEdgesRef.current = { topology: edgeTopology, edges: result };
     return result;
-  }, [edgeTopology, anyDragging, flowNodes, isReplay, handleSelectEdge]);
+  }, [edgeTopology, anyDragging, flowNodes, readOnly, handleSelectEdge]);
 
   const handleNodesChange = useCallback(
-    (changes: NodeChange<Node<CanvasFlowNodeData>>[]) => {
+    (incoming: NodeChange[]) => {
+      // Projection children and group dimensions must never enter the editable node state.
+      const changes = incoming.filter((change): change is NodeChange<Node<CanvasFlowNodeData>> =>
+        change.type !== "add" && change.type !== "replace" && (!projecting ||
+          (change.type === "dimensions" && flowNodes.some((n) => n.id === change.id && n.type === "memNode")))
+      );
+      if (!changes.length) return;
       if (changes.some((change) => change.type === "position" && change.dragging)) {
         window.clearTimeout(layoutAnimationTimer.current);
         setIsLayoutAnimating(false);
       }
-      setFlowNodes((curr) => applyNodeChanges(changes, curr));
+      setBaseNodes((curr) => applyNodeChanges(changes, curr));
       const items = [];
       const baseline = [];
       for (const change of changes) {
@@ -1070,7 +1163,7 @@ function CanvasBoardInner() {
       }
       if (items.length) void saveViewStates(items, { baseline });
     },
-    [flowNodes, saveViewStates]
+    [flowNodes, saveViewStates, projecting]
   );
 
   const handleConnect = useCallback(
@@ -1109,14 +1202,14 @@ function CanvasBoardInner() {
           maxZoom: 1,
           duration: prefersReducedMotion() ? 0 : 220,
         });
-      } else if (key === "n" && !isReplay) {
+      } else if (key === "n" && !readOnly) {
         e.preventDefault();
         openQuickAddNodeModal();
-      } else if (key === "l" && !isReplay && activeNodes.length > 0) {
+      } else if (key === "l" && !readOnly && activeNodes.length > 0) {
         e.preventDefault();
         const src = selectedNodeId || activeNodes[0]?.id;
         if (src) startLinkMode(src);
-      } else if ((e.key === "Backspace" || e.key === "Delete") && !isReplay) {
+      } else if ((e.key === "Backspace" || e.key === "Delete") && !readOnly) {
         const targets =
           multiSelectedIds.length > 0
             ? multiSelectedIds
@@ -1146,7 +1239,7 @@ function CanvasBoardInner() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     fitView,
-    isReplay,
+    readOnly,
     openQuickAddNodeModal,
     activeNodes,
     selectedNodeId,
@@ -1159,13 +1252,13 @@ function CanvasBoardInner() {
   ]);
 
   const handleAutoLayout = async () => {
-    if (!detail) return;
-    const measuredDims: Record<string, Partial<NodeDimensions>> = {};
+    if (!detail || readOnly) return;
+    const measuredDims: Record<string, Partial<NodeDimensions>> = { ...capsuleDimensions };
     for (const fn of flowNodes) {
       if (fn.measured?.width || fn.measured?.height) {
         measuredDims[fn.id] = {
-          width: fn.measured.width,
-          height: fn.measured.height,
+          width: Math.max(fn.measured.width ?? 0, capsuleDimensions[fn.id]?.width ?? 0),
+          height: Math.max(fn.measured.height ?? 0, capsuleDimensions[fn.id]?.height ?? 0),
         };
       }
     }
@@ -1190,7 +1283,7 @@ function CanvasBoardInner() {
       setIsLayoutAnimating(true);
       layoutAnimationTimer.current = window.setTimeout(() => setIsLayoutAnimating(false), 320);
     }
-    setFlowNodes((curr) =>
+    setBaseNodes((curr) =>
       curr.map((n) => (positions[n.id] ? { ...n, position: positions[n.id] } : n))
     );
     await saveViewStates(
@@ -1253,13 +1346,11 @@ function CanvasBoardInner() {
       return stableNodeBoxesRef.current;
     }
     const nextBoxes: NodeBox[] = flowNodes.map((n) => {
-      const isCapsule = n.data?.node?.kind === "capsule";
       return {
         id: n.id,
         x: n.position.x,
         y: n.position.y,
-        width: n.measured?.width ?? (isCapsule ? 316 : 288),
-        height: n.measured?.height ?? 180,
+        ...rootDimensions(n),
       };
     });
     stableNodeBoxesRef.current = nextBoxes;
@@ -1273,7 +1364,7 @@ function CanvasBoardInner() {
 
   // HITL Ghost Diff Preview overlay (proposed ghost nodes, updating sheen, removing outline, ghost edges)
   const approvalPreview = useMemo(() => {
-    if (!detail || isReplay || !pendingApproval) {
+    if (!detail || readOnly || !pendingApproval) {
       return {
         ghostNodes: [],
         ghostEdges: [],
@@ -1293,13 +1384,14 @@ function CanvasBoardInner() {
       existingPositions: posMap,
       edits: approvalDraftEdits,
     });
-  }, [detail, isReplay, pendingApproval, approvalCanvasId, activeNodes, stableNodeBoxes, approvalDraftEdits]);
+  }, [detail, readOnly, pendingApproval, approvalCanvasId, activeNodes, stableNodeBoxes, approvalDraftEdits]);
 
   const renderedFlowNodes = useMemo(() => {
     const hasApprovalOverlay =
       approvalPreview.ghostNodes.length > 0 ||
       approvalPreview.updatingNodeIds.size > 0 ||
       approvalPreview.removingNodeIds.size > 0;
+    if (projection) return [...flowNodes, ...projection.children];
     if (!hasApprovalOverlay) return flowNodes;
 
     const annotated = flowNodes.map((fn) => {
@@ -1331,9 +1423,10 @@ function CanvasBoardInner() {
     }));
 
     return [...annotated, ...ghosts];
-  }, [flowNodes, approvalPreview, locale]);
+  }, [flowNodes, approvalPreview, locale, projection]);
 
   const renderedFlowEdges = useMemo(() => {
+    if (projection) return [...flowEdges, ...projection.edges];
     if (approvalPreview.ghostEdges.length === 0) return flowEdges;
     const reducedMotion = prefersReducedMotion();
     const ghostEdges: Edge[] = approvalPreview.ghostEdges.map((ge) => {
@@ -1370,7 +1463,7 @@ function CanvasBoardInner() {
       };
     });
     return [...flowEdges, ...ghostEdges];
-  }, [flowEdges, approvalPreview.ghostEdges, t]);
+  }, [flowEdges, approvalPreview.ghostEdges, t, projection]);
 
   const hasGhostSummary =
     !isReplay &&
@@ -1555,7 +1648,7 @@ function CanvasBoardInner() {
     <div
       className="flex h-full w-full flex-col bg-surface-canvas"
       onDragOver={(e) => {
-        if (!isReplay && e.dataTransfer.types.includes("Files")) {
+        if (!readOnly && e.dataTransfer.types.includes("Files")) {
           e.preventDefault();
           setCanvasDragOver(true);
         }
@@ -1566,7 +1659,7 @@ function CanvasBoardInner() {
         }
       }}
       onDrop={(e) => {
-        if (!isReplay) void handleCanvasDrop(e);
+        if (!readOnly) void handleCanvasDrop(e);
       }}
     >
       {/* Architectural Drafting Paper Viewport (CSS Container Query root) */}
@@ -1590,6 +1683,12 @@ function CanvasBoardInner() {
         cleanArchitectureMode={cleanArchitectureMode}
         canFilterArchitecture={canFilterArchitecture}
         hasNodes={allActiveNodes.length > 0}
+        capsuleView={!isReplay && !loadingReplay && availableIds.length ? {
+          unfolded: unfoldedIds.length,
+          total: availableIds.length,
+          foldAll,
+          unfoldAll,
+        } : undefined}
         onSelectVersion={(version) => void enterSnapshotReplay(version)}
         onCreateMilestone={(msg) => createMilestoneSnapshot(msg)}
         onToggleCleanMode={toggleCleanArchitectureMode}
@@ -1809,20 +1908,24 @@ function CanvasBoardInner() {
         selectionKeyCode="Shift"
         multiSelectionKeyCode={MULTI_SELECT_KEYS}
         zoomOnDoubleClick={false}
-        nodesDraggable={!applyingHistory && !isReplay}
-        nodesConnectable={!isReplay}
+        nodesDraggable={!applyingHistory && !readOnly}
+        nodesConnectable={!readOnly}
+        deleteKeyCode={readOnly ? null : "Backspace"}
+        zIndexMode={projecting ? "manual" : "basic"}
+        elevateNodesOnSelect={!projecting}
         onNodesChange={handleNodesChange}
         onConnectStart={() => setIsConnecting(true)}
         onConnectEnd={() => setIsConnecting(false)}
-        onConnect={isReplay ? undefined : handleConnect}
+        onConnect={readOnly ? undefined : handleConnect}
         onSelectionChange={handleSelectionChange}
         onEdgeClick={
-          isReplay
+          readOnly
             ? undefined
             : (ev, edge) => handleSelectEdge(edge.id, { x: ev.clientX, y: ev.clientY })
         }
         onNodeContextMenu={(ev, node) => {
           ev.preventDefault();
+          if (projecting) return;
           setPendingLink(null);
           setEditingEdgeId(null);
           if (!multiSelectedIds.includes(node.id)) {
@@ -1833,12 +1936,14 @@ function CanvasBoardInner() {
         }}
         onPaneContextMenu={(ev) => {
           ev.preventDefault();
+          if (projecting) return;
           setPendingLink(null);
           setEditingEdgeId(null);
           const flowPos = screenToFlowPosition({ x: ev.clientX, y: ev.clientY });
           setContextMenu({ kind: "pane", x: ev.clientX, y: ev.clientY, flowPos });
         }}
         onNodeClick={(ev, node) => {
+          if (node.parentId) return;
           setEditingEdgeId(null);
           setContextMenu(null);
           if (!isReplay && linkSourceNodeId) {
@@ -1857,11 +1962,12 @@ function CanvasBoardInner() {
           setRightPanelMode("auto");
         }}
         onNodeDoubleClick={(_, node) => {
+          if (node.parentId) return;
           const nd = node.data as CanvasFlowNodeData;
           if (nd.approvalState === "ghost-add") return;
-          if (!isReplay && nd.node.kind === "capsule" && nd.capsule?.source_canvas_id) {
-            const targetId = nd.capsule.source_canvas_id;
-            void runCanvasViewTransition("in", () => drillIntoCanvas(targetId));
+          const targetId = nd.capsulePreview?.source_canvas_id ?? nd.capsule?.source_canvas_id;
+          if (!isReplay && nd.node.kind === "capsule" && targetId) {
+            openCapsule(targetId);
           } else {
             setSelectedNodeId(node.id);
             setRightPanelMode("auto");
@@ -1872,7 +1978,7 @@ function CanvasBoardInner() {
           const now = Date.now();
           const prev = lastPaneClickRef.current;
           const dist = Math.hypot(e.clientX - prev.x, e.clientY - prev.y);
-          if (!isReplay && now - prev.time < 320 && dist < 12 && !linkSourceNodeId) {
+          if (!readOnly && now - prev.time < 320 && dist < 12 && !linkSourceNodeId) {
             lastPaneClickRef.current = { time: 0, x: 0, y: 0 };
             const pos = screenToFlowPosition({ x: e.clientX, y: e.clientY });
             void createNodeAt(
@@ -1904,7 +2010,7 @@ function CanvasBoardInner() {
           padding: { top: "64px", right: "48px", bottom: fitViewBottomPadding, left: "48px" },
           maxZoom: 1,
         }}
-        minZoom={0.25}
+        minZoom={projecting ? 0.05 : 0.25}
         maxZoom={1.8}
         proOptions={PRO_OPTIONS}
       >
@@ -2022,7 +2128,7 @@ function CanvasBoardInner() {
       </CanvasEdgeRoutingContext.Provider>
 
       {/* Bottom Dock OR Batch Toolbar OR Impact Banner OR Expand Drawer (hidden in read-only Replay mode) */}
-      {isReplay ? null : expandedResult ? (
+      {readOnly ? null : expandedResult ? (
         <ExpandCapsuleDrawer
           expandedResult={expandedResult}
           sourceCanvasTitle={canvases.find((c) => c.id === expandedResult.source_canvas_id)?.title}

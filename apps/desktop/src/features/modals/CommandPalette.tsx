@@ -5,7 +5,7 @@ import { downloadBlob } from "../../api/client";
 import type { WorkspaceTreeCanvas } from "../../api/types";
 import { Badge, cn, Dialog, isImeComposing } from "../../components/ui";
 import { TRANSLATIONS } from "../../i18n/translations";
-import { useCanvasStore } from "../../stores/useCanvasStore";
+import { isCanvasReadOnly, useCanvasStore } from "../../stores/useCanvasStore";
 import { useInspectorStore } from "../../stores/useInspectorStore";
 import { useModalStore } from "../../stores/useModalStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
@@ -47,7 +47,7 @@ export function CommandPalette() {
 
   const detail = useCanvasStore((s) => s.detail);
   const activeCanvasId = useCanvasStore((s) => s.activeCanvasId);
-  const isReplay = useCanvasStore((s) => s.replaySnapshot !== null || s.loadingReplay);
+  const isReplay = useCanvasStore(isCanvasReadOnly);
   const enterSnapshotReplay = useCanvasStore((s) => s.enterSnapshotReplay);
   const selectCanvas = useCanvasStore((s) => s.selectCanvas);
   const focusCanvasNode = useCanvasStore((s) => s.focusCanvasNode);
