@@ -6,6 +6,7 @@ import asyncio
 import atexit
 import os
 import signal
+import subprocess
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
@@ -34,11 +35,26 @@ from memcanvas_server.coding.packet import CodingTaskPacket
 _PROCESS_GROUPS: set[int] = set()
 
 
+def _kill_windows_tree(pid: int) -> None:
+    system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+    subprocess.run(
+        [str(system / "taskkill.exe"), "/PID", str(pid), "/T", "/F"],
+        creationflags=subprocess.CREATE_NO_WINDOW,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=5,
+        check=False,
+    )
+
+
 @atexit.register
 def _kill_remaining_process_groups() -> None:
     for pid in _PROCESS_GROUPS:
-        with suppress(ProcessLookupError, PermissionError):
-            os.killpg(pid, signal.SIGKILL)
+        with suppress(OSError, subprocess.TimeoutExpired):
+            if os.name == "nt":
+                _kill_windows_tree(pid)
+            else:
+                os.killpg(pid, signal.SIGKILL)
 
 
 async def _write_stdin(writer: asyncio.StreamWriter, payload: str | None) -> None:
@@ -62,6 +78,16 @@ async def _stderr_tail(reader: asyncio.StreamReader) -> str:
 
 
 async def _terminate_group(process: asyncio.subprocess.Process) -> None:
+    if os.name == "nt":
+        if process.returncode is None:
+            with suppress(OSError, subprocess.TimeoutExpired):
+                await asyncio.to_thread(_kill_windows_tree, process.pid)
+            if process.returncode is None:
+                with suppress(ProcessLookupError):
+                    process.kill()
+        await process.wait()
+        return
+
     try:
         os.killpg(process.pid, signal.SIGTERM)
     except ProcessLookupError:
@@ -339,7 +365,8 @@ async def stream_coding_run(
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                start_new_session=True,
+                start_new_session=os.name == "posix",
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
                 limit=4 * 1024 * 1024,
             )
         )

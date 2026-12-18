@@ -5,13 +5,17 @@ use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Serialize)]
@@ -151,6 +155,8 @@ impl Sidecar {
         // PyInstaller and uv may launch a child of their own.
         #[cfg(unix)]
         cmd.process_group(0);
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
         cmd.env("MEMCANVAS_AUTH_TOKEN", &session_token)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
@@ -261,6 +267,7 @@ fn terminate(child: &mut Child) {
     #[cfg(windows)]
     if matches!(child.try_wait(), Ok(None)) {
         let _ = Command::new("taskkill")
+            .creation_flags(CREATE_NO_WINDOW)
             .args(["/PID", &child.id().to_string(), "/T", "/F"])
             .status();
     }

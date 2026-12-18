@@ -1,0 +1,119 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      create_draft_release:
+        description: "Create a draft instead of publishing when running from a v* tag"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # GitHub retired macos-14 on 2026-11-02.
+          - os: macos-15
+            triple: aarch64-apple-darwin
+            bundles: "app,dmg"
+            artifact_name: memcanvas-macos-arm64
+          - os: macos-15-intel
+            triple: x86_64-apple-darwin
+            bundles: "app,dmg"
+            artifact_name: memcanvas-macos-x64
+          - os: windows-latest
+            triple: x86_64-pc-windows-msvc
+            bundles: "nsis,msi"
+            artifact_name: memcanvas-windows-x64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Check release tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Expected tag v$version, got $GITHUB_REF_NAME"
+            exit 1
+          fi
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install sidecar dependencies
+        run: uv sync --no-group research --no-dev --all-packages
+      - name: Check native process watchdog
+        run: |
+          uv run --no-group research --no-dev python - <<'PY'
+          import os
+          from memcanvas_server.main import _is_process_alive
+          assert _is_process_alive(os.getpid())
+          assert not _is_process_alive(999_999_999)
+          PY
+      - name: Build and smoke-test sidecar
+        run: uv run --no-group research --no-dev --with pyinstaller python scripts/build_sidecar.py --tauri-triple ${{ matrix.triple }} --smoke-test
+      - name: Install desktop dependencies
+        run: npm --prefix apps/desktop ci
+      - name: Build native installers
+        run: npm --prefix apps/desktop run tauri -- build --config src-tauri/tauri.sidecar.conf.json --bundles ${{ matrix.bundles }}
+      - name: Collect installers
+        run: |
+          shopt -s failglob
+          bundle=apps/desktop/src-tauri/target/release/bundle
+          mkdir -p release-assets
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cp "$bundle"/nsis/*-setup.exe "$bundle"/msi/*.msi release-assets/
+          else
+            cp "$bundle"/dmg/*.dmg release-assets/
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: release-assets/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets/
+          merge-multiple: true
+      - name: Verify installer set and generate SHA-256 checksums
+        working-directory: release-assets
+        run: |
+          shopt -s failglob
+          installers=(*.dmg *-setup.exe *.msi)
+          [[ ${#installers[@]} == 4 ]]
+          sha256sum "${installers[@]}" > SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: ${{ inputs.create_draft_release || false }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: release-assets/*
+          body: |
+            These installers are unsigned. Verify the download against `SHA256SUMS.txt` and proceed only if you trust this release.
+
+            - **macOS** — Drag MemCanvas into Applications. If Gatekeeper blocks it, run `xattr -cr /Applications/MemCanvas.app` in Terminal and reopen the app.
+            - **Windows x64** — Install either the setup EXE or the MSI. If SmartScreen prompts you, choose **More info -> Run anyway**.

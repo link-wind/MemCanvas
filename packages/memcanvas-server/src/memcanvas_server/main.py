@@ -35,6 +35,52 @@ def validate_server_security(
         )
 
 
+def _is_process_alive(pid: int) -> bool:
+    """Probe without sending a signal. On Windows os.kill(pid, 0) is destructive."""
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        SYNCHRONIZE = 0x00100000
+        PROCESS_QUERY_INFORMATION = 0x0400
+        ERROR_ACCESS_DENIED = 5
+        STILL_ACTIVE = 259
+        kernel32 = ctypes.windll.kernel32
+        # HANDLE is pointer-sized, unlike ctypes' default c_int return type.
+        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, wintypes.LPDWORD)
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        for access in (PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, PROCESS_QUERY_INFORMATION):
+            handle = kernel32.OpenProcess(access, False, pid)
+            if handle:
+                break
+            if kernel32.GetLastError() == ERROR_ACCESS_DENIED:
+                return True
+        else:
+            return False
+        try:
+            code = wintypes.DWORD()
+            return bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(code))) and (
+                code.value == STILL_ACTIVE
+            )
+        finally:
+            kernel32.CloseHandle(handle)
+
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
 def _start_orphan_watchdog(
     parent_pid: int | None, watch_stdin: bool, shutdown: Callable[[], None]
 ) -> None:
@@ -56,9 +102,7 @@ def _start_orphan_watchdog(
         def _pid_monitor() -> None:
             while True:
                 time.sleep(2.0)
-                try:
-                    os.kill(parent_pid, 0)
-                except OSError:
+                if not _is_process_alive(parent_pid):
                     shutdown()
                     return
 

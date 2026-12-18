@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import json
+import os
 import sys
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,8 +18,63 @@ from memcanvas.storage.sqlite_store import SQLiteStore
 from memcanvas.workspace import MemCanvasWorkspace
 from memcanvas_mcp import MemCanvasMCPServer
 from memcanvas_server import create_app, main
+from memcanvas_server.coding import runner
+from memcanvas_server.file_lock import lock_exclusive
 from memcanvas_server.state import ServerState
 from starlette.testclient import WebSocketTestSession
+
+
+def test_sidecar_process_liveness() -> None:
+    assert main._is_process_alive(os.getpid()) is True
+    assert main._is_process_alive(999_999_999) is False
+
+
+def test_windows_pid_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    kernel = Mock()
+    monkeypatch.setattr(ctypes, "windll", Mock(kernel32=kernel), raising=False)
+    monkeypatch.setattr(main, "os", Mock())
+    main.os.name = "nt"
+    handle = 2**33
+    kernel.OpenProcess.side_effect = [0, handle, handle, 0, 0, 0]
+    kernel.GetLastError.side_effect = [87, 5, 87, 87]
+
+    def active(process, code):
+        assert process == handle
+        ctypes.cast(code, ctypes.POINTER(ctypes.c_ulong))[0] = 259
+        return True
+
+    kernel.GetExitCodeProcess.side_effect = active
+    assert main._is_process_alive(101) is True  # Fallback query succeeded.
+    kernel.CloseHandle.assert_called_once_with(handle)
+    kernel.GetExitCodeProcess.side_effect = None
+    kernel.GetExitCodeProcess.return_value = False
+    assert main._is_process_alive(102) is False
+    assert kernel.CloseHandle.call_count == 2
+    assert main._is_process_alive(103) is True  # Access denied.
+    assert main._is_process_alive(104) is False
+    main.os.kill.assert_not_called()
+
+
+def test_exclusive_lock_released_on_close(tmp_path: Path) -> None:
+    path = tmp_path / "workspace.lock"
+    with path.open("a+b") as second:
+        with path.open("a+b") as first:
+            lock_exclusive(first)
+            with pytest.raises(BlockingIOError):
+                lock_exclusive(second, blocking=False)
+        lock_exclusive(second, blocking=False)
+
+
+def test_windows_coding_process_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
+    kill_tree = Mock()
+    monkeypatch.setattr(runner, "_kill_windows_tree", kill_tree)
+    monkeypatch.setattr(runner, "os", Mock())
+    runner.os.name = "nt"
+    process = Mock(pid=123, returncode=None, wait=AsyncMock())
+    asyncio.run(runner._terminate_group(process))
+    kill_tree.assert_called_once_with(123)
+    process.kill.assert_called_once()
+    process.wait.assert_awaited_once()
 
 
 def test_workspace_open_enforces_resolved_root(tmp_path: Path) -> None:

@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUTPUT = ROOT / "apps" / "desktop" / "src-tauri" / "binaries"
 NAME = "memcanvas-sidecar"
 EXE_SUFFIX = ".exe" if os.name == "nt" else ""
+SMOKE_TIMEOUT = 30
 HIDDEN_IMPORTS = (
     "uvicorn",
     "fastapi",
@@ -77,8 +78,13 @@ def _ready_frame(stream, frames: queue.Queue[dict | None]) -> None:
 
 def _smoke_test_mcp(binary: Path, directory: Path, env: dict[str, str]) -> None:
     mcp_log = directory / "mcp-stderr.log"
+    # Round-trip a non-ASCII ID to catch Windows pipe encoding regressions.
+    init_id = "初始化"
     requests = (
-        json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        json.dumps(
+            {"jsonrpc": "2.0", "id": init_id, "method": "initialize", "params": {}},
+            ensure_ascii=False,
+        )
         + "\n"
         + json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         + "\n"
@@ -98,7 +104,7 @@ def _smoke_test_mcp(binary: Path, directory: Path, env: dict[str, str]) -> None:
             errors="replace",
             cwd=directory,
             env=env,
-            timeout=20,
+            timeout=SMOKE_TIMEOUT,
             check=False,
         )
         stderr.write(proc.stderr.encode("utf-8", errors="replace"))
@@ -110,7 +116,7 @@ def _smoke_test_mcp(binary: Path, directory: Path, env: dict[str, str]) -> None:
     if len(frames) < 2:
         raise RuntimeError(f"Expected 2 MCP JSON-RPC responses, got {len(frames)}: {proc.stdout!r}")
     init_resp, list_resp = frames[0], frames[1]
-    if init_resp.get("id") != 1 or "serverInfo" not in (init_resp.get("result") or {}):
+    if init_resp.get("id") != init_id or "serverInfo" not in (init_resp.get("result") or {}):
         raise RuntimeError(f"Invalid MCP initialize response: {init_resp!r}")
     tools = (list_resp.get("result") or {}).get("tools") or []
     tool_names = {tool.get("name") for tool in tools if isinstance(tool, dict)}
@@ -127,7 +133,11 @@ def smoke_test(binary: Path) -> None:
             if not key.startswith(("MEMCANVAS_", "PYTHON", "PYINSTALLER_", "_PYI_"))
             and key != "VIRTUAL_ENV"
         }
-        env["PATH"] = os.defpath
+        if os.name == "nt":
+            system_root = os.environ.get("SystemRoot", r"C:\Windows")
+            env["PATH"] = os.pathsep.join((os.path.join(system_root, "System32"), system_root))
+        else:
+            env["PATH"] = os.defpath
         env["MEMCANVAS_PROVIDERS_TOML"] = str(directory / "providers.toml")
         log = directory / "stderr.log"
         with (
@@ -138,6 +148,8 @@ def smoke_test(binary: Path) -> None:
                     "--port",
                     "0",
                     "--sidecar",
+                    "--parent-pid",
+                    str(os.getpid()),
                     "--workspace",
                     str(directory / "workspace"),
                 ],
@@ -157,9 +169,11 @@ def smoke_test(binary: Path) -> None:
             reader.start()
             try:
                 try:
-                    frame = frames.get(timeout=20)
+                    frame = frames.get(timeout=SMOKE_TIMEOUT)
                 except queue.Empty as exc:
-                    raise RuntimeError("No ready handshake within 20 seconds.") from exc
+                    raise RuntimeError(
+                        f"No ready handshake within {SMOKE_TIMEOUT} seconds."
+                    ) from exc
                 if frame is None:
                     raise RuntimeError("Sidecar exited before sending a ready handshake.")
                 proc.stdin.close()

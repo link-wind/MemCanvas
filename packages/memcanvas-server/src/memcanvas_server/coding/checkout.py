@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import os
 import stat
@@ -14,6 +13,8 @@ from typing import Any
 
 from memcanvas.domain.errors import InvalidReferenceError
 from pydantic import BaseModel, Field
+
+from memcanvas_server.file_lock import lock_exclusive
 
 _DIFF_FLAGS = ("--no-ext-diff", "--no-textconv", "--ignore-submodules=all")
 _GIT_PORTABLE_ENV = {
@@ -154,7 +155,7 @@ def lock_repository(repo_root: Path) -> Iterator[None]:
         raise InvalidReferenceError("Code Mode requires a bound Git repository.")
     with (Path(git_dir.rstrip("\n")) / "memcanvas-code.lock").open("a+b") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock_exclusive(lock, blocking=False)
         except BlockingIOError as exc:
             raise InvalidReferenceError(
                 "A Code Mode run is already active in this repository."

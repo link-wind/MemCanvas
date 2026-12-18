@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
+from io import TextIOWrapper
 from pathlib import Path
 from typing import Literal
 
@@ -57,6 +59,11 @@ def resolve_default_workspace(
 
 
 def main(argv: list[str] | None = None) -> None:
+    # MCP stdio uses UTF-8 even when Windows gives redirected pipes a legacy code page.
+    for stream in (sys.stdin, sys.stdout):
+        if isinstance(stream, TextIOWrapper):
+            stream.reconfigure(encoding="utf-8")
+
     parser = argparse.ArgumentParser(
         description="MemCanvas MCP Server (stdio JSON-RPC 2.0 for Claude Code / Cursor / Codex)."
     )

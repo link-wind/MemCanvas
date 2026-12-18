@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import fcntl
 import hashlib
 import json
 import os
@@ -35,6 +34,7 @@ from memcanvas.workspace import MemCanvasWorkspace
 from pydantic import ValidationError
 
 from memcanvas_server.coding.adapters import validate_cli_override
+from memcanvas_server.file_lock import lock_exclusive
 from memcanvas_server.run_manager import RunManager
 from memcanvas_server.schemas import (
     CodingPreferences,
@@ -284,7 +284,7 @@ class ServerState:
     def _lock_central_import(self) -> Iterator[None]:
         self.workspaces_root.mkdir(parents=True, exist_ok=True)
         with (self.workspaces_root / ".memcanvas-import.lock").open("a+b") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            lock_exclusive(lock)
             yield
 
     def _central_workspace_dir(self, repo: Path) -> Path:

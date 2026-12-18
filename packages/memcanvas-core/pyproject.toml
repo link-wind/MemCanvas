@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "memcanvas-core"
-version = "0.1.0"
+version = "0.3.0"
 description = "Core contractual compositional memory engine for MemCanvas"
 requires-python = ">=3.12"
 dependencies = [
