@@ -1,0 +1,208 @@
+"""ACP client for a single prompt over newline-delimited JSON-RPC on stdio."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator, Coroutine
+from contextlib import suppress
+from pathlib import Path
+from typing import Any
+
+from memcanvas.domain.errors import InvalidReferenceError
+
+from ..driver import PermissionMode
+from ..events import NormalizedStreamEvent, _object, _text
+
+
+class _SessionCancelled(Exception):
+    pass
+
+
+async def _wait_for_io[T](operation: Coroutine[Any, Any, T], cancelled: asyncio.Task[bool]) -> T:
+    task = asyncio.create_task(operation)
+    try:
+        done, _ = await asyncio.wait({task, cancelled}, return_when=asyncio.FIRST_COMPLETED)
+        if cancelled in done:
+            raise _SessionCancelled
+        return task.result()
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def _write(writer: asyncio.StreamWriter, **message: Any) -> None:
+    line = json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False, separators=(",", ":"))
+    writer.write((line + "\n").encode("utf-8"))
+    await writer.drain()
+
+
+def _content_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(_content_text(item) for item in content)
+    block = _object(content)
+    if block.get("type") == "text" and isinstance(block.get("text"), str):
+        return block["text"]
+    return ""
+
+
+def _update_event(params: dict[str, Any]) -> NormalizedStreamEvent | None:
+    update = _object(params.get("update"))
+    match update.get("sessionUpdate"):
+        case "agent_message_chunk" | "agent_thought_chunk" as kind:
+            return NormalizedStreamEvent(
+                kind="delta" if kind == "agent_message_chunk" else "reasoning",
+                text=_content_text(update.get("content")),
+            )
+        case "tool_call":
+            return NormalizedStreamEvent(
+                kind="tool_called",
+                call_id=str(update.get("toolCallId") or ""),
+                tool_name=str(update.get("title") or update.get("kind") or "tool"),
+                args=_object(update.get("rawInput")),
+            )
+        case "tool_call_update" if update.get("status") in (
+            "completed",
+            "failed",
+            "error",
+            "cancelled",
+        ):
+            return NormalizedStreamEvent(
+                kind="tool_completed",
+                call_id=str(update.get("toolCallId") or ""),
+                tool_name=str(update.get("title") or update.get("kind") or "tool"),
+                output=_text(update.get("rawOutput", update.get("content"))),
+                ok=update.get("status") == "completed",
+            )
+    return None
+
+
+def _permission_outcome(params: dict[str, Any], mode: PermissionMode) -> dict[str, str]:
+    options = params.get("options")
+    valid = (
+        [
+            option
+            for option in options
+            if isinstance(option, dict) and isinstance(option.get("optionId"), str)
+        ]
+        if isinstance(options, list)
+        else []
+    )
+    kinds = ("allow_once", "allow_always") if mode == "auto" else ("reject_once", "reject_always")
+    default = valid[0] if mode == "auto" and valid else None
+    selected = next((option for option in valid if option.get("kind") in kinds), default)
+    if selected is None:
+        return {"outcome": "cancelled"}
+    return {"outcome": "selected", "optionId": selected["optionId"]}
+
+
+async def run_acp_session(
+    process: asyncio.subprocess.Process,
+    *,
+    workdir: Path,
+    prompt: str,
+    permission_mode: PermissionMode,
+    cancel_event: asyncio.Event,
+    resume_session_id: str | None = None,
+) -> AsyncIterator[NormalizedStreamEvent]:
+    """Run the protocol while the caller owns the process group and stderr."""
+    reader, writer = process.stdout, process.stdin
+    assert reader is not None and writer is not None
+    cancelled = asyncio.create_task(cancel_event.wait())
+
+    async def send(**message: Any) -> None:
+        await _wait_for_io(_write(writer, **message), cancelled)
+
+    session_id = None
+    request_id, method = 1, "initialize"
+    session_params = {"cwd": str(workdir), "mcpServers": []}
+    try:
+        await send(
+            id=request_id,
+            method=method,
+            params={
+                "protocolVersion": 1,
+                "clientCapabilities": {
+                    "fs": {"readTextFile": False, "writeTextFile": False},
+                    "terminal": False,
+                },
+                "clientInfo": {"name": "memcanvas", "version": "1.1.0"},
+            },
+        )
+        while line := await _wait_for_io(reader.readline(), cancelled):
+            try:
+                message = _object(json.loads(line))
+            except ValueError:
+                continue
+            if message.get("jsonrpc") != "2.0":
+                continue
+
+            if "method" in message:
+                incoming_method = message["method"]
+                params = _object(message.get("params"))
+                if "id" not in message:
+                    if incoming_method == "session/update" and (event := _update_event(params)):
+                        yield event
+                elif incoming_method == "session/request_permission":
+                    outcome = _permission_outcome(params, permission_mode)
+                    await send(id=message["id"], result={"outcome": outcome})
+                    if permission_mode != "auto":
+                        yield NormalizedStreamEvent(
+                            kind="reasoning", text="Denied a headless ACP permission request.\n"
+                        )
+                else:
+                    await send(
+                        id=message["id"], error={"code": -32601, "message": "Method not found"}
+                    )
+                continue
+
+            if message.get("id") != request_id:
+                continue
+            error = message.get("error")
+            if error is not None and method != "session/load":
+                detail = _object(error).get("message") or error
+                raise InvalidReferenceError(f"ACP {method} failed: {_text(detail)}")
+            if method == "session/prompt":
+                return
+            if method == "initialize" and resume_session_id:
+                request_id, method = 2, "session/load"
+                await send(
+                    id=request_id,
+                    method=method,
+                    params={**session_params, "sessionId": resume_session_id},
+                )
+            elif method == "initialize" or error is not None:
+                request_id, method = 3, "session/new"
+                await send(id=request_id, method=method, params=session_params)
+            else:
+                session_id = _object(message.get("result")).get("sessionId")
+                if not session_id and method == "session/load":
+                    session_id = resume_session_id
+                if not isinstance(session_id, str) or not session_id:
+                    raise InvalidReferenceError(f"ACP {method} did not return a session ID.")
+                yield NormalizedStreamEvent(kind="session", session_id=session_id)
+                request_id, method = 4, "session/prompt"
+                await send(
+                    id=request_id,
+                    method=method,
+                    params={
+                        "sessionId": session_id,
+                        "prompt": [{"type": "text", "text": prompt}],
+                    },
+                )
+        raise InvalidReferenceError(f"ACP process closed stdout before replying to {method}.")
+    except _SessionCancelled:
+        pass
+    except asyncio.CancelledError:
+        cancel_event.set()
+        raise
+    finally:
+        cancelled.cancel()
+        await asyncio.gather(cancelled, return_exceptions=True)
+        if cancel_event.is_set() and session_id:
+            with suppress(TimeoutError, BrokenPipeError, ConnectionResetError):
+                async with asyncio.timeout(0.3):
+                    await _write(writer, method="session/cancel", params={"sessionId": session_id})
+                    await process.wait()

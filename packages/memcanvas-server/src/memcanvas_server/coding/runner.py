@@ -16,21 +16,22 @@ from pathlib import Path
 from typing import Any, Literal
 
 from memcanvas.engine.artifacts import load_workspace_repo_root
-from memcanvas.engine.repo_sync import analyze_canvas_drift
-from memcanvas.runtime import AgentEvent, AgentRunResult
-from memcanvas.runtime.cost import CostSummary
-from memcanvas.runtime.run_types import StepTrace
+from memcanvas.engine.repo_sync import analyze_canvas_drift, checkout_environment
+from memcanvas.runtime import AgentEvent
 from memcanvas.storage.run_repo import AgentSpanRecord
 from memcanvas.workspace import MemCanvasWorkspace
 
 from memcanvas_server.coding.acp import run_acp_session
 from memcanvas_server.coding.adapters import (
     CodingAgentAdapter,
-    NormalizedStreamEvent,
     PermissionMode,
 )
 from memcanvas_server.coding.checkout import ExecutionEnv, collect_execution_diff
+from memcanvas_server.coding.codex_app_server import CodexAppServer
 from memcanvas_server.coding.packet import CodingTaskPacket
+
+from .events import _stream_json_output
+from .output import _Output
 
 _PROCESS_GROUPS: set[int] = set()
 
@@ -77,6 +78,17 @@ async def _stderr_tail(reader: asyncio.StreamReader) -> str:
     return tail.decode("utf-8", errors="replace")[-4096:]
 
 
+async def _signal_group(pid: int, sig: int) -> None:
+    try:
+        os.killpg(pid, sig)
+    except PermissionError:
+        # On macOS a group in the middle of exiting can briefly report EPERM.
+        # Only ESRCH on a subsequent existence check means cleanup is complete.
+        await asyncio.sleep(0.05)
+        os.killpg(pid, 0)
+        raise
+
+
 async def _terminate_group(process: asyncio.subprocess.Process) -> None:
     if os.name == "nt":
         if process.returncode is None:
@@ -89,7 +101,7 @@ async def _terminate_group(process: asyncio.subprocess.Process) -> None:
         return
 
     try:
-        os.killpg(process.pid, signal.SIGTERM)
+        await _signal_group(process.pid, signal.SIGTERM)
     except ProcessLookupError:
         await process.wait()
         return
@@ -98,13 +110,13 @@ async def _terminate_group(process: asyncio.subprocess.Process) -> None:
     deadline = time.monotonic() + 2.0
     while time.monotonic() < deadline:
         try:
-            os.killpg(process.pid, 0)
+            await _signal_group(process.pid, 0)
         except ProcessLookupError:
             break
         await asyncio.sleep(0.05)
     else:
         with suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGKILL)
+            await _signal_group(process.pid, signal.SIGKILL)
     await process.wait()
 
 
@@ -137,163 +149,6 @@ async def _finish_process(
         _PROCESS_GROUPS.discard(process.pid)
 
 
-async def _stream_json_output(
-    process: asyncio.subprocess.Process, adapter: CodingAgentAdapter, cancel_event: asyncio.Event
-) -> AsyncIterator[NormalizedStreamEvent]:
-    assert process.stdout is not None
-    cancel_task = asyncio.create_task(cancel_event.wait())
-    read_task = asyncio.create_task(process.stdout.readline())
-    try:
-        while not cancel_event.is_set():
-            done, _ = await asyncio.wait(
-                {read_task, cancel_task}, return_when=asyncio.FIRST_COMPLETED
-            )
-            if cancel_task in done:
-                break
-            line = read_task.result()
-            if not line:
-                # A child can close stdout while continuing to run.
-                wait_task = asyncio.create_task(process.wait())
-                try:
-                    await asyncio.wait(
-                        {wait_task, cancel_task}, return_when=asyncio.FIRST_COMPLETED
-                    )
-                finally:
-                    wait_task.cancel()
-                    await asyncio.gather(wait_task, return_exceptions=True)
-                break
-            for item in adapter.parse_line(line.decode("utf-8", errors="replace")):
-                yield item
-            read_task = asyncio.create_task(process.stdout.readline())
-    finally:
-        cancel_task.cancel()
-        read_task.cancel()
-        await asyncio.gather(read_task, cancel_task, return_exceptions=True)
-
-
-class _Output:
-    def __init__(self, run_id: str, on_span: Callable[[AgentSpanRecord], None]) -> None:
-        self.run_id = run_id
-        self.on_span = on_span
-        self.parts: list[str] = []
-        self.final_answer: str | None = None
-        self.session_id: str | None = None
-        self.error: str = ""
-        self.terminal_error = ""
-        self.pending: dict[str, tuple[str, dict[str, Any], str, float]] = {}
-        self.tools: list[dict[str, Any]] = []
-
-    def _called(self, item: NormalizedStreamEvent, call_id: str) -> AgentEvent:
-        name = item.tool_name or "external_tool"
-        self.pending[call_id] = (
-            name,
-            item.args,
-            datetime.now(UTC).isoformat(),
-            time.monotonic(),
-        )
-        return AgentEvent(
-            run_id=self.run_id,
-            event_type="tool.called",
-            step=1,
-            payload={"call_id": call_id, "name": name, "args": item.args},
-        )
-
-    def _completed(self, item: NormalizedStreamEvent, call_id: str) -> AgentEvent:
-        name, args, started, clock = self.pending.pop(call_id)
-        duration = (time.monotonic() - clock) * 1000
-        output = item.output[-4096:]
-        error = (output or "External tool failed.") if not item.ok else None
-        payload = {
-            "call_id": call_id,
-            "name": name,
-            "args": args or item.args,
-            "ok": item.ok,
-            "duration_ms": round(duration, 1),
-            "error": error,
-            "summary": {"output": output} if output else {},
-        }
-        self.tools.append(payload)
-        self.on_span(
-            AgentSpanRecord(
-                id=uuid.uuid4().hex,
-                run_id=self.run_id,
-                step=1,
-                span_type="tool",
-                name=name,
-                status="ok" if item.ok else "error",
-                started_at=started,
-                duration_ms=duration,
-                attributes={
-                    "call_id": call_id,
-                    "args": payload["args"],
-                    "output": output,
-                },
-                error=error,
-            )
-        )
-        return AgentEvent(run_id=self.run_id, event_type="tool.completed", step=1, payload=payload)
-
-    def consume(self, item: NormalizedStreamEvent) -> list[AgentEvent]:
-        if item.kind == "session":
-            self.session_id = item.session_id or self.session_id
-        elif item.kind == "error":
-            self.error = item.text or "Coding CLI reported an error."
-            if item.final:
-                self.terminal_error = self.error
-            return [
-                AgentEvent(
-                    run_id=self.run_id,
-                    event_type="llm.delta",
-                    step=1,
-                    payload={"content": "", "reasoning": "", "error": self.error},
-                )
-            ]
-        elif item.kind in {"delta", "reasoning"} and item.text:
-            text = item.text
-            if item.final:
-                self.final_answer = text
-                streamed = "".join(self.parts)
-                if streamed.rstrip().endswith(text.rstrip()):
-                    text = ""
-                elif text.startswith(streamed):
-                    text = text[len(streamed) :]
-            if not text:
-                return []
-            if item.kind == "delta":
-                self.parts.append(text)
-            return [
-                AgentEvent(
-                    run_id=self.run_id,
-                    event_type="llm.delta",
-                    step=1,
-                    payload={
-                        "content": text if item.kind == "delta" else "",
-                        "reasoning": text if item.kind == "reasoning" else "",
-                    },
-                )
-            ]
-        elif item.kind in {"tool_called", "tool_completed"}:
-            call_id = item.call_id
-            if not call_id and item.kind == "tool_completed":
-                call_id = next(reversed(self.pending), "")
-            call_id = call_id or uuid.uuid4().hex
-            events = []
-            if call_id not in self.pending:
-                events.append(self._called(item, call_id))
-            if item.kind == "tool_completed":
-                events.append(self._completed(item, call_id))
-            return events
-        return []
-
-    def finish_pending(self, reason: str) -> list[AgentEvent]:
-        return [
-            self._completed(
-                NormalizedStreamEvent(kind="tool_completed", ok=False, output=reason), call_id
-            )
-            for call_id in list(self.pending)
-        ]
-
-
 async def stream_coding_run(
     *,
     workspace: MemCanvasWorkspace,
@@ -308,7 +163,10 @@ async def stream_coding_run(
     cancel_event: asyncio.Event,
     on_span: Callable[[AgentSpanRecord], None],
     external_session_id: str | None = None,
-    transport: Literal["stream-json", "acp"] = "stream-json",
+    transport: Literal["stream-json", "acp", "app-server"] = "stream-json",
+    codex: CodexAppServer | None = None,
+    on_process: Callable[[asyncio.subprocess.Process], None] | None = None,
+    model: str | None = None,
     acp_prompt: str | None = None,
     permission_mode: PermissionMode = "ask",
 ) -> AsyncIterator[AgentEvent]:
@@ -331,6 +189,7 @@ async def stream_coding_run(
         payload={
             "canvas_id": packet.canvas_id,
             "coding_agent": adapter.id,
+            "checkout_id": env.checkout_id,
             "workdir": str(env.workdir),
             "transport": transport,
         },
@@ -362,6 +221,7 @@ async def stream_coding_run(
             asyncio.create_subprocess_exec(
                 *argv,
                 cwd=str(env.workdir),
+                env=adapter.process_env(checkout_environment()),
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -381,12 +241,24 @@ async def stream_coding_run(
             error = str(exc)
 
     if process is not None:
+        if on_process is not None:
+            on_process(process)
         _PROCESS_GROUPS.add(process.pid)
         assert process.stdout is not None and process.stderr is not None
         assert process.stdin is not None
         stderr_task = asyncio.create_task(_stderr_tail(process.stderr))
         stdin_task = None
-        if transport == "acp":
+        if transport == "app-server":
+            assert codex is not None
+            items = codex.events(
+                process,
+                cwd=env.workdir,
+                prompt=packet.rendered_prompt,
+                resume=external_session_id,
+                permission=permission_mode,
+                model=model,
+            )
+        elif transport == "acp":
             items = run_acp_session(
                 process,
                 workdir=env.workdir,
@@ -415,7 +287,7 @@ async def stream_coding_run(
                     process,
                     stdin_task,
                     stderr_task,
-                    graceful=transport == "acp" and not cancel_event.is_set() and not error,
+                    graceful=transport != "stream-json" and not cancel_event.is_set() and not error,
                 )
             )
             try:
@@ -443,21 +315,28 @@ async def stream_coding_run(
     }
     drift_report = None
     try:
-        diff = await asyncio.to_thread(collect_execution_diff, env)
+        if not env.folder_only:
+            diff = await asyncio.to_thread(collect_execution_diff, env)
     except asyncio.CancelledError:
         cancel_event.set()
     except Exception as exc:
         diff["diff_error"] = str(exc)
 
-    if auto_sync_drift and not cancel_event.is_set():
+    if (auto_sync_drift or env.checkout_id) and not cancel_event.is_set():
         try:
             if load_workspace_repo_root(workspace_dir) != env.repo_root:
                 drift_report = {"error": "Workspace repository binding changed during the run."}
             else:
                 drift_report = await asyncio.to_thread(
-                    analyze_canvas_drift, workspace, workspace_dir, actor_id, packet.canvas_id,
-                    base_ref=env.base_head, head_ref=diff.get("head_sha"),
+                    analyze_canvas_drift,
+                    workspace,
+                    workspace_dir,
+                    actor_id,
+                    packet.canvas_id,
+                    base_ref=env.base_head,
+                    head_ref=diff.get("head_sha"),
                     changed_files=diff["changed_files"],
+                    checkout_root=env.worktree_path,
                 )
         except asyncio.CancelledError:
             cancel_event.set()
@@ -465,71 +344,22 @@ async def stream_coding_run(
             drift_report = {"error": str(exc)}
 
     cancelled = cancelled or cancel_event.is_set()
-    duration_ms = (time.monotonic() - clock) * 1000
-    on_span(
-        AgentSpanRecord(
-            id=uuid.uuid4().hex,
-            run_id=run_id,
-            step=1,
-            span_type="process",
-            name=adapter.id,
-            started_at=started_at,
-            duration_ms=duration_ms,
-            status="cancelled" if cancelled else "error" if error else "ok",
-            attributes={
-                "workdir": str(env.workdir),
-                "exit_code": exit_code,
-                "external_session_id": output.session_id,
-            },
-            error=error or None,
-        )
+    yield output.terminal_event(
+        adapter=adapter,
+        actor_id=actor_id,
+        packet=packet,
+        env=env,
+        transport=transport,
+        codex=codex,
+        diff=diff,
+        drift_report=drift_report,
+        started_at=started_at,
+        clock=clock,
+        cancelled=cancelled,
+        error=error,
+        exit_code=exit_code,
+        stderr_tail=stderr_tail,
     )
-
-    summary = {
-        **diff,
-        "coding_agent": adapter.id,
-        "transport": transport,
-        "external_session_id": output.session_id,
-        "exit_code": exit_code,
-        "stderr_tail": stderr_tail,
-        "injected_caveats": [item.model_dump(mode="json") for item in packet.caveats],
-        "packet_budget": packet.budget.model_dump(),
-        "drift_report": drift_report,
-    }
-    answer = (output.final_answer or "".join(output.parts)).strip()
-    result = AgentRunResult(
-        task_id=run_id,
-        backend_name=adapter.id,
-        agent_id=actor_id,
-        final_answer=answer,
-        steps_taken=1,
-        terminated_reason="cancelled" if cancelled else error or "completed",
-        cost=CostSummary(
-            context_tokens=packet.budget.rendered_tokens,
-            tool_calls=len(output.tools),
-            latency_ms=duration_ms,
-        ),
-        traces=[
-            StepTrace(
-                step=1,
-                compiled_tokens=context.estimated_tokens,
-                expansion_hint_count=len(context.expansion_hints),
-                omitted_ref_count=len(context.omitted_refs),
-                tool_calls=output.tools,
-                assistant_content=answer,
-            )
-        ],
-    ).model_dump(mode="json")
-    result["coding_summary"] = summary
-    payload = {"result": result}
-    if cancelled:
-        event_type = "run.cancelled"
-    elif error:
-        event_type = "run.failed"
-        payload.update({"error": error, "coding_summary": summary})
-    else:
-        event_type = "run.completed"
-    yield AgentEvent(run_id=run_id, event_type=event_type, step=1, payload=payload)
 
 
 async def _discard_stdout(reader: asyncio.StreamReader) -> None:

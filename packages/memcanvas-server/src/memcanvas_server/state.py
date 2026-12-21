@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
-import json
 import os
 import shutil
+import tempfile
 import threading
 import uuid
 from collections.abc import Iterator
@@ -15,7 +14,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import WebSocket
 from memcanvas.domain.errors import InvalidReferenceError, PermissionDeniedError
 from memcanvas.domain.models import EventRecord
 from memcanvas.engine.artifacts import default_allowed_code_roots, load_workspace_repo_root
@@ -29,16 +27,15 @@ from memcanvas.engine.repo_sync import (
     read_workspace_meta,
     write_workspace_meta,
 )
-from memcanvas.runtime.gateway import ProviderGateway
 from memcanvas.workspace import MemCanvasWorkspace
 from pydantic import ValidationError
 
 from memcanvas_server.coding.adapters import validate_cli_override
 from memcanvas_server.file_lock import lock_exclusive
 from memcanvas_server.run_manager import RunManager
+from memcanvas_server.runtime.event_bus import WebSocketEventHub
 from memcanvas_server.schemas import (
     CodingPreferences,
-    ConfigureProviderRequest,
     UpdateCodingPreferencesRequest,
 )
 
@@ -54,106 +51,26 @@ def _workspace_display_name(directory: Path) -> str:
     return directory.name
 
 
-class WebSocketEventHub:
-    """Bridges synchronous SQLiteStore event callbacks onto FastAPI WebSocket subscribers."""
-
-    def __init__(self) -> None:
-        self._clients: set[WebSocket] = set()
-        self._client_last_seq: dict[WebSocket, int] = {}
-        self._loop: asyncio.AbstractEventLoop | None = None
-
-    def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
-        self._loop = loop
-
-    async def connect(
-        self,
-        ws: WebSocket,
-        *,
-        replay_events: list[EventRecord] | None = None,
-        since_seq: int | None = None,
-    ) -> None:
-        await ws.accept()
-        last_sent = since_seq if since_seq is not None else 0
-        if replay_events:
-            for event in replay_events:
-                await ws.send_text(event.model_dump_json())
-                if event.seq is not None and event.seq > last_sent:
-                    last_sent = event.seq
-        self._clients.add(ws)
-        if since_seq is not None or replay_events:
-            self._client_last_seq[ws] = last_sent
-
-    def disconnect(self, ws: WebSocket) -> None:
-        self._clients.discard(ws)
-        self._client_last_seq.pop(ws, None)
-
-    @property
-    def has_clients(self) -> bool:
-        return bool(self._clients)
-
-    def publish_sync(self, event: EventRecord) -> None:
-        if not self._clients or self._loop is None or self._loop.is_closed():
-            return
-        payload = event.model_dump_json()
-        self._loop.call_soon_threadsafe(self._schedule_broadcast, payload, event.seq)
-
-    def publish_raw(self, payload_obj: dict[str, Any]) -> None:
-        if not self._clients or self._loop is None or self._loop.is_closed():
-            return
-        payload = json.dumps(payload_obj, ensure_ascii=False)
-        self._loop.call_soon_threadsafe(self._schedule_broadcast, payload, None)
-
-    def _schedule_broadcast(self, payload: str, seq: int | None = None) -> None:
-        asyncio.create_task(self._broadcast(payload, seq=seq))
-
-    async def _broadcast(self, payload: str, *, seq: int | None = None) -> None:
-        dead: list[WebSocket] = []
-        for ws in list(self._clients):
-            if seq is not None:
-                min_seq = self._client_last_seq.get(ws)
-                if min_seq is not None and seq <= min_seq:
-                    continue
-            try:
-                await ws.send_text(payload)
-                if seq is not None and ws in self._client_last_seq:
-                    self._client_last_seq[ws] = seq
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            self._clients.discard(ws)
-            self._client_last_seq.pop(ws, None)
+from .project_context import ProjectContext
 
 
-class ServerState:
-    """Manages active local workspace directory, SQLite MemCanvasWorkspace, and ProviderGateway."""
+class ServerState(ProjectContext):
+    """Manages the local workspace, SQLite connection and coding preferences."""
 
     def __init__(
         self,
         workspace_dir: str | Path,
         *,
         auth_token: str | None = None,
-        providers_toml: str | Path | None = None,
         workspaces_root: str | Path | None = None,
         allow_any_workspace: bool = False,
     ) -> None:
         self.auth_token = auth_token
-        self.hub = WebSocketEventHub()
+        self.hub = WebSocketEventHub(project_for=self.canvas_project)
         self._switch_lock = threading.RLock()
         self._closed = False
         self._hybrid_embedder: Any | None = None
         self._recent_workspaces: list[Path] = []
-        env_providers = os.environ.get("MEMCANVAS_PROVIDERS_TOML")
-        home_providers = Path.home() / ".memcanvas" / "providers.toml"
-        if providers_toml or env_providers:
-            self.providers_toml = Path(providers_toml or env_providers).expanduser()
-        elif Path("providers.local.toml").exists():
-            self.providers_toml = Path("providers.local.toml").absolute()
-        else:
-            self.providers_toml = home_providers
-        self.gateway = (
-            ProviderGateway.from_toml(self.providers_toml)
-            if self.providers_toml.exists() else ProviderGateway()
-        )
         self.workspace_dir: Path = Path(workspace_dir).expanduser().resolve()
         if workspaces_root is None:
             workspaces_root = (
@@ -162,20 +79,40 @@ class ServerState:
         self.workspaces_root = Path(workspaces_root).expanduser().resolve()
         self.allow_any_workspace = allow_any_workspace
         self._last_synced_seq: int
-        self.workspace: MemCanvasWorkspace = self._open_workspace(self.workspace_dir)
+        # Hold an OS lock for this sidecar's lifetime. A process crash releases it
+        # even if the lock file survives, without a heartbeat or PID reuse race.
+        self.instance_id = uuid.uuid4().hex
+        self._lease = self._lease_path(self.instance_id).open("xb")
+        try:
+            lock_exclusive(self._lease)
+            self.workspace: MemCanvasWorkspace = self._open_workspace(self.workspace_dir)
+        except BaseException:
+            self._release_lease()
+            raise
         self.run_manager = RunManager(self)
 
-    def configure_provider(self, request: ConfigureProviderRequest) -> dict[str, Any]:
-        self.gateway.configure_provider(
-            request.name,
-            adapter=request.adapter,
-            base_url=request.base_url,
-            api_key=request.api_key,
-            api_key_env=request.api_key_env,
-            clear_api_key=request.clear_api_key,
-            persist_to=self.providers_toml if request.persist else None,
-        )
-        return self.gateway.provider_summary(request.name)
+    @staticmethod
+    def _lease_path(owner: str) -> Path:
+        return Path(tempfile.gettempdir()) / f"memcanvas-owner-{owner}.lock"
+
+    def _release_lease(self) -> None:
+        self._lease.close()
+        self._lease_path(self.instance_id).unlink(missing_ok=True)
+
+    def owner_alive(self, owner: str) -> bool:
+        if owner == self.instance_id:
+            return not self._closed
+        if len(owner) != 32 or any(c not in "0123456789abcdef" for c in owner):
+            return False
+        try:
+            with self._lease_path(owner).open("r+b") as stream:
+                lock_exclusive(stream, blocking=False)
+        except FileNotFoundError:
+            return False
+        except OSError:
+            # Contention or an inaccessible lease: never interrupt a possible live owner.
+            return True
+        return False
 
     def _open_workspace(self, directory: Path) -> MemCanvasWorkspace:
         self._require_repo_in_scope(directory)
@@ -193,7 +130,13 @@ class ServerState:
 
         ws = MemCanvasWorkspace(directory / "memcanvas.db", local_owner_id="human")
         try:
-            ws.runs.recover_orphaned_runs()
+            # Switching and restoring drain this instance before opening a workspace.
+            ws.runs.recover_orphaned_runs(
+                owner_alive=lambda owner: owner != self.instance_id and self.owner_alive(owner)
+            )
+            ws.coordination.recover(
+                lambda owner: owner != self.instance_id and self.owner_alive(owner)
+            )
             self._last_synced_seq = ws.store.latest_event_seq()
         except Exception:
             ws.close()
@@ -269,13 +212,8 @@ class ServerState:
                 old.close()
             except Exception:
                 pass
-            if not self.workspace.store.list_canvases():
-                starter = self.workspace.canvas.create_canvas(
-                    "human",
-                    "主架构画布",
-                    description="新项目工作区初始架构画布",
-                )
-                self.workspace.scope.grant("human", starter.id, "admin")
+            from .routers.project_api import open_project
+            open_project(self)
             info = self.workspace_info()
             self.hub.publish_raw({"event_type": "workspace.switched", "payload": info})
             return info
@@ -361,6 +299,7 @@ class ServerState:
                 allowed_repo_root=self.workspaces_root,
                 allow_any_repo=self.allow_any_workspace,
             )
+            self.record_binding(binding)
             target_canvas_id: str | None = None
             canvases = self.workspace.store.list_canvases()
             for cvs in canvases:
@@ -461,7 +400,7 @@ class ServerState:
                 opened = None
                 try:
                     opened = self._open_workspace(target)
-                    info = self._workspace_info(opened, target)
+                    info = self.scoped_info(opened, target)
                 except Exception:
                     if opened is not None:
                         opened.close()
@@ -516,11 +455,12 @@ class ServerState:
 
     def workspace_info(self) -> dict[str, Any]:
         with self._switch_lock:
-            return self._workspace_info(self.workspace, self.workspace_dir)
+            return self.scoped_info(self.workspace, self.workspace_dir)
 
     def _workspace_info(self, workspace: MemCanvasWorkspace, directory: Path) -> dict[str, Any]:
-        repo = read_workspace_meta(directory).get("repo")
-        repo_root = load_workspace_repo_root(directory)
+        metadata = self.project_dir if workspace is self.workspace else directory
+        repo = read_workspace_meta(metadata).get("repo")
+        repo_root = load_workspace_repo_root(metadata)
         return {
             "workspace_dir": str(directory),
             "name": _workspace_display_name(directory),
@@ -549,8 +489,8 @@ class ServerState:
     def repo_workspace(self) -> Iterator[tuple[MemCanvasWorkspace, Path]]:
         """Keep a repo operation on the same workspace while it reads or writes."""
         with self._switch_lock:
-            self._require_repo_in_scope(self.workspace_dir)
-            yield self.workspace, self.workspace_dir
+            self._require_repo_in_scope(self.project_dir)
+            yield self.workspace, self.project_dir
 
     def bind_repo(
         self,
@@ -562,7 +502,7 @@ class ServerState:
     ) -> dict[str, Any]:
         with self._switch_lock:
             binding = bind_workspace_repo(
-                self.workspace_dir,
+                self.project_dir,
                 repo_root,
                 allowed_repo_root=self.workspaces_root,
                 allow_any_repo=self.allow_any_workspace,
@@ -570,6 +510,7 @@ class ServerState:
                 auto_sync_drift_after_code_run=auto_sync_drift_after_code_run,
                 ignored_globs=ignored_globs,
             )
+            self.record_binding(binding)
             info = self.workspace_info()
             self.hub.publish_raw({"event_type": "workspace.repo_updated", "payload": info})
             return {**info, **binding}
@@ -591,13 +532,13 @@ class ServerState:
 
     def coding_preferences(self) -> CodingPreferences:
         with self._switch_lock:
-            return self._coding_preferences(read_workspace_meta(self.workspace_dir))
+            return self._coding_preferences(read_workspace_meta(self.project_dir))
 
     def update_coding_preferences(
         self, request: UpdateCodingPreferencesRequest
     ) -> CodingPreferences:
         with self._switch_lock:
-            meta = read_workspace_meta(self.workspace_dir)
+            meta = read_workspace_meta(self.project_dir)
             current = self._coding_preferences(meta)
             changes = request.model_dump(exclude_none=True)
             if request.cli_overrides is not None:
@@ -610,16 +551,19 @@ class ServerState:
             meta["coding_preferences"] = values
             if isinstance(meta.get("repo"), dict):
                 meta["repo"].update({key: values[key] for key in _REPO_PREFERENCES})
-            write_workspace_meta(self.workspace_dir, meta)
+            write_workspace_meta(self.project_dir, meta)
             return preferences
 
     def allowed_code_roots(self) -> list[Path]:
-        self._require_repo_in_scope(self.workspace_dir)
-        return default_allowed_code_roots(self.workspace_dir) or [self.workspace_dir]
+        self._require_repo_in_scope(self.project_dir)
+        return default_allowed_code_roots(self.project_dir) or [self.project_dir]
 
     def close(self) -> None:
         with self._switch_lock:
             self._closed = True
             self.run_manager.cancel_all_runs(clear_finished=True)
             self._hybrid_embedder = None
-            self.workspace.close()
+            try:
+                self.workspace.close()
+            finally:
+                self._release_lease()

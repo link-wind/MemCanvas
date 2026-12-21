@@ -1,0 +1,220 @@
+"""Validate and persist a launch before scheduling its asynchronous execution."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING, Any, Literal
+
+from memcanvas.domain.errors import InvalidReferenceError
+from memcanvas.engine.artifacts import load_workspace_repo_root
+from memcanvas.storage.run_repo import AgentRunRecord
+
+from memcanvas_server.coding.adapters import (
+    CodingAgentId,
+    CodingTransport,
+    PermissionMode,
+    get_coding_adapter,
+    resolve_coding_transport,
+)
+from memcanvas_server.coding.checkout import _is_git_root
+from memcanvas_server.coding.driver import default_permission, list_dialects
+from memcanvas_server.coding.packet import build_coding_task_packet
+from memcanvas_server.orchestration.ambient import turn_memory
+
+from .execution import execute_run
+from .session_runtime import ActiveRun
+
+if TYPE_CHECKING:
+    from memcanvas_server.run_manager import RunManager
+    from memcanvas_server.state import ServerState
+
+
+def launch(
+    runtime: RunManager,
+    state: ServerState,
+    create_worktree,
+    *,
+    canvas_id: str,
+    actor_id: str,
+    prompt: str,
+    coding_agent: CodingAgentId | None = None,
+    transport: CodingTransport = "auto",
+    permission_mode: PermissionMode | None = None,
+    execution_location: Literal["direct", "worktree"] = "direct",
+    allow_dangerous_auto: bool = False,
+    model: str | None = None,
+    session_id: str | None = None,
+    idempotency_key: str | None = None,
+    artifact_seed: dict[str, Any] | None = None,
+    coordination_task_id: str | None = None,
+    reserved_run_id: str | None = None,
+    follow_up_of_attempt_id: str | None = None,
+    resume_session_id: str | None = None,
+    replay_prompt: str | None = None,
+    focused_node_id: str | None = None,
+    working_budget: int = 1600,
+    auto_sync_drift: bool | None = None,
+) -> str:
+    with state.repo_workspace() as (ws, ws_dir):
+        ws.store.get_canvas(canvas_id)
+        session = None
+        if session_id is not None:
+            with ws.store.transaction():
+                if existing := ws.runs.check_launch(session_id, canvas_id, idempotency_key):
+                    return existing.id
+                session = ws.runs.get_session(session_id)
+            if session.executor in list_dialects():
+                coding_agent = coding_agent or session.executor
+            elif not coding_agent:
+                # A historical session never implies permission to write to the checkout.
+                permission_mode = permission_mode or "read-only"
+        preferences = state.coding_preferences()
+        adapter = get_coding_adapter(
+            coding_agent or preferences.preferred_coding_agent, preferences.cli_overrides
+        )
+        if session and session.executor == adapter.id:
+            model = model or session.model or None
+        effective_transport = resolve_coding_transport(adapter, transport)
+        permissions = adapter.supported_permissions(effective_transport)
+        permission_mode = permission_mode or default_permission(permissions)
+        adapter.validate_options(effective_transport, permission_mode, model)
+        allow_dangerous_auto = (
+            allow_dangerous_auto
+            and permission_mode == "auto"
+            and effective_transport != "app-server"
+            and adapter.supports_dangerous_auto
+        )
+        ws.scope.require(actor_id, canvas_id, "read" if permission_mode == "read-only" else "write")
+        root = load_workspace_repo_root(ws_dir)
+        isolated = execution_location == "worktree"
+        non_git = root is None or not _is_git_root(root)
+        if non_git:
+            if (
+                isolated
+                or permission_mode != "read-only"
+                or not adapter.capabilities.folder_read_only
+            ):
+                raise InvalidReferenceError("Code Mode requires a bound Git repository.")
+            if root is None:
+                # Never give a CLI the sidecar working directory or the workspace database.
+                if ws_dir not in runtime._scratch:
+                    runtime._scratch[ws_dir] = TemporaryDirectory(prefix="memcanvas-chat-")
+                root = Path(runtime._scratch[ws_dir].name).resolve()
+            elif not root.is_dir():
+                raise InvalidReferenceError("The bound folder is unavailable.")
+        hits, rules = turn_memory(
+            ws, ws_dir, canvas_id, prompt, session, focused_node_id, artifact_seed
+        )
+        direct_packet = (
+            None
+            if isolated
+            else build_coding_task_packet(
+                ws,
+                ws_dir,
+                actor_id,
+                canvas_id,
+                prompt=prompt,
+                ambient_rules=rules,
+                focused_node_id=focused_node_id,
+                working_budget=working_budget,
+                read_only_folder=root if non_git else None,
+                read_only=permission_mode == "read-only",
+            )
+        )
+        if not adapter.executable():
+            raise InvalidReferenceError(f"{adapter.name} CLI is unavailable.")
+        direct_key = json.dumps([adapter.id, str(root), None])
+        if resume_session_id and not session:
+            raise InvalidReferenceError("Resume requires the original MemCanvas session.")
+        if isolated and resume_session_id:
+            raise InvalidReferenceError("A new worktree cannot resume another checkout.")
+        if session and adapter.supports_resume and not isolated and not follow_up_of_attempt_id:
+            saved = session.external_session.get(direct_key)
+            if resume_session_id and resume_session_id != saved:
+                raise InvalidReferenceError("External session does not match this checkout.")
+            resume_session_id = saved
+        if resume_session_id and (not adapter.supports_resume or resume_session_id.startswith("-")):
+            raise InvalidReferenceError(f"Invalid external session for {adapter.name}.")
+        sync_drift = not non_git and (
+            preferences.auto_sync_drift_after_code_run
+            if auto_sync_drift is None
+            else auto_sync_drift
+        )
+        with ws.store.transaction():
+            if session is None:
+                session = ws.runs.create_session(
+                    f"sess_{uuid.uuid4().hex[:10]}",
+                    canvas_id,
+                    title=prompt.strip()[:60],
+                    executor=adapter.id,
+                    model=model or "",
+                )
+            run_id = reserved_run_id or f"run_{uuid.uuid4().hex[:12]}"
+            registered = ws.runs.register_run(
+                AgentRunRecord(
+                    id=run_id,
+                    canvas_id=canvas_id,
+                    session_id=session.id,
+                    actor_id=actor_id,
+                    idempotency_key=idempotency_key,
+                    owner_instance_id=state.instance_id,
+                    follow_up_of_attempt_id=follow_up_of_attempt_id,
+                    artifacts=artifact_seed or {},
+                    memory_hits=hits,
+                    model=model or adapter.id,
+                    prompt=prompt,
+                    config={
+                        "mode": "code",
+                        "coding_agent": adapter.id,
+                        "transport": effective_transport,
+                        "permission_mode": permission_mode,
+                        "allow_dangerous_auto": allow_dangerous_auto,
+                        "session_id": session.id,
+                        "focused_node_id": focused_node_id,
+                        "working_budget": working_budget,
+                        "execution_location": execution_location,
+                        "working_rev": direct_packet.working_rev if direct_packet else None,
+                        "packet_budget": (
+                            direct_packet.budget.model_dump() if direct_packet else None
+                        ),
+                        "auto_sync_drift": sync_drift,
+                    },
+                    created_at=datetime.now(UTC).isoformat(),
+                )
+            )
+        if registered.id != run_id:
+            return registered.id
+        active = ActiveRun(
+            capabilities=adapter.capabilities,
+            run_id=run_id,
+            canvas_id=canvas_id,
+            session_id=session.id,
+            coordination_task_id=coordination_task_id,
+            coordinated=bool((artifact_seed or {}).get("coordination_attempt_id")),
+        )
+        runtime._active[run_id] = active
+
+    task = execute_run(
+        runtime,
+        active,
+        registered,
+        ws=ws,
+        ws_dir=ws_dir,
+        root=root,
+        non_git=non_git,
+        adapter=adapter,
+        session=session,
+        model=model,
+        direct_packet=direct_packet,
+        rules=rules,
+        resume_session_id=resume_session_id,
+        replay_prompt=replay_prompt,
+        create_worktree=create_worktree,
+    )
+    active.task = asyncio.create_task(task, name=f"memcanvas-coding-{run_id}")
+    return run_id

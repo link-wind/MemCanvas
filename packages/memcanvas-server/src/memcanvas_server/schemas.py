@@ -13,30 +13,14 @@ from memcanvas.domain.models import (
     NodeProgress,
     NodeStatus,
 )
-from memcanvas.runtime.gateway import ProviderAdapter
 from pydantic import BaseModel, Field
 
 from memcanvas_server.coding.adapters import CodingAgentId, CodingTransport, PermissionMode
 
 
 class OpenWorkspaceRequest(BaseModel):
+    confirmed_activity: list[str] = Field(default_factory=list)
     workspace_dir: str
-
-
-class ConfigureProviderRequest(BaseModel):
-    name: str
-    adapter: ProviderAdapter | None = None
-    base_url: str | None = None
-    api_key: str | None = Field(default=None, repr=False)
-    api_key_env: str | None = None
-    clear_api_key: bool = False
-    persist: bool = False
-
-
-class PingProviderRequest(BaseModel):
-    provider: str
-    model: str | None = None
-    test_tool_call: bool = False
 
 
 class UpdateMemoryRequest(BaseModel):
@@ -44,7 +28,7 @@ class UpdateMemoryRequest(BaseModel):
 
 
 class CodingPreferences(BaseModel):
-    preferred_coding_agent: CodingAgentId = "claude"
+    preferred_coding_agent: CodingAgentId = "codex"
     auto_sync_drift_after_code_run: bool = True
     cli_overrides: dict[str, str] = Field(default_factory=dict)
 
@@ -63,6 +47,7 @@ class BindRepoRequest(BaseModel):
 
 
 class ImportRepoRequest(BaseModel):
+    confirmed_activity: list[str] = Field(default_factory=list)
     repo_root: str = Field(min_length=1)
     workspace_strategy: Literal["in_repo", "central"] = "in_repo"
     mode: Literal["auto", "new", "existing"] = "auto"
@@ -219,9 +204,8 @@ class RouteCompileRequest(BaseModel):
 
 
 class ValidateCompositionRequest(BaseModel):
+    coding_agent: Literal["codex", "claude"] | None = None
     enable_semantic_review: bool = False
-    provider: str | None = None
-    model: str = "deepseek-v3.2"
     actor_id: str = "human"
 
 
@@ -263,40 +247,47 @@ class ExpandCapsuleRequest(BaseModel):
     actor_id: str = "human"
 
 
-class AgentRunRequest(BaseModel):
-    prompt: str = Field(min_length=1)
-    query: str | None = None
-    provider: str = "magpie"
-    model: str = "deepseek-v3.2"
-    reasoning_effort: str | None = "none"
-    working_budget: int = 2400
-    max_steps: int = 32
-    permission_mode: Literal["read-only", "ask", "auto"] = "auto"
-    require_approval_for: list[str] = Field(default_factory=list)
-    skill_id: str | None = None
-    json_mode: bool = False
-    include_history: bool = True
-    history_since: str | None = None
-    session_id: str | None = None
-    focused_node_id: str | None = None
-    enable_vision: bool = True
-    actor_id: str = "human"
+class SessionCreate(BaseModel):
+    title: str = ""
+    executor: CodingAgentId | None = None
+    model: str = ""
+    bound_node_ids: list[str] = Field(default_factory=list)
+
+
+class SessionPatch(BaseModel):
+    title: str | None = None
+    executor: CodingAgentId | None = None
+    model: str | None = None
+    bound_node_ids: list[str] | None = None
+    archived: bool | None = None
+
+
+class DiscardCheckoutRequest(BaseModel):
+    force: bool = Field(default=False, strict=True)
 
 
 class CodingRunRequest(BaseModel):
     prompt: str = Field(min_length=1)
     coding_agent: CodingAgentId | None = None
+    execution_location: Literal["direct", "worktree"] = "direct"
     execution_mode: Literal["direct"] = Field(default="direct", exclude=True)
     transport: CodingTransport = "auto"
     permission_mode: PermissionMode | None = None
     allow_dangerous_auto: bool = False
     model: str | None = None
     session_id: str | None = Field(default=None, min_length=1)
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=256)
     resume_session_id: str | None = Field(default=None, min_length=1)
     focused_node_id: str | None = None
     working_budget: int = Field(default=1600, ge=0)
     auto_sync_drift: bool | None = None
     actor_id: str = "human"
+
+
+class CodexSteerRequest(BaseModel):
+    session_id: str = Field(min_length=1)
+    turn_id: str = Field(min_length=1)
+    text: str = Field(min_length=1, max_length=16000)
 
 
 class ApproveToolRequest(BaseModel):

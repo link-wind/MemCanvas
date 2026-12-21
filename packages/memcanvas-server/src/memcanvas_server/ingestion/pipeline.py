@@ -21,7 +21,6 @@ from typing import Any
 from memcanvas.domain.models import DocChunk, Document
 from memcanvas.engine.composition import estimate_tokens
 from memcanvas.storage.sqlite_store import SQLiteStore
-from pypdf import PdfReader
 
 _ARXIV_ID_RE = re.compile(r"(\d{4}\.\d{4,5}(?:v\d+)?)")
 _HEADING_RE = re.compile(r"^(?:#{1,4}\s+|(?:\d+(?:\.\d+)*)\s+[A-Z\u4e00-\u9fff])")
@@ -157,6 +156,9 @@ def ingest_pdf_bytes(
     metadata: dict | None = None,
 ) -> tuple[Document, list[DocChunk]]:
     """Persist PDF bytes into corpus/, extract page text via pypdf, and index chunks."""
+    # Only PDF ingestion needs the parser. Keep it off the server startup path.
+    from pypdf import PdfReader
+
     corpus_dir.mkdir(parents=True, exist_ok=True)
     stem = Path(filename).stem
     did = doc_id or _slug_doc_id("pdf", stem)
