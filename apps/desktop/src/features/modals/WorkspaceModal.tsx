@@ -3,6 +3,7 @@ import { useState } from "react";
 import type { ImportRepoRequest, InitFromRepoResponse } from "../../api/types";
 import { buildCanvasHierarchyTree } from "../../components/canvasHierarchy";
 import { Button, Dialog, Disclosure, Input, SelectMenu } from "../../components/ui";
+import { enterProject } from "../../stores/projectNavigation";
 import { findLocalWorkspace, isTauriRuntime, pickWorkspaceFolder } from "../../platform/bridge";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import { useInspectorStore } from "../../stores/useInspectorStore";
@@ -29,23 +30,15 @@ function ProjectForm({ advancedOpen, close, zh }: {
 }) {
   const workspace = useWorkspaceStore((s) => s.workspace);
   const client = useWorkspaceStore((s) => s.client);
-  const providers = useWorkspaceStore((s) => s.providers);
-  const selectedProvider = useWorkspaceStore((s) => s.selectedProvider);
-  const openSettings = useModalStore((s) => s.openSettingsModal);
   const [folder, setFolder] = useState("");
   const [blankName, setBlankName] = useState("");
   const [strategy, setStrategy] = useState<NonNullable<ImportRepoRequest["workspace_strategy"]>>("in_repo");
   const [mode, setMode] = useState<NonNullable<ImportRepoRequest["mode"]>>("auto");
   const [title, setTitle] = useState("");
   const [writeGuides, setWriteGuides] = useState(false);
-  const [runAi, setRunAi] = useState(true);
-  const [autoApply, setAutoApply] = useState(false);
-  const [provider, setProvider] = useState("");
+  const [prepareAnalysis, setPrepareAnalysis] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
-  const configured = providers.filter((item) => item.configured);
-  const aiProvider = [provider, selectedProvider, configured[0]?.name]
-    .find((name) => configured.some((item) => item.name === name));
   const blocked = !client || submitting;
   const t = (cn: string, en: string) => zh ? cn : en;
 
@@ -77,28 +70,14 @@ function ProjectForm({ advancedOpen, close, zh }: {
   const finishInitialization = async (result: InitFromRepoResponse) => {
     await useCanvasStore.getState().selectCanvas(result.canvas_id);
     const prompt = result.suggested_onboarding_prompt?.trim();
-    const { pushToast, selectProvider } = useWorkspaceStore.getState();
-    const { prepareAgentSyncPrompt, startProjectAiAnalysis } = useInspectorStore.getState();
-    const ready = t("项目画布已就绪", "Project canvas is ready");
+    const store = useWorkspaceStore.getState();
     close();
-    if (!runAi || !prompt) {
-      pushToast(ready, "success");
-      return;
+    if (prepareAnalysis && prompt) {
+      store.showDeskTool("canvas");
+      useInspectorStore.getState().prepareAgentSyncPrompt(zh
+        ? prompt + "\n请用中文总结项目架构、关键决策和验证建议。" : prompt);
     }
-    const localizedPrompt = zh ? `${prompt}\n请使用中文撰写画布节点标题、架构说明、决策依据与最终总结。` : prompt;
-    if (!aiProvider) {
-      prepareAgentSyncPrompt(localizedPrompt);
-      pushToast(t("项目画布已就绪，配置模型密钥后可继续 AI 分析", "Project canvas is ready. Configure a model key to run AI analysis."), "info");
-      return;
-    }
-    const initWorkspace = useWorkspaceStore.getState().workspace?.workspace_dir;
-    if (useWorkspaceStore.getState().selectedProvider !== aiProvider) {
-      useInspectorStore.getState().setSelectedModel("");
-      await selectProvider(aiProvider);
-    }
-    if (useWorkspaceStore.getState().workspace?.workspace_dir !== initWorkspace ||
-      useCanvasStore.getState().activeCanvasId !== result.canvas_id) return;
-    void startProjectAiAnalysis(localizedPrompt, { permissionMode: autoApply ? "auto" : "ask" });
+    store.pushToast(t("项目画布已就绪", "Project canvas is ready"), "success");
   };
 
   const pathKey = (path: string) => path.replaceAll("\\", "/").replace(/\/+$/, "");
@@ -114,6 +93,12 @@ function ProjectForm({ advancedOpen, close, zh }: {
       ?? await findLocalWorkspace(directory, workspace?.workspaces_root);
     if (existing) return openExisting(existing);
 
+    if (workspace?.project_id && strategy === "in_repo" && mode === "auto" &&
+        !writeGuides && !prepareAnalysis && !title.trim() && !advancedOpen) {
+      await enterProject({ root_path: directory });
+      close();
+      return;
+    }
     if (strategy === "central") {
       const basename = pathKey(directory).split("/").at(-1) ?? "";
       const stem = basename.replace(/[^A-Za-z0-9_.-]+/g, "_").replace(/^[._-]+|[._-]+$/g, "").slice(0, 80).replace(/\.+$/, "");
@@ -219,28 +204,10 @@ function ProjectForm({ advancedOpen, close, zh }: {
             {t("写入 Agent 指南（.mcp.json、MEMCANVAS.md）", "Write agent guides (.mcp.json, MEMCANVAS.md)")}
           </label>
           <label className="flex items-center gap-2 text-xs text-ink-secondary">
-            <input type="checkbox" className="accent-accent-primary" checked={runAi} disabled={submitting}
-              onChange={(event) => setRunAi(event.target.checked)} />
-            {t("初始化后运行 AI 架构分析", "Run AI architecture analysis after initialization")}
+            <input type="checkbox" className="accent-accent-primary" checked={prepareAnalysis} disabled={submitting}
+              onChange={(event) => setPrepareAnalysis(event.target.checked)} />
+            {t("为本机 Agent 准备架构分析草稿，确认后发送", "Prepare an architecture analysis draft for review")}
           </label>
-          {runAi && (aiProvider ? (
-            <div className="space-y-2 pl-4">
-              <SelectMenu ariaLabel={t("AI 分析服务商", "AI analysis provider")} value={aiProvider} onSelect={setProvider}
-                options={configured.map((item) => ({ value: item.name, label: item.name }))} />
-              <label className="flex items-center gap-2 text-xs text-ink-secondary">
-                <input type="checkbox" className="accent-accent-primary" checked={autoApply} disabled={submitting}
-                  onChange={(event) => setAutoApply(event.target.checked)} />
-                {t("自动应用 AI 更新", "Auto-apply AI updates")}
-              </label>
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center gap-2 pl-4 text-xs text-ink-secondary">
-              {t("配置模型密钥后可运行 AI 分析。", "Add a model key to run AI analysis.")}
-              <Button size="sm" variant="ghost" disabled={submitting} onClick={() => { close(); openSettings("providers"); }}>
-                {t("配置模型", "Configure models")}
-              </Button>
-            </div>
-          ))}
           {workspace && (
             <div className="space-y-2 border-t border-border-subtle pt-3">
               <p className="m-0 text-xs font-medium text-ink-primary">{t("当前项目的源文件夹", "Current project source folder")}</p>

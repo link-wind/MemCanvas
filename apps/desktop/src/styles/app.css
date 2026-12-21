@@ -589,6 +589,11 @@ dialog.mc-dialog {
   transition-behavior: allow-discrete;
 }
 
+dialog.mc-dialog[data-drawer] {
+  margin: auto 1rem auto auto;
+  height: calc(100dvh - 40px);
+}
+
 dialog.mc-dialog[open] {
   display: flex;
 }
@@ -997,4 +1002,34 @@ html[data-theme-transition="circle"]::view-transition-new(root) {
   ::view-transition-new(*) {
     animation: none !important;
   }
+}
+
+/* Shared desk chrome. Node types, drift, and diff colors retain their own meaning. */
+[data-workbench], [data-workbench] dialog.mc-dialog {
+  --color-surface-canvas: light-dark(#fafafa, #191919);
+  --color-canvas-dots: light-dark(#d6d6d6, #373737);
+  --color-surface: light-dark(#fff, #161616);
+  --color-surface-subtle: light-dark(#fafafa, #191919);
+  --color-surface-muted: light-dark(#eee, #303030);
+  --color-surface-active: light-dark(#e5e5e5, #383838);
+  --color-border-subtle: light-dark(#e3e3e3, #303030);
+  --color-border-default: light-dark(#d5d5d5, #444);
+  --color-ink-primary: light-dark(#202020, #eee);
+  --color-ink-secondary: light-dark(#444, #d0d0d0);
+  --color-ink-muted: light-dark(#606060, #ababab);
+  --color-ink-placeholder: var(--color-ink-muted);
+  --color-icon-muted: var(--color-ink-muted);
+  --color-accent-link: light-dark(#333, #ebebeb);
+  --color-accent-primary: light-dark(#202020, #eee);
+  --color-accent-primary-hover: light-dark(#3a3a3a, #d8d8d8);
+  --color-accent-link-hover: var(--color-ink-primary);
+  --color-border-strong: light-dark(#aaa, #767676);
+  --color-accent-primary-ink: var(--color-surface);
+  --color-info-divider: var(--color-border-subtle);
+  --color-info-ink: var(--color-ink-primary);
+  --color-info-bg: var(--color-surface-subtle);
+}
+[data-workbench] dialog.mc-dialog {
+  border-radius: 14px;
+  box-shadow: none;
 }

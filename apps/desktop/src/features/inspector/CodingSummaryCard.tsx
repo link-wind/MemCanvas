@@ -155,7 +155,7 @@ export function CodingSummaryCard({
   const zh = useWorkspaceStore((s) => s.locale === "zh");
   const repoRoot = useWorkspaceStore((s) => s.workspace?.repo_root);
   const activeCanvasId = useCanvasStore((s) => s.activeCanvasId);
-  const drift = summary.drift_report;
+  const drift = summary.candidate_drift ?? summary.drift_report;
   const failed = status === "failed" || (status !== "cancelled" && summary.exit_code !== null && summary.exit_code !== 0);
   const exitCode = summary.exit_code === null ? "" : (zh ? `退出码 ${summary.exit_code}` : `Exit ${summary.exit_code}`);
   const exitLabel = status === "cancelled"
@@ -229,7 +229,7 @@ export function CodingSummaryCard({
       {drift && !("error" in drift) && drift.has_drift && (
         <CodingDriftActions
           report={drift}
-          canSync={Boolean(repoRoot === summary.workdir && activeCanvasId === drift.canvas_id)}
+          canSync={Boolean(!summary.checkout_id && repoRoot === summary.workdir && activeCanvasId === drift.canvas_id)}
         />
       )}
     </section>

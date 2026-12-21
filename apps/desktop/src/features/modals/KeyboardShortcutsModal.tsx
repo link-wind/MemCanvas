@@ -13,7 +13,9 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
     titleZh: "全局与视图",
     titleEn: "Global & Layout",
     items: [
-      { keys: ["⌘", "K"], zh: "打开命令面板与跨画布搜索", en: "Open Command Palette & Search" },
+      { keys: ["⌘", "K"], zh: "搜索任务和会话，独立页面打开命令面板", en: "Search chats and tasks, or commands on separate pages" },
+      { keys: ["⌘", "⇧", "K"], zh: "打开命令面板与跨画布搜索", en: "Open Command Palette & Search" },
+      { keys: ["⌘", ","], zh: "打开设置", en: "Open settings" },
       { keys: ["["], zh: "展开 / 折叠左侧边栏", en: "Toggle Left Sidebar" },
       { keys: ["]"], zh: "展开 / 折叠右侧面板", en: "Toggle Right Inspector" },
       { keys: ["F"], zh: "适配全部节点到当前视野", en: "Fit Canvas to View" },
@@ -55,9 +57,16 @@ export function KeyboardShortcutsModal() {
       onClose={close}
       size="sm"
       title={zh ? "键盘快捷键" : "Keyboard Shortcuts"}
-      description={zh ? "专注画布与架构推演的高频操控手势" : "Keyboard-first navigation and spatial canvas editing"}
+      description={zh ? "工作台、会话与项目画布" : "Workbench, chats and project canvas"}
       closeLabel={zh ? "关闭快捷键速查" : "Close shortcuts"}
     >
+      <ShortcutList zh={zh} />
+    </Dialog>
+  );
+}
+
+export function ShortcutList({ zh }: { zh: boolean }) {
+  return (
       <div className="divide-y divide-border-subtle px-5 py-3">
         {SHORTCUT_GROUPS.map((group) => (
           <section key={group.titleEn} className="py-3 first:pt-1 last:pb-1">
@@ -87,6 +96,5 @@ export function KeyboardShortcutsModal() {
           </section>
         ))}
       </div>
-    </Dialog>
   );
 }

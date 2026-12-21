@@ -105,6 +105,7 @@ export function WorkspaceTreeModal() {
 
   const handleJump = async (canvasId: string, parentId: string | null, nodeId?: string) => {
     close();
+    useWorkspaceStore.getState().showDeskTool("canvas");
     if (useCanvasStore.getState().detail?.canvas.id !== canvasId) {
       await selectCanvas(canvasId, { parentCanvasId: parentId ?? undefined });
     }

@@ -1,3 +1,4 @@
+import { isCanvasVisible } from "../../stores/useWorkspaceStore";
 import { motion } from "motion/react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
@@ -48,6 +49,7 @@ export function CanvasContextMenu({
       onClose();
     };
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!isCanvasVisible()) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();

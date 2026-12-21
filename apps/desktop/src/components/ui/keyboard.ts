@@ -22,11 +22,11 @@ export function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 /**
- * Returns true when a native top-layer `<dialog open>` or popover menu is active.
+ * Returns true when settings, a dialog or a menu owns keyboard input.
  */
 export function hasOpenModalOrMenu(): boolean {
   if (typeof document === "undefined") return false;
   return Boolean(
-    document.querySelector("dialog[open], .mc-popover-menu, [role='menu'][data-open='true']")
+    document.querySelector(".prefs-layout, dialog[open], .mc-popover-menu, [role='menu'][data-open], [role='listbox'][data-open]")
   );
 }

@@ -1,3 +1,4 @@
+import { requestSwitch } from "../runtime/switchGuard";
 import { create } from "zustand";
 
 import { MemCanvasApiClient } from "../api/client";
@@ -8,12 +9,10 @@ import type {
   CapsuleModel,
   CodingAgentId,
   CodingAgentInfo,
-  DiscoveredModel,
   ImportRepoRequest,
   ImportRepoResponse,
   InitFromRepoRequest,
   InitFromRepoResponse,
-  ProviderInfo,
   RepoStatusResponse,
   RestoreWorkspaceOptions,
   RestoreWorkspaceResponse,
@@ -33,7 +32,8 @@ import {
   type ResolvedTheme,
   type ThemePreference,
 } from "../components/ui/theme";
-import { getSecret, getServerConnection, isTauriRuntime, restartSidecar } from "../platform/bridge";
+import { getServerConnection, restartSidecar } from "../platform/bridge";
+import { useRepoStore } from "./useRepoStore";
 import { useCanvasStore } from "./useCanvasStore";
 
 export const SINGLE_SIDEBAR_WIDTH = 1180;
@@ -69,9 +69,74 @@ function writeStoredWidth(key: string, width: number): void {
   }
 }
 
+function readPreference(key: string) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+
+function savePreference(key: string, value: string) {
+  try { localStorage.setItem(key, value); } catch { /* Session only. */ }
+}
+
 const narrowWindow = () => typeof window !== "undefined" && window.innerWidth < SINGLE_SIDEBAR_WIDTH;
 
+export type WorkbenchPage = "bots" | "canvas" | "agents" | "files";
+export type DefaultEntryPage = "bots" | "canvas";
+
+export const DEFAULT_ENTRY_STORAGE_KEY = "mc:defaultEntry";
+
+export function readDefaultEntryPage(): DefaultEntryPage {
+  try {
+    const value = localStorage.getItem(DEFAULT_ENTRY_STORAGE_KEY);
+    if (value === "canvas" || value === "bots") return value;
+  } catch { /* Private browsing */ }
+  return "bots";
+}
+
+function rememberPage(dir: string | undefined, page: WorkbenchPage) {
+  if (!dir) return;
+  try { localStorage.setItem("mc:page:" + dir, page); } catch { /* Private browsing */ }
+}
+
+// A saved legacy page is a navigation hint, never an instruction to restart work.
+function restoredEntry(dir: string, hasCanvas: boolean): Pick<WorkspaceState, "activePage" | "deskTool" | "sessionDirectoryOpen"> {
+  const fallback = readDefaultEntryPage();
+  let saved: string | null = null;
+  try { saved = localStorage.getItem("mc:page:" + dir); } catch { /* Private browsing */ }
+  const page = saved === "bots" || saved === "canvas" || saved === "agents" || saved === "files" ? saved : fallback;
+  const linked = hasCanvas && fallback === "bots";
+  return {
+    activePage: linked ? "bots" : page,
+    deskTool: linked && (page === "files" || page === "canvas") ? page : null,
+    sessionDirectoryOpen: linked && page === "agents",
+  };
+}
+
 interface WorkspaceState {
+  activePage: WorkbenchPage;
+  deskTool: "canvas" | "files" | null;
+  canvasDirectoryOpen: boolean;
+  canvasInspectorOpen: boolean;
+  canvasOriginId: string | null;
+  memoryPanelOpen: boolean;
+  setMemoryPanelOpen: (open: boolean) => void;
+  showDeskTool: (tool: "canvas" | "files" | null) => void;
+  defaultEntryPage: DefaultEntryPage;
+  sessionDirectoryOpen: boolean;
+  setSessionDirectoryOpen: (open: boolean) => void;
+  pendingDeskSession: { id: string; canvasId: string } | null;
+  activeSessionId: string | null;
+  pendingDraftNodeIds: string[] | null;
+  pendingTaskId: string | null;
+  setActivePage: (page: WorkbenchPage) => void;
+  setDefaultEntryPage: (page: DefaultEntryPage) => void;
+  openAgentsSession: (id?: string, canvasId?: string) => void;
+  focusCanvasNode: (nodeId: string, canvasId?: string) => void;
+  startDraftFromNodes: (nodeIds: string[]) => void;
+  openCoordinationTask: (taskId: string) => void;
+  consumePendingDraftNodes: () => string[] | null;
+  consumePendingTaskId: () => string | null;
+  openRepoFile: (path: string) => Promise<void>;
+  openRepoDiff: (path?: string, staged?: boolean, checkoutId?: string) => Promise<void>;
   client: MemCanvasApiClient | null;
   runtimeMode: "tauri" | "web";
   wsConnected: boolean;
@@ -82,9 +147,6 @@ interface WorkspaceState {
   canvases: CanvasModel[];
   capsules: CapsuleModel[];
   artifacts: WorkspaceArtifactItem[];
-  providers: ProviderInfo[];
-  selectedProvider: string;
-  models: DiscoveredModel[];
   codingAgents: CodingAgentInfo[];
   discoveringCodingAgents: boolean;
   preferredCodingAgent: CodingAgentId;
@@ -97,6 +159,8 @@ interface WorkspaceState {
   rightSidebarOpen: boolean;
   rightSidebarWidth: number;
   showMiniMap: boolean;
+  inspectOnSelect: boolean;
+  toggleInspectOnSelect: () => void;
   toasts: ToastItem[];
 
   setWsConnected: (connected: boolean, api: MemCanvasApiClient) => void;
@@ -117,11 +181,12 @@ interface WorkspaceState {
   toggleMiniMap: () => void;
   pushToast: (message: string, tone?: ToastTone) => void;
   dismissToast: (id: string) => void;
-  selectProvider: (provider: string) => Promise<void>;
   bootstrap: (restart?: boolean) => Promise<MemCanvasApiClient | null>;
-  refreshWorkspaceLists: (apiOverride?: MemCanvasApiClient) => Promise<CanvasModel[]>;
+  refreshWorkspaceLists: (
+    apiOverride?: MemCanvasApiClient,
+    options?: { skipRepoStatus?: boolean; initialWorkspace?: WorkspaceInfo },
+  ) => Promise<CanvasModel[]>;
   refreshRepoStatus: (canvasId?: string) => Promise<void>;
-  refreshProviders: () => Promise<void>;
   exportActiveCanvasMarkdown: (canvasId: string) => Promise<CanvasMarkdownExport>;
   backupWorkspace: () => Promise<void>;
   restoreWorkspace: (file: File, opts?: RestoreWorkspaceOptions) => Promise<RestoreWorkspaceResponse>;
@@ -135,8 +200,6 @@ interface WorkspaceState {
 
 const toastTimers = new Map<string, number>();
 let workspaceListsRequestSeq = 0;
-let providerRequestSeq = 0;
-let modelRequestSeq = 0;
 let pendingConnection: Promise<MemCanvasApiClient | null> | null = null;
 let pendingProbe: MemCanvasApiClient | null = null;
 let automaticRecoveryAvailable = true;
@@ -154,6 +217,104 @@ let pendingCodingAgents: {
 } | null = null;
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
+  activePage: readDefaultEntryPage(),
+  deskTool: null,
+  canvasDirectoryOpen: false,
+  canvasInspectorOpen: false,
+  canvasOriginId: null,
+  memoryPanelOpen: false,
+  setMemoryPanelOpen(memoryPanelOpen) { set({ memoryPanelOpen }); },
+  showDeskTool(tool) {
+    const state = get();
+    if (state.activePage === "bots") {
+      if (!tool && state.deskTool) rememberPage(state.workspace?.workspace_dir, "bots");
+      const canvas = useCanvasStore.getState();
+      const origin = state.canvasOriginId;
+      // Browsing another map must never retarget the conversation that opened it.
+      if (tool !== "canvas" && origin && origin !== canvas.activeCanvasId &&
+          state.canvases.some(c => c.id === origin)) void canvas.selectCanvas(origin);
+      set({
+        deskTool: tool, memoryPanelOpen: false,
+        canvasOriginId: tool === "canvas" ? origin ?? canvas.activeCanvasId : null,
+        ...(tool !== "canvas" && { canvasDirectoryOpen: false, canvasInspectorOpen: false }),
+      });
+    } else if (tool) state.setActivePage(tool);
+  },
+  defaultEntryPage: readDefaultEntryPage(),
+  sessionDirectoryOpen: false,
+  setSessionDirectoryOpen(sessionDirectoryOpen) {
+    const state = get();
+    if (!sessionDirectoryOpen && state.sessionDirectoryOpen && state.activePage === "bots" && !state.deskTool) {
+      rememberPage(state.workspace?.workspace_dir, "bots");
+    }
+    set({ sessionDirectoryOpen });
+  },
+  pendingDeskSession: null,
+  activeSessionId: null,
+  pendingDraftNodeIds: null,
+  pendingTaskId: null,
+  setActivePage(activePage) {
+    rememberPage(get().workspace?.workspace_dir, activePage);
+    set({ activePage, deskTool: null, memoryPanelOpen: false, pendingDeskSession: null, sessionDirectoryOpen: false,
+      canvasOriginId: null, canvasDirectoryOpen: false, canvasInspectorOpen: false });
+  },
+  setDefaultEntryPage(defaultEntryPage) {
+    try {
+      localStorage.setItem(DEFAULT_ENTRY_STORAGE_KEY, defaultEntryPage);
+    } catch { /* Private browsing */ }
+    set({ defaultEntryPage });
+  },
+  openAgentsSession(id, canvasId) {
+    const current = useCanvasStore.getState().activeCanvasId;
+    if (get().activePage === "bots" && current && (!canvasId || canvasId === current)) {
+      // A session created on another map belongs to that map's Bot home.
+      if (id && get().canvasOriginId && get().canvasOriginId !== current) get().setActivePage("bots");
+      if (id) set({ pendingDeskSession: { id, canvasId: current }, activeSessionId: id });
+      else set({ sessionDirectoryOpen: true });
+      return;
+    }
+    if (canvasId && canvasId !== useCanvasStore.getState().activeCanvasId) {
+      void useCanvasStore.getState().selectCanvas(canvasId);
+    }
+    if (id) set({ activeSessionId: id });
+    get().setActivePage("agents");
+  },
+  focusCanvasNode(nodeId, canvasId) {
+    get().showDeskTool("canvas");
+    const canvas = useCanvasStore.getState();
+    const replay = canvas.replaySnapshot;
+    if (canvas.loadingReplay || (replay && !replay.nodes.some(n => n.id === nodeId && n.status !== "archived")))
+      void canvas.enterSnapshotReplay(null);
+    canvas.focusCanvasNode(nodeId, canvasId);
+  },
+  startDraftFromNodes(nodeIds) {
+    set({ pendingDraftNodeIds: nodeIds.length ? [...nodeIds] : null });
+    get().setActivePage("bots");
+  },
+  openCoordinationTask(taskId) {
+    set({ pendingTaskId: taskId });
+    get().setActivePage("bots");
+  },
+  consumePendingDraftNodes() {
+    const current = get().pendingDraftNodeIds;
+    if (current) set({ pendingDraftNodeIds: null });
+    return current;
+  },
+  consumePendingTaskId() {
+    const current = get().pendingTaskId;
+    if (current) set({ pendingTaskId: null });
+    return current;
+  },
+  openRepoFile(path) {
+    get().showDeskTool("files");
+    useRepoStore.getState().selectCheckout();
+    return useRepoStore.getState().openFile(path);
+  },
+  openRepoDiff(path, staged, checkoutId) {
+    get().showDeskTool("files");
+    useRepoStore.getState().selectCheckout(checkoutId);
+    return useRepoStore.getState().openDiff(path, staged);
+  },
   client: null,
   runtimeMode: "web",
   wsConnected: false,
@@ -164,13 +325,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   canvases: [],
   capsules: [],
   artifacts: [],
-  providers: [],
-  selectedProvider: "magpie",
-  models: [],
   codingAgents: [],
   discoveringCodingAgents: false,
-  preferredCodingAgent: "claude",
-  locale: "zh",
+  preferredCodingAgent: "codex",
+  locale: readPreference("mc:locale") === "en" ? "en" : "zh",
   themePreference: readStoredThemePreference(),
   systemTheme: getSystemTheme(),
   leftSidebarOpen: true,
@@ -188,7 +346,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     MIN_RIGHT_SIDEBAR_WIDTH,
     MAX_RIGHT_SIDEBAR_WIDTH
   ),
-  showMiniMap: false,
+  showMiniMap: readPreference("mc:miniMap") === "true",
+  inspectOnSelect: readPreference("mc:inspectOnSelect") === "true",
   toasts: [],
 
   setWsConnected: (wsConnected, api) => {
@@ -224,10 +383,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 
-  toggleLocale: () =>
-    set((state) => ({
-      locale: state.locale === "zh" ? "en" : "zh",
-    })),
+  toggleLocale: () => {
+    const locale = get().locale === "zh" ? "en" : "zh";
+    savePreference("mc:locale", locale);
+    set({ locale });
+  },
 
   setThemePreference: (themePreference, origin) => {
     const apply = () => {
@@ -250,9 +410,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({ themePreference: pref, systemTheme });
   },
 
-  toggleLeftSidebar: () => get().setLeftSidebarOpen(!get().leftSidebarOpen),
+  toggleLeftSidebar: () => get().setLeftSidebarOpen(!(get().deskTool === "canvas" ? get().canvasDirectoryOpen : get().leftSidebarOpen)),
 
-  setLeftSidebarOpen: (leftSidebarOpen) => set({
+  setLeftSidebarOpen: (leftSidebarOpen) => set(get().deskTool === "canvas" ? { canvasDirectoryOpen: leftSidebarOpen } : {
     leftSidebarOpen,
     ...(leftSidebarOpen && narrowWindow() ? { rightSidebarOpen: false } : {}),
   }),
@@ -270,9 +430,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   setLeftTab: (leftTab) => set({ leftTab }),
 
-  toggleRightSidebar: () => get().setRightSidebarOpen(!get().rightSidebarOpen),
+  toggleRightSidebar: () => get().setRightSidebarOpen(!(get().deskTool === "canvas" ? get().canvasInspectorOpen : get().rightSidebarOpen)),
 
-  setRightSidebarOpen: (rightSidebarOpen) => set({
+  setRightSidebarOpen: (rightSidebarOpen) => set(get().deskTool === "canvas" ? { canvasInspectorOpen: rightSidebarOpen } : {
     rightSidebarOpen,
     ...(rightSidebarOpen && narrowWindow() ? { leftSidebarOpen: false } : {}),
   }),
@@ -288,7 +448,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({ rightSidebarWidth: DEFAULT_RIGHT_SIDEBAR_WIDTH });
   },
 
-  toggleMiniMap: () => set((state) => ({ showMiniMap: !state.showMiniMap })),
+  toggleMiniMap: () => {
+    const showMiniMap = !get().showMiniMap;
+    savePreference("mc:miniMap", String(showMiniMap));
+    set({ showMiniMap });
+  },
+  toggleInspectOnSelect: () => {
+    const inspectOnSelect = !get().inspectOnSelect;
+    savePreference("mc:inspectOnSelect", String(inspectOnSelect));
+    set({ inspectOnSelect });
+  },
 
   pushToast: (message, tone = "info") => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -315,36 +484,22 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }));
   },
 
-  selectProvider: async (provider) => {
-    set({ selectedProvider: provider, models: [] });
-    const api = get().client;
-    const seq = ++modelRequestSeq;
-    if (!api) return;
-    try {
-      const res = await api.listModels(provider);
-      if (get().client === api && seq === modelRequestSeq) {
-        set({ models: res.models });
-      }
-    } catch {
-      // Provider may be offline or require API key; keep empty model list gracefully.
-    }
-  },
-
   bootstrap: (restart = false) => {
     if (pendingConnection) return pendingConnection;
     const { workspace } = get();
     const lastCanvasId = useCanvasStore.getState().activeCanvasId;
-    set({ client: null, wsConnected: false, connectionState: "connecting", connectionError: null });
+    set({ client: null, wsConnected: false, connectionState: "connecting", connectionError: null, codingAgents: [] });
     const connect = async () => {
       try {
         const conn = await (restart ? restartSidecar() : getServerConnection());
         const api = new MemCanvasApiClient(conn);
-        const initialWorkspace = await api.checkConnection(8000);
+        let initialWorkspace = await api.checkConnection(8000);
         if (restart && workspace && initialWorkspace.workspace_dir !== workspace.workspace_dir) {
-          await api.openWorkspace(workspace.workspace_dir);
+          initialWorkspace = await api.openWorkspace(workspace.workspace_dir);
         }
         set({ client: api, runtimeMode: conn.mode });
-        const canvases = await get().refreshWorkspaceLists(api);
+        // selectCanvas refreshes Git status in the background, even for an empty workspace.
+        const canvases = await get().refreshWorkspaceLists(api, { skipRepoStatus: true, initialWorkspace });
         const currentWorkspace = get().workspace;
         const canvasId = currentWorkspace?.workspace_dir === workspace?.workspace_dir &&
           canvases.some((canvas) => canvas.id === lastCanvasId)
@@ -352,28 +507,21 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           : rootCanvasId(canvases, currentWorkspace);
         const canvas = useCanvasStore.getState();
         canvas.resetEventSeq();
-        await canvas.selectCanvas(canvasId);
-        try {
-          const initial = await api.listProviders();
-          const synced = isTauriRuntime() && (await Promise.all(initial.providers.map(async (provider) => {
-            if (provider.has_override_key) return false;
-            try {
-              const secret = await getSecret(`provider_api_key:${provider.name}`);
-              if (!secret?.trim() || get().client !== api) return false;
-              await api.configureProvider({ name: provider.name, api_key: secret, persist: false });
-              return true;
-            } catch {
-              return false;
-            }
-          }))).some(Boolean);
-          const result = synced ? await api.listProviders().catch(() => initial) : initial;
-          if (get().client === api) {
-            set({ providers: result.providers });
-            void get().selectProvider(result.default_provider || "magpie");
+        const repoSeq = repoStatusRequestSeq;
+        // selectCanvas sets the active ID synchronously. The desk can resolve
+        // its recipient while the board fetches details, events and snapshots.
+        const selection = canvas.selectCanvas(canvasId).then(() => {
+          // Failed detail reads skip the normal background refresh.
+          const selected = useCanvasStore.getState();
+          if (
+            canvasId && repoSeq === repoStatusRequestSeq &&
+            get().client === api && get().workspace === currentWorkspace &&
+            selected.activeCanvasId === canvasId && !selected.loadingCanvas
+          ) {
+            void get().refreshRepoStatus(canvasId);
           }
-        } catch {
-          if (get().client === api) void get().selectProvider("magpie");
-        }
+        });
+        if (get().activePage !== "bots") await selection;
         set({ connectionState: "ready" });
         return api;
       } catch (err) {
@@ -389,12 +537,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     return pendingConnection;
   },
 
-  refreshWorkspaceLists: async (apiOverride) => {
+  refreshWorkspaceLists: async (apiOverride, options) => {
     const api = apiOverride || get().client;
     if (!api) return [];
     const requestSeq = ++workspaceListsRequestSeq;
     const [workspace, canvases, capsules, artifacts] = await Promise.all([
-      api.getWorkspace(),
+      options?.initialWorkspace ?? api.getWorkspace(),
       api.listCanvases(),
       api.listCapsules(),
       api.listArtifacts().catch(() => []),
@@ -402,6 +550,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (requestSeq !== workspaceListsRequestSeq || get().client !== api) return canvases;
     const previous = get().workspace;
     const sameWorkspace = workspace.workspace_dir === previous?.workspace_dir;
+    if (previous && (!sameWorkspace || previous.repo_root !== workspace.repo_root)) {
+      useRepoStore.getState().reset();
+    }
     if (previous && !sameWorkspace) {
       void useCanvasStore.getState().reset();
     }
@@ -410,7 +561,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       canvases,
       capsules,
       artifacts,
-      ...(sameWorkspace ? {} : { codingAgents: [] }),
+      ...(sameWorkspace ? {} : { codingAgents: [], pendingTaskId: null, pendingDraftNodeIds: null,
+        ...restoredEntry(workspace.workspace_dir, canvases.length > 0), memoryPanelOpen: false,
+        canvasOriginId: null, canvasDirectoryOpen: false, canvasInspectorOpen: false,
+        activeSessionId: null, pendingDeskSession: null }),
       repoStatus: sameWorkspace && workspace.repo_root === previous?.repo_root
         ? get().repoStatus
         : null,
@@ -420,7 +574,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       ? activeCanvasId ?? undefined
       : undefined;
     void get().refreshCodingAgents();
-    await get().refreshRepoStatus(scopedCanvasId);
+    if (!options?.skipRepoStatus) await get().refreshRepoStatus(scopedCanvasId);
     return canvases;
   },
 
@@ -445,19 +599,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     ) {
       set({ repoStatus });
     }
-  },
-
-  refreshProviders: async () => {
-    const { client } = get();
-    if (!client) return;
-    const seq = ++providerRequestSeq;
-    const result = await client.listProviders();
-    if (get().client !== client || seq !== providerRequestSeq) return;
-    const current = get().selectedProvider;
-    set({ providers: result.providers });
-    void get().selectProvider(result.providers.some((p) => p.name === current)
-      ? current
-      : result.default_provider);
   },
 
   exportActiveCanvasMarkdown: async (canvasId) => {
@@ -555,7 +696,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   importRepo: async (body) => {
     const api = get().client;
     if (!api) return null;
-    const res = await api.importRepo(body);
+    const confirmed = await requestSwitch(api, get().locale);
+    if (get().client !== api) return null;
+    const res = await api.importRepo(confirmed.length ? {...body, confirmed_activity: confirmed} : body);
     if (get().client === api) {
       await get().refreshWorkspaceLists(api);
     }
@@ -565,7 +708,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   openWorkspaceDir: async (dir) => {
     const api = get().client;
     if (!api) return [];
-    await api.openWorkspace(dir);
+    const confirmed = await requestSwitch(api, get().locale);
+    if (get().client !== api) throw new Error("Workspace changed");
+    if (confirmed.length) await api.openWorkspace(dir, confirmed);
+    else await api.openWorkspace(dir);
     return get().refreshWorkspaceLists(api);
   },
 
@@ -577,3 +723,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     return created;
   },
 }));
+
+useWorkspaceStore.subscribe((next, prev) => {
+  if (next.client !== prev.client || next.workspace?.workspace_dir !== prev.workspace?.workspace_dir ||
+      next.workspace?.repo_root !== prev.workspace?.repo_root) {
+    useRepoStore.getState().reset();
+  }
+});
+
+
+export function isCanvasVisible() {
+  const { activePage, deskTool } = useWorkspaceStore.getState();
+  return activePage === "canvas" || (activePage === "bots" && deskTool === "canvas");
+}

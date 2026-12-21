@@ -54,7 +54,7 @@ export function QuestionOptionCard({ pending, locale, onSubmit }: QuestionOption
       );
       initial[idx] = {
         selected: firstRec ? [firstRec.label] : [],
-        useOther: false,
+        useOther: !q.options.length,
         otherText: "",
       };
     });

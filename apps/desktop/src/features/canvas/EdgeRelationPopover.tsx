@@ -1,3 +1,4 @@
+import { isCanvasVisible } from "../../stores/useWorkspaceStore";
 import { motion } from "motion/react";
 import { Trash2, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -83,6 +84,7 @@ export function EdgeRelationPopover({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!isCanvasVisible()) return;
       if (e.key !== "Escape" || e.defaultPrevented || isImeComposing(e) || hasOpenModalOrMenu()) {
         return;
       }

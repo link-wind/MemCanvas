@@ -20,7 +20,7 @@ export function DriftSyncPanel({ canvasId, onClose }: { canvasId: string; onClos
   const refreshRepoStatus = useWorkspaceStore((s) => s.refreshRepoStatus);
   const pushToast = useWorkspaceStore((s) => s.pushToast);
   const refreshActiveCanvas = useCanvasStore((s) => s.refreshActiveCanvas);
-  const focusCanvasNode = useCanvasStore((s) => s.focusCanvasNode);
+  const focusCanvasNode = useWorkspaceStore((s) => s.focusCanvasNode);
   const runTraceImpact = useCanvasStore((s) => s.runTraceImpact);
   const prepareAgentSyncPrompt = useInspectorStore((s) => s.prepareAgentSyncPrompt);
   const setRightPanelMode = useInspectorStore((s) => s.setRightPanelMode);
@@ -194,7 +194,7 @@ export function DriftSyncPanel({ canvasId, onClose }: { canvasId: string; onClos
                       : `${affectedNodes} affected ${affectedNodes === 1 ? "node" : "nodes"} · ${affectedCanvases} affected ${affectedCanvases === 1 ? "canvas" : "canvases"}`}
                   </p>
                 </div>
-                <Button size="sm" disabled={busy} onClick={() => { void runTraceImpact(report.impact); onClose(); }}>
+                <Button size="sm" disabled={busy} onClick={() => { useWorkspaceStore.getState().showDeskTool("canvas"); void runTraceImpact(report.impact); onClose(); }}>
                   {zh ? "高亮影响范围" : "Highlight impact"}
                 </Button>
               </div>
@@ -251,6 +251,7 @@ export function DriftSyncPanel({ canvasId, onClose }: { canvasId: string; onClos
           disabled={busy || !report?.suggested_sync_prompt.trim()}
           onClick={() => {
             if (!report) return;
+            useWorkspaceStore.getState().showDeskTool("canvas");
             prepareAgentSyncPrompt(report.suggested_sync_prompt);
             onClose();
           }}

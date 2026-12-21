@@ -10,6 +10,7 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
+        onlyExplicitManualChunks: true,
         manualChunks(id) {
           if (!id.includes("node_modules")) return undefined;
           if (id.includes("elkjs")) return "vendor-elk";
@@ -18,7 +19,7 @@ export default defineConfig({
             return "vendor-markdown";
           }
           if (id.includes("lucide-react")) return "vendor-icons";
-          if (id.includes("react") || id.includes("zustand")) return "vendor-react";
+          if (/[/]node_modules[/](react|react-dom|scheduler|zustand)[/]/.test(id)) return "vendor-react";
           return undefined;
         },
       },

@@ -297,6 +297,7 @@ describe("ContextInspectorTab & TopBar composition diagnostics", () => {
   });
 
   it("renders localized labels for cross-capsule composition findings inside TopBar Shield popover", () => {
+    useWorkspaceStore.setState({ activePage: "canvas" });
     render(<TopBar />);
     const diagBtn = screen.getByRole("button", { name: /Canvas diagnostics/i });
     fireEvent.click(diagBtn);

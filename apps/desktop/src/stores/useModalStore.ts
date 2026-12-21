@@ -1,11 +1,12 @@
 import { create } from "zustand";
 
-export type SettingsModalTab = "providers" | "memory" | "advanced";
+export type SettingsModalTab = "general" | "accounts" | "coding" | "memory" | "advanced" | "shortcuts";
 
 interface ModalState {
   settingsModalOpen: boolean;
   settingsModalTab: SettingsModalTab;
-  openSettingsModal: (tab?: SettingsModalTab) => void;
+  settingsItem?: string;
+  openSettingsModal: (tab?: SettingsModalTab, item?: string) => void;
   closeSettingsModal: () => void;
   packModalOpen: boolean;
   createCanvasModalOpen: boolean;
@@ -41,9 +42,9 @@ interface ModalState {
 
 export const useModalStore = create<ModalState>((set) => ({
   settingsModalOpen: false,
-  settingsModalTab: "providers",
-  openSettingsModal: (settingsModalTab = "providers") => set({ settingsModalOpen: true, settingsModalTab }),
-  closeSettingsModal: () => set({ settingsModalOpen: false }),
+  settingsModalTab: "general",
+  openSettingsModal: (settingsModalTab = "general", settingsItem) => set({ settingsModalOpen: true, settingsModalTab, settingsItem }),
+  closeSettingsModal: () => set({ settingsModalOpen: false, settingsItem: undefined }),
   packModalOpen: false,
   createCanvasModalOpen: false,
   quickAddNodeModalOpen: false,

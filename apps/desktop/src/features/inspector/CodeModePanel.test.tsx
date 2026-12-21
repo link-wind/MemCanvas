@@ -112,7 +112,6 @@ describe("Code Mode Copilot", () => {
     listAgentRuns: vi.fn<MemCanvasApiClient["listAgentRuns"]>(),
     listCodingAgents: vi.fn<MemCanvasApiClient["listCodingAgents"]>(),
     streamCodingAgent: vi.fn<MemCanvasApiClient["streamCodingAgent"]>(),
-    streamAgent: vi.fn<MemCanvasApiClient["streamAgent"]>(),
     cancelAgentRun: vi.fn<MemCanvasApiClient["cancelAgentRun"]>(),
     approveAgentTool: vi.fn<MemCanvasApiClient["approveAgentTool"]>(),
     answerAgentQuestion: vi.fn<MemCanvasApiClient["answerAgentQuestion"]>(),
@@ -170,7 +169,7 @@ describe("Code Mode Copilot", () => {
     render(<AgentRunTab />);
     expect(screen.queryByRole("tablist", { name: "Copilot mode" })).not.toBeInTheDocument();
     expect(screen.getByRole("textbox")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Safety mode" })).toBeInTheDocument();
+    expect(screen.getByText("Read-only analysis")).toBeVisible();
     expect(client.listAgentRuns).toHaveBeenCalledWith(canvasId, 15);
   });
 
@@ -188,9 +187,10 @@ describe("Code Mode Copilot", () => {
     });
     client.getCanvasDetail.mockImplementation(async (id) =>
       id === child.id ? { ...detail, canvas: child, nodes: [] } : detail);
-    let emit!: Parameters<MemCanvasApiClient["streamAgent"]>[2];
+    let emit!: Parameters<MemCanvasApiClient["streamCodingAgent"]>[2];
     let streamSignal: AbortSignal | undefined;
-    client.streamAgent.mockImplementation((_canvas, _request, onEvent, signal) => {
+    client.streamCodingAgent.mockImplementation((_canvas, _request, onEvent, signal) => {
+      expect(_request.permission_mode).toBe("read-only");
       emit = onEvent;
       streamSignal = signal;
       return new Promise((resolve) => signal?.addEventListener("abort", () => resolve()));
@@ -264,7 +264,6 @@ describe("Code Mode Copilot", () => {
       prompt: "Fix parsing", coding_agent: id, focused_node_id: nodeId,
       permission_mode: permission, allow_dangerous_auto: id === "agy", model: id === "dsh" ? undefined : "cli-model",
     }), expect.any(Function), expect.any(AbortSignal));
-    expect(client.streamAgent).not.toHaveBeenCalled();
     expect(client.lintCanvas).toHaveBeenCalledWith(canvasId);
     expect(client.getRepoStatus).toHaveBeenCalledWith(canvasId);
     expect(useInspectorStore.getState().allowDangerousAuto).toBe(false);

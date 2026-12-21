@@ -8,7 +8,7 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 
 import type { CanvasModel } from "../api/types";
 import { CorpusProvenanceTab } from "../features/inspector/CorpusProvenanceTab";
@@ -23,7 +23,7 @@ import {
 import { buildCanvasHierarchyTree, groupCapsulesBySource } from "./canvasHierarchy";
 import { Button, cn, Dialog, IconButton, ResizeHandle, SegmentedControl } from "./ui";
 
-export function LeftSidebar() {
+export function LeftSidebar({ embedded = false, outline }: { embedded?: boolean; outline?: ReactNode }) {
   const locale = useWorkspaceStore((s) => s.locale);
   const workspace = useWorkspaceStore((s) => s.workspace);
   const canvases = useWorkspaceStore((s) => s.canvases);
@@ -67,13 +67,13 @@ export function LeftSidebar() {
 
   const groupedCapsules = useMemo(() => groupCapsulesBySource(capsules), [capsules]);
 
-  if (!leftSidebarOpen) return null;
+  if (!embedded && !leftSidebarOpen) return null;
 
   return (
     <>
     <aside
       aria-label={t.canvases}
-      style={{ width: `${leftSidebarWidth}px` }}
+      style={embedded ? undefined : { width: `${leftSidebarWidth}px` }}
       className="flex shrink-0 flex-col border-r border-border-subtle bg-surface-subtle"
     >
       {/* Top Segmented Switch: Canvases | Assets */}
@@ -130,7 +130,9 @@ export function LeftSidebar() {
                   <li key={row.key} className="group/canvas relative flex items-center">
                     <button
                       type="button"
-                      onClick={() => void selectCanvas(c.id, { parentCanvasId: row.parentId ?? undefined })}
+                      onClick={() => {
+                        if (!embedded || !isActive) void selectCanvas(c.id, { parentCanvasId: row.parentId ?? undefined });
+                      }}
                       style={{ paddingLeft: `${10 + row.depth * 14}px` }}
                       className={cn(
                         "flex min-w-0 flex-1 items-center justify-between gap-2 rounded-sm py-2 pr-2.5 text-left transition-colors duration-150 cursor-pointer",
@@ -192,6 +194,7 @@ export function LeftSidebar() {
             </ul>
           </section>
 
+          {outline}
           {/* Capsules Library (grouped per source canvas; latest version + quick diff/import) */}
           {groupedCapsules.length > 0 && (
             <section className="border-t border-border-subtle p-3">
@@ -386,7 +389,7 @@ export function LeftSidebar() {
         </p>
       </Dialog>
     </aside>
-    <ResizeHandle
+    {!embedded && <ResizeHandle
       ariaLabel={locale === "zh" ? "调整左侧栏宽度（双击还原）" : "Resize left sidebar (double-click to reset)"}
       value={leftSidebarWidth}
       min={MIN_LEFT_SIDEBAR_WIDTH}
@@ -394,7 +397,7 @@ export function LeftSidebar() {
       direction={1}
       onResize={setLeftSidebarWidth}
       onReset={resetLeftSidebarWidth}
-    />
+    />}
     </>
   );
 }

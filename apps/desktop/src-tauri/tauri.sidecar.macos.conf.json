@@ -1,0 +1,12 @@
+{
+  "bundle": {
+    "macOS": {
+      "signingIdentity": "-",
+      "files": {
+        "MacOS/memcanvas-sidecar": "binaries/memcanvas-sidecar/memcanvas-sidecar",
+        "Frameworks": "binaries/memcanvas-sidecar/Frameworks",
+        "Resources": "binaries/memcanvas-sidecar/Resources"
+      }
+    }
+  }
+}

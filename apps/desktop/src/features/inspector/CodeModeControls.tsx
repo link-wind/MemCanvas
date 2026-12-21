@@ -30,8 +30,8 @@ export function CodeModeControls() {
   const setAllowDangerousAuto = useInspectorStore((s) => s.setAllowDangerousAuto);
 
   const selected = agents.find((agent) => agent.id === selectedAgent);
-  const { permission, supportsModel } = codingRunOptions(selected, transport, requestedPermission);
-  const canBypass = selected?.supports_dangerous_auto && permission === "auto";
+  const { permission, supportsModel, transport: effectiveTransport } = codingRunOptions(selected, transport, requestedPermission);
+  const canBypass = effectiveTransport !== "app-server" && selected?.supports_dangerous_auto && permission === "auto";
   const options = agentIds.map((id) => {
     const agent = agents.find((entry) => entry.id === id);
     const available = agent?.available ?? false;
@@ -87,12 +87,25 @@ export function CodeModeControls() {
       {selected?.permission_notes && (
         <p className="m-0 text-xs text-ink-secondary">{selected.permission_notes}</p>
       )}
-      {(selected?.supports_acp || supportsModel || canBypass) && <details className="mc-disclosure">
+      {(selected?.supports_app_server || selected?.supports_acp || supportsModel || canBypass) && <details className="mc-disclosure">
         <summary className="flex w-fit items-center gap-1 rounded-sm py-1 text-xs font-medium text-ink-secondary hover:text-ink-primary">
           <ChevronRight size={13} className="mc-chevron" aria-hidden="true" />
           {zh ? "高级选项" : "Advanced options"}
         </summary>
         <div className="space-y-2 pt-1 text-xs text-ink-secondary">
+          {selected?.supports_app_server && (
+            <SegmentedControl
+              ariaLabel={zh ? "通信协议" : "Transport"}
+              value={effectiveTransport === "app-server" ? "app-server" : "stream-json"}
+              onChange={(next) => setTransport(next)}
+              size="xs"
+              fullWidth
+              options={[
+                { value: "app-server", label: "App Server" },
+                { value: "stream-json", label: "exec" },
+              ]}
+            />
+          )}
           {selected?.supports_acp && (
             <div className="space-y-1">
               <span>{zh ? "通信协议" : "Transport"}</span>

@@ -11,11 +11,12 @@ export interface DialogProps {
   closeLabel?: string;
   description?: string;
   size?: "sm" | "md" | "lg";
+  drawer?: boolean;
   children: ReactNode;
   footer?: ReactNode;
 }
 
-const SIZE_CLASSES: Record<"sm" | "md" | "lg", string> = {
+const SIZE_CLASSES: Record<NonNullable<DialogProps["size"]>, string> = {
   sm: "w-[min(460px,calc(100vw-32px))]",
   md: "w-[min(640px,calc(100vw-32px))]",
   lg: "w-[min(780px,calc(100vw-32px))]",
@@ -82,6 +83,7 @@ export function Dialog({
   closeLabel = "Close dialog",
   description,
   size = "md",
+  drawer = false,
   children,
   footer,
 }: DialogProps) {
@@ -188,6 +190,7 @@ export function Dialog({
       aria-labelledby={titleId}
       aria-describedby={description ? descId : undefined}
       className={cn("mc-dialog", SIZE_CLASSES[size])}
+      data-drawer={drawer || undefined}
       {...({ closedby: "any" } as Record<string, string>)}
     >
       <div className="flex items-start justify-between gap-3 border-b border-border-subtle px-5 py-3.5 shrink-0">

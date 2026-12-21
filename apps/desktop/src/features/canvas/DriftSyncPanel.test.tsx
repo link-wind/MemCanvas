@@ -232,7 +232,8 @@ describe("DriftSyncPanel", () => {
     ]);
   });
 
-  it("opens an agent draft in approval mode without running it", async () => {
+  it.each(["bots", "canvas"] as const)("opens an agent draft in the %s inspector without running it", async (activePage) => {
+    useWorkspaceStore.setState({ activePage, deskTool: activePage === "bots" ? "canvas" : null });
     const close = vi.fn();
     render(<DriftSyncPanel canvasId={canvasId} onClose={close} />);
     await screen.findByText("Stale references");
@@ -245,7 +246,12 @@ describe("DriftSyncPanel", () => {
       draftMode: true,
       agentRunning: false,
     });
-    expect(useWorkspaceStore.getState().rightSidebarOpen).toBe(true);
+    expect(useWorkspaceStore.getState()).toMatchObject({
+      activePage,
+      deskTool: activePage === "bots" ? "canvas" : null,
+      canvasInspectorOpen: activePage === "bots",
+      rightSidebarOpen: activePage === "canvas",
+    });
     expect(close).toHaveBeenCalledOnce();
   });
 });

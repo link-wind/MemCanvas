@@ -275,7 +275,7 @@ export function SelectMenu<T extends string = string>({
               );
             })}
           </div>,
-          triggerRef.current?.closest("dialog") ?? document.body
+          triggerRef.current?.closest("dialog, [data-overlay-root]") ?? document.body
         )}
     </>
   );

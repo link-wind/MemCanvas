@@ -2,13 +2,12 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MemCanvasApiClient } from "../../api/client";
-import type { CanvasModel, CodingPreferences, ProviderInfo, WorkspaceInfo } from "../../api/types";
-import { getSecret, getServerConnection, isTauriRuntime, setSecret } from "../../platform/bridge";
+import type { CanvasModel, CodingPreferences, WorkspaceInfo } from "../../api/types";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import { useInspectorStore } from "../../stores/useInspectorStore";
 import { useModalStore } from "../../stores/useModalStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
-import { SettingsModal } from "./SettingsModal";
+import { SettingsPage } from "./SettingsPage";
 
 vi.mock("../../platform/bridge", () => ({
   getSecret: vi.fn(),
@@ -18,9 +17,6 @@ vi.mock("../../platform/bridge", () => ({
 }));
 
 const workspace: WorkspaceInfo = { workspace_dir: "/project", name: "Project", canvas_count: 1, capsule_count: 0 };
-const provider: ProviderInfo = {
-  name: "openai", base_url: "https://example.com/v1", configured: false, source: "builtin", has_override_key: false,
-};
 const preferences: CodingPreferences = {
   preferred_coding_agent: "claude",
   auto_sync_drift_after_code_run: true, cli_overrides: {},
@@ -35,12 +31,9 @@ function change(label: string, value: string) {
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 }
 
-describe("Phase 3 SettingsModal", () => {
+describe("SettingsPage", () => {
   const api = {
-    configureProvider: vi.fn(),
-    pingProvider: vi.fn(),
-    listProviders: vi.fn(),
-    listModels: vi.fn(),
+    getAgentAccount: vi.fn(),
     getWorkspaceMemory: vi.fn(),
     updateWorkspaceMemory: vi.fn(),
     getCodingPreferences: vi.fn(),
@@ -65,15 +58,13 @@ describe("Phase 3 SettingsModal", () => {
     for (const list of [api.listCapsules, api.listArtifacts, api.listCanvasEvents]) {
       list.mockResolvedValue([]);
     }
-    api.listProviders.mockResolvedValue({ default_provider: "openai", providers: [provider] });
-    api.listModels.mockResolvedValue({ models: [] });
     api.listCodingAgents.mockResolvedValue({ agents: [], ...preferences });
     api.getRepoStatus.mockResolvedValue(null);
     api.lintCanvas.mockResolvedValue(null);
     useWorkspaceStore.setState({
       ...useWorkspaceStore.getInitialState(),
       client: api as unknown as MemCanvasApiClient,
-      workspace, providers: [provider], selectedProvider: "openai", locale: "en", pushToast,
+      workspace, locale: "en", pushToast,
     });
     await useCanvasStore.getState().reset();
     useModalStore.setState(useModalStore.getInitialState(), true);
@@ -85,125 +76,64 @@ describe("Phase 3 SettingsModal", () => {
     vi.unstubAllGlobals();
   });
 
-  it("adds an endpoint, saves the secret to Keychain, pings, and clears the override", async () => {
-    vi.mocked(isTauriRuntime).mockReturnValue(true);
-    const custom: ProviderInfo = {
-      name: "local", base_url: "http://localhost:8000/v1", source: "custom", configured: true, has_override_key: true,
-    };
-    api.configureProvider.mockResolvedValue(custom);
-    api.listProviders.mockResolvedValue({ default_provider: "openai", providers: [provider, custom] });
-    api.pingProvider.mockResolvedValue({ ok: true, latency_ms: 32, model_count: 2 });
+  it("opens a specific agent without searching private paths or offering a provider form", async () => {
+    api.getCodingPreferences.mockResolvedValue({ ...preferences, cli_overrides: {codex:"/private/bin/codex"} });
+    useModalStore.getState().openSettingsModal("coding", "codex");
+    render(<SettingsPage />);
+    await waitFor(() => expect(screen.getByLabelText("Codex")).toHaveFocus());
+    expect(screen.queryByLabelText("New API key")).toBeNull();
+    const search = screen.getByRole("searchbox");
+    for (const value of ["/private/bin", "magpie", "api key"]) {
+      fireEvent.change(search, { target: { value } });
+      expect(screen.getByText("No matching settings")).toBeVisible();
+      expect(screen.queryAllByRole("option")).toHaveLength(0);
+    }
+    expect(api.updateCodingPreferences).not.toHaveBeenCalled();
+  });
+
+  it("reads accounts only on demand, keeps an unknown quota empty and separates the two searches", async () => {
+    api.getAgentAccount.mockImplementation(async (id: string) => {
+      if (id === "claude") throw new Error("private diagnostic");
+      return { status: "signed_in", email: "test@example.test" };
+    });
     useModalStore.getState().openSettingsModal();
-    render(<SettingsModal />);
-    fireEvent.click(screen.getByRole("button", { name: "Choose provider" }));
-    fireEvent.click(screen.getByRole("menuitemradio", { name: /Add custom provider/ }));
-    change("Provider name", "local");
-    change("API base URL", custom.base_url);
-    expect(screen.getByLabelText("New API key")).toHaveAttribute("type", "password");
-    change("New API key", "example-key");
-    fireEvent.click(screen.getByRole("checkbox", { name: /Save non-secret endpoint/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Save provider" }));
-
-    await waitFor(() => expect(screen.getByRole("button", { name: "Choose provider" })).toHaveTextContent("local"));
-    expect(api.configureProvider).toHaveBeenCalledWith({
-      name: "local", adapter: "openai_compat", base_url: custom.base_url, api_key: "example-key", persist: true,
-    });
-    expect(setSecret).toHaveBeenCalledWith("provider_api_key:local", "example-key");
-    expect(screen.getByLabelText("New API key")).toHaveValue("");
-
-    fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
-    expect(await screen.findByText("32 ms · 2 models")).toBeInTheDocument();
-    expect(api.pingProvider).toHaveBeenCalledWith({ provider: "local" });
-
-    api.listProviders.mockResolvedValue({
-      default_provider: "openai",
-      providers: [provider, { ...custom, configured: false, has_override_key: false }],
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Clear override key" }));
-    expect(await screen.findByText("Override key cleared")).toBeInTheDocument();
-    expect(api.configureProvider).toHaveBeenLastCalledWith({
-      name: "local", adapter: undefined, base_url: undefined, clear_api_key: true, persist: false,
-    });
-    expect(setSecret).toHaveBeenLastCalledWith("provider_api_key:local", "");
+    render(<SettingsPage />);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.getAgentAccount).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("tab", { name: "AI provider accounts" }));
+    expect(await screen.findByText("test@example.test")).toBeVisible();
+    expect(api.getAgentAccount).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("Status unavailable")).toBeVisible();
+    expect(screen.queryByText("private diagnostic")).toBeNull();
+    expect(screen.getByText("Usage unavailable")).toBeVisible();
+    expect(screen.queryByRole("meter")).toBeNull();
+    const search = screen.getByRole("searchbox", { name: "Search settings" });
+    fireEvent.change(search, {target: {value: "test@example.test"}});
+    expect(screen.getByText("No matching settings")).toBeVisible();
+    fireEvent.keyDown(search, { key: "Escape" });
+    fireEvent.keyDown(search, { key: "Escape", isComposing: true });
+    expect(useModalStore.getState().settingsModalOpen).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Back to app" }));
+    expect(useModalStore.getState().settingsModalOpen).toBe(false);
   });
 
-  it("configures a native Anthropic provider adapter with Prompt Caching", async () => {
-    vi.mocked(isTauriRuntime).mockReturnValue(false);
-    const ant: ProviderInfo = {
-      name: "claude-direct",
-      adapter: "anthropic",
-      base_url: "https://api.anthropic.com/v1",
-      source: "custom",
-      configured: true,
-      has_override_key: true,
-    };
-    api.configureProvider.mockResolvedValue(ant);
-    api.listProviders.mockResolvedValue({ default_provider: "openai", providers: [provider, ant] });
+  it("changes the next landing page without closing the active conversation", () => {
+    useWorkspaceStore.setState({ activePage: "bots", defaultEntryPage: "bots" });
     useModalStore.getState().openSettingsModal();
-    render(<SettingsModal />);
-    fireEvent.click(screen.getByRole("button", { name: "Choose provider" }));
-    fireEvent.click(screen.getByRole("menuitemradio", { name: /Add custom provider/ }));
-    change("Provider name", "claude-direct");
-    fireEvent.click(screen.getByRole("button", { name: "Protocol adapter" }));
-    fireEvent.click(screen.getByRole("menuitemradio", { name: /Anthropic Native/ }));
-    change("API base URL", ant.base_url);
-    change("New API key", "sk-ant-demo");
-    fireEvent.click(screen.getByRole("button", { name: "Save provider" }));
-
-    await waitFor(() =>
-      expect(api.configureProvider).toHaveBeenCalledWith({
-        name: "claude-direct",
-        adapter: "anthropic",
-        base_url: ant.base_url,
-        api_key: "sk-ant-demo",
-        persist: false,
-      })
-    );
+    render(<SettingsPage />);
+    fireEvent.click(screen.getByRole("button", { name: "Default landing page" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Standalone canvas" }));
+    expect(useWorkspaceStore.getState().activePage).toBe("bots");
+    expect(useWorkspaceStore.getState().defaultEntryPage).toBe("canvas");
+    expect(localStorage.getItem("mc:defaultEntry")).toBe("canvas");
+    localStorage.removeItem("mc:defaultEntry");
   });
 
-  it("hydrates missing sidecar overrides at Tauri bootstrap and tolerates Keychain errors", async () => {
-    vi.mocked(getServerConnection).mockResolvedValue(connection);
-    vi.mocked(isTauriRuntime).mockReturnValue(true);
-    vi.mocked(getSecret).mockImplementation(async (key) => {
-      if (key.endsWith("locked")) throw new Error("Keychain locked");
-      return "stored-key";
-    });
-    const existing = { ...provider, name: "loaded", has_override_key: true };
-    const locked = { ...provider, name: "locked" };
-    const updated = { ...provider, configured: true, has_override_key: true };
-    let configured = false;
-    const fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
-      const path = new URL(input).pathname;
-      switch (path) {
-        case "/api/workspace": return Response.json(workspace);
-        case "/api/providers":
-          return Response.json({ default_provider: "openai", providers: [configured ? updated : provider, existing, locked] });
-        case "/api/providers/config":
-          expect(JSON.parse(String(init?.body))).toEqual({ name: "openai", api_key: "stored-key", persist: false });
-          configured = true;
-          return Response.json(updated);
-        case "/api/models":
-          expect(configured).toBe(true);
-          return Response.json({ models: [{ id: "private-model" }] });
-        case "/api/coding-agents": return Response.json({ agents: [], ...preferences });
-        default: return Response.json([]);
-      }
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    await useWorkspaceStore.getState().bootstrap();
-    await waitFor(() => expect(useWorkspaceStore.getState().models).toEqual([{ id: "private-model" }]));
-    expect(useWorkspaceStore.getState().providers[0]).toEqual(updated);
-    expect(getSecret).toHaveBeenCalledWith("provider_api_key:openai");
-    expect(getSecret).not.toHaveBeenCalledWith("provider_api_key:loaded");
-    expect(setSecret).not.toHaveBeenCalled();
-    expect(pushToast).not.toHaveBeenCalled();
-  });
-
-  it("saves MEMORY.md from Project Memory in the three-tab settings", async () => {
+  it("saves MEMORY.md from the project settings pane", async () => {
     api.getWorkspaceMemory.mockResolvedValue({ content: "# Existing", exists: true });
     api.updateWorkspaceMemory.mockResolvedValue({ content: "# Updated", path: "/project/MEMORY.md", bytes: 9 });
     useModalStore.getState().openSettingsModal("memory");
-    render(<SettingsModal />);
+    render(<SettingsPage />);
     await screen.findByDisplayValue("# Existing");
     change("MEMORY.md", "# Updated");
     fireEvent.click(screen.getByRole("button", { name: "Save memory" }));
@@ -211,7 +141,7 @@ describe("Phase 3 SettingsModal", () => {
     expect(api.updateWorkspaceMemory).toHaveBeenCalledWith("# Updated");
 
     expect(screen.getByRole("tab", { name: "Project Memory" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getAllByRole("tab")).toHaveLength(3);
+    expect(screen.getAllByRole("tab")).toHaveLength(6);
 
   });
 
@@ -233,13 +163,15 @@ describe("Phase 3 SettingsModal", () => {
       preferred_coding_agent: "codex",
     });
     useModalStore.getState().openSettingsModal("advanced");
-    render(<SettingsModal />);
-    fireEvent.click(screen.getByText("Coding CLI defaults"));
-    fireEvent.click(await screen.findByRole("button", { name: "Preferred coding agent" }));
+    render(<SettingsPage />);
+    fireEvent.click(screen.getByRole("tab", {name: "Local agents"}));
+    await screen.findByLabelText("Codex");
+    change("Codex", " /opt/bin/codex ");
+    fireEvent.click(screen.getByRole("button", { name: "Default agent" }));
     fireEvent.click(screen.getByRole("menuitemradio", { name: "Codex" }));
     fireEvent.click(screen.getByRole("checkbox", { name: /Detect drift automatically/ }));
     change("Codex", " /opt/bin/codex ");
-    fireEvent.click(screen.getByRole("button", { name: "Save coding preferences" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save agent preferences" }));
 
     expect(await screen.findByText("codex 1.0")).toBeInTheDocument();
     expect(api.updateCodingPreferences).toHaveBeenCalledWith({
@@ -272,7 +204,7 @@ describe("Phase 3 SettingsModal", () => {
     const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:markdown");
     const file = new File(["fixture"], "project.zip", { type: "application/zip" });
     useModalStore.getState().openSettingsModal("advanced");
-    render(<SettingsModal />);
+    render(<SettingsPage />);
 
     const copy = screen.getByRole("button", { name: "Copy Markdown" });
     await waitFor(() => expect(copy).toBeEnabled());

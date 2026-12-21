@@ -149,6 +149,24 @@ describe("canvas undo and redo", () => {
     useCanvasStore.setState({ activeCanvasId: "c_demo", detail: structuredClone(mockDetail) });
   });
 
+  it("keeps replay and compilation highlights intact on same-canvas navigation", () => {
+    const activeCompileHighlight = { canvasId: "c_demo", includedIds: [nodeId], omittedIds: [], hintCapsuleNodeIds: [] };
+    const replaySnapshot = { nodes: mockDetail.nodes } as NonNullable<ReturnType<typeof state>["replaySnapshot"]>;
+    useCanvasStore.setState({ activeCompileHighlight, replaySnapshot });
+    useWorkspaceStore.getState().focusCanvasNode(nodeId, "c_demo");
+    expect(state().selectedNodeId).toBe(nodeId);
+    expect(state().replaySnapshot).toBe(replaySnapshot);
+    expect(state().activeCompileHighlight).toBe(activeCompileHighlight);
+  });
+
+  it("opens HEAD when a newly adopted node is absent from the replay", () => {
+    const replaySnapshot = { nodes: mockDetail.nodes.filter(n => n.id !== nodeId) } as NonNullable<ReturnType<typeof state>["replaySnapshot"]>;
+    useCanvasStore.setState({ replaySnapshot });
+    useWorkspaceStore.getState().focusCanvasNode(nodeId, "c_demo");
+    expect(state().replaySnapshot).toBeNull();
+    expect(state().nodeFocusRequest?.nodeId).toBe(nodeId);
+  });
+
   it("preserves a later selection when an existing-node upsert resolves", async () => {
     const updated = { ...mockDetail.nodes[0], title: "New title" };
     let finish!: (result: { node: NodeModel; working_rev: number }) => void;
@@ -198,8 +216,13 @@ describe("canvas undo and redo", () => {
       .mockResolvedValueOnce({ node: { ...original, title: "Another edit" }, working_rev: 8 });
 
     await state().upsertNode({ ...edited, node_id: nodeId });
+    useWorkspaceStore.getState().setActivePage("files");
+    useWorkspaceStore.getState().focusCanvasNode(nodeId, "c_demo");
+    expect(state()).toMatchObject({ canUndo: true, nodeFocusRequest: { nodeId } });
     await state().undo();
     expect(state().detail?.nodes[0]).toEqual(original);
+    useWorkspaceStore.getState().focusCanvasNode(nodeId, "c_demo");
+    expect(state().canRedo).toBe(true);
     await state().redo();
     expect(api.upsertNode).toHaveBeenNthCalledWith(3, "c_demo", expect.objectContaining({
       expected_rev: 5, title: "Updated", progress: "verified",

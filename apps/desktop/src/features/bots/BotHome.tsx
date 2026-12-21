@@ -1,0 +1,146 @@
+import { ArrowLeft, FolderOpen, GitBranch, Network } from "lucide-react";
+import type { BotView } from "../../api/types";
+import { isMacTauri } from "../../platform/bridge";
+import { useCanvasStore } from "../../stores/useCanvasStore";
+import { useModalStore } from "../../stores/useModalStore";
+import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
+import { CanvasOverlayHost } from "./CanvasOverlayHost";
+import { CanvasDetails } from "./CanvasPanels";
+import { ChatHost } from "./ChatHost";
+import "./desk.css";
+import { DeskDialog } from "./DeskDialog";
+import { DeskTabs } from "./DeskTabs";
+import { ExecutionDesk } from "./ExecutionDesk";
+import { ResourcePanel } from "./ResourcePanel";
+import { useBotHome } from "./useBotHome";
+import { useDeskNavigation } from "./useDeskNavigation";
+import { WorkspaceRail } from "./WorkspaceRail";
+
+export function BotHome({ conversationCanvas }: { conversationCanvas?: string | null }) {
+  const { workspace, locale, setActivePage } = useWorkspaceStore();
+  const cid = useCanvasStore((s) => conversationCanvas ?? s.activeCanvasId);
+  const zh = locale === "zh";
+  if (workspace && cid) return <Workspace cid={cid} dir={workspace.workspace_dir} />;
+  return (
+    <div className="desk desk-empty" data-tauri-drag-region="">
+      <h1>{workspace?.name || "MemCanvas"}</h1>
+      <div className="desk-actions">
+        {!workspace?.project_id && <button className="desk-primary"
+          onClick={() => useModalStore.getState().openCreateCanvasModal()}>
+          {zh ? "新建空白画布" : "New blank canvas"}
+        </button>}
+        <button className="desk-link" onClick={() => useModalStore.getState().openWorkspaceModal()}>
+          <FolderOpen />
+          {zh ? "打开项目" : "Open Project"}
+        </button>
+      </div>
+      <button className="desk-link" onClick={() => setActivePage("canvas")}>
+        <ArrowLeft />
+        {zh ? "返回画布" : "Back to canvas"}
+      </button>
+    </div>
+  );
+}
+
+type Request = ReturnType<typeof useBotHome>["request"];
+function Workspace({ cid, dir }: { cid: string; dir: string }) {
+  const { view, request, error } = useBotHome(cid, dir);
+  const { locale, setActivePage } = useWorkspaceStore();
+  if (!view)
+    return (
+      <div className="desk desk-empty" data-tauri-drag-region="">
+        <p role="status">{error || (locale === "zh" ? "正在读取会话…" : "Loading conversations…")}</p>
+        {error && (
+          <button className="desk-link" onClick={() => void request()}>
+            {locale === "zh" ? "重试" : "Retry"}
+          </button>
+        )}
+        <button className="desk-link" onClick={() => setActivePage("canvas")}>
+          <ArrowLeft />
+          {locale === "zh" ? "返回画布" : "Back to canvas"}
+        </button>
+      </div>
+    );
+  return <Desktop view={view} request={request} />;
+}
+
+function Desktop({ view, request }: { view: BotView; request: Request }) {
+  const desk = useDeskNavigation(view, request);
+  const { showDeskTool, zh, t, bot, workers, independent, sheet, setSheet, root, dual, show, back, busy } =
+    desk;
+  const { wsConnected, repoStatus } = useWorkspaceStore();
+  const { openSettingsModal } = useModalStore.getState();
+  const { showDirectory, showInspector, left } = desk.layout;
+  const { setActiveTaskId, setDraftSeedNodes, taskForSession } = desk.plan;
+  const { openSession } = desk.tabs;
+  const { monitor, storage, watch, startWatch } = desk.watcher;
+  const actions = [
+    { label: t("新建目标分工", "New goal plan"), run: () => setActiveTaskId("new") },
+    { label: dual, run: () => startWatch() },
+    ...(bot.archived ? [] : [{ label: t("关联独立会话", "Link a session"), run: () => show("link") }]),
+    { label: t("新建独立会话", "New independent session"), run: () => show("session") },
+    { label: t("按节点分工", "Plan from nodes"), run: () => show("plan") },
+    { label: t("配置本机 Agent", "Configure local agents"), run: () => openSettingsModal("coding") },
+    { label: t("查看项目结构", "Project structure"), run: () => showDeskTool("canvas") },
+    { label: t("文件与 Git", "Files & Git"), run: () => showDeskTool("files") },
+  ];
+  return (
+    <div ref={root} data-overlay-root="" className={"desk" + (isMacTauri() ? " desk-mac" : "")}>
+      <div className="desk-body">
+        <WorkspaceRail desk={desk} />
+        <div className={"desk-main" + (!left && !showDirectory ? " desk-wide" : "")} hidden={!!monitor}>
+          <DeskTabs desk={desk} />
+          <CanvasOverlayHost desk={desk} />
+          <ChatHost desk={desk} />
+        </div>
+        {monitor && (
+          <ExecutionDesk
+            pair={monitor}
+            taskForSession={taskForSession}
+            sessions={workers}
+            onChange={watch}
+            close={back}
+            zh={zh}
+            storage={storage}
+          />
+        )}
+        {showInspector && <CanvasDetails zh={zh} />}
+        <ResourcePanel desk={desk} />
+      </div>
+      <footer className="desk-footer">
+        <button className="desk-link" onClick={() => showDeskTool("files")}>
+          <GitBranch />
+          {repoStatus?.branch || t("工作树", "Worktrees")}
+        </button>
+        <button className="desk-link" onClick={() => showDeskTool("canvas")}>
+          <Network />
+          {t("记忆", "Memory")}
+        </button>
+        <span className="ml-auto">
+          {busy ? t(busy + " 个运行", busy + " runs") + " · " : ""}
+          {wsConnected ? t("引擎已连接", "Connected") : t("正在重连", "Reconnecting")}
+        </span>
+        <span>MemCanvas</span>
+      </footer>
+      {sheet && (
+        <DeskDialog
+          key={sheet.kind}
+          sheet={sheet}
+          close={() => setSheet(undefined)}
+          zh={zh}
+          sessions={workers}
+          independent={independent}
+          request={request}
+          change={(kind) => show(kind, sheet.bot)}
+          watch={watch}
+          actions={actions}
+          startPlan={(ids) => {
+            setActiveTaskId("new");
+            setDraftSeedNodes(ids);
+          }}
+          openSession={openSession}
+        />
+      )}
+    </div>
+  );
+}

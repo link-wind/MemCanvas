@@ -1,12 +1,9 @@
 import { create } from "zustand";
 
-import type { MemCanvasApiClient } from "../api/client";
 import type {
-  AgentQuestionItem,
   AgentRunRecord,
   AgentRunResult,
   AgentStreamEvent,
-  AgentTraceToolCall,
   CodingAgentId,
   CodingAgentInfo,
   CodingPermissionMode,
@@ -19,9 +16,11 @@ import type {
   ResolvedSourceRef,
 } from "../api/types";
 import type { ApprovalDraftEdits } from "../features/canvas/approvalPreview";
+import { useAgentThreadsStore, type LiveStep } from "./useAgentThreadsStore";
 import { useCanvasStore } from "./useCanvasStore";
 import { useWorkspaceStore } from "./useWorkspaceStore";
 
+export type { LiveStep } from "./useAgentThreadsStore";
 export type RightPanelMode = "auto" | "agent" | "context";
 export type AgentPermissionMode = CodingPermissionMode;
 export function codingRunOptions(
@@ -29,7 +28,9 @@ export function codingRunOptions(
   transport: CodingTransport,
   requestedPermission: CodingPermissionMode,
 ) {
-  const effectiveTransport = agent?.supports_acp && transport === "acp" ? "acp" : "stream-json";
+  const effectiveTransport = agent?.supports_app_server && (transport === "auto" || transport === "app-server")
+    ? "app-server"
+    : agent?.supports_acp && transport === "acp" ? "acp" : "stream-json";
   const permissions = effectiveTransport === "acp"
     ? agent?.acp_supported_permissions ?? []
     : agent?.supported_permissions ?? [];
@@ -49,6 +50,7 @@ interface RunScope {
   canvasTitle: string;
   mode: CopilotMode;
   runId: string | null;
+  restored?: boolean;
 }
 
 const MUTATING_TOOLS = [
@@ -63,16 +65,8 @@ const MUTATING_TOOLS = [
   "attach_artifact",
 ];
 
-let activeStream: { controller: AbortController; client: MemCanvasApiClient } | null = null;
+let inspectorRequest = 0;
 let runHistoryRequestSeq = 0;
-
-export interface LiveStep {
-  step: number;
-  compiled_tokens: number;
-  expansion_hint_count: number;
-  assistant_content: string;
-  tool_calls: AgentTraceToolCall[];
-}
 
 const DEFAULT_WORKING_BUDGET = 2400;
 
@@ -81,7 +75,6 @@ interface InspectorState {
   // Source preview
   resolvedSource: ResolvedSourceRef | null;
   // Agent streaming + HITL + persisted history
-  selectedModel: string;
   agentPrompt: string;
   activeRunPrompt: string;
   agentRunning: boolean;
@@ -90,6 +83,7 @@ interface InspectorState {
   copilotMode: CopilotMode;
   selectedCodingAgent: CodingAgentId;
   codingTransport: CodingTransport;
+  executionLocation: "direct" | "worktree";
   codingPermissionMode: CodingPermissionMode;
   codingModel: string;
   allowDangerousAuto: boolean;
@@ -103,6 +97,7 @@ interface InspectorState {
   pendingQuestion: PendingQuestionItem | null;
   draftMode: boolean;
   historySinceByCanvas: Record<string, string>;
+  sessionByCanvas: Record<string, string>;
   runHistory: AgentRunRecord[];
   activeRunIndex: number;
   // Context Inspector preview state (transient, never mutates persisted canvas state)
@@ -125,12 +120,7 @@ interface InspectorState {
   askAgentAboutNode: (nodeTitle: string, nodeId: string) => void;
   sendNodeToCodeAgent: (nodeTitle: string, nodeId: string) => void;
   prepareAgentSyncPrompt: (prompt: string) => void;
-  startProjectAiAnalysis: (
-    prompt: string,
-    opts?: { permissionMode?: AgentPermissionMode; maxSteps?: number }
-  ) => Promise<void>;
   startNewAgentDraft: () => void;
-  setSelectedModel: (model: string) => void;
   setAgentPrompt: (prompt: string) => void;
   setPermissionMode: (mode: AgentPermissionMode) => void;
   setCodingPermissionMode: (mode: CodingPermissionMode) => void;
@@ -171,15 +161,15 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
 
   resolvedSource: null,
 
-  selectedModel: "",
   agentPrompt: "",
   activeRunPrompt: "",
   agentRunning: false,
   runScope: null,
   permissionMode: "ask",
   copilotMode: "architect",
-  selectedCodingAgent: "claude",
+  selectedCodingAgent: "codex",
   codingTransport: "auto",
+  executionLocation: "direct",
   codingPermissionMode: "ask",
   codingModel: "",
   allowDangerousAuto: false,
@@ -193,6 +183,7 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
   pendingQuestion: null,
   draftMode: false,
   historySinceByCanvas: {},
+  sessionByCanvas: {},
   runHistory: [],
   activeRunIndex: 0,
   compileQuery: "",
@@ -277,12 +268,16 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
     const { client, pushToast, locale } = useWorkspaceStore.getState();
     const { activeCanvasId } = useCanvasStore.getState();
     if (!client || !activeCanvasId) return;
-    const selectedModel = get().selectedModel || "deepseek-v3.2";
+    const agent = get().selectedCodingAgent;
+    if (agent !== "codex" && agent !== "claude") {
+      pushToast(locale === "zh" ? "请先选择 Codex 或 Claude Code 复核" : "Select Codex or Claude Code for this review", "error");
+      return;
+    }
     set({ l3ReviewLoading: true });
     try {
       const res = await client.validateCanvasComposition(activeCanvasId, {
         enable_semantic_review: true,
-        model: selectedModel,
+        coding_agent: agent,
       });
       const l3Only = res.findings.filter((f) => f.tier === "L3");
       set({ l3ReviewLoading: false, l3Findings: l3Only });
@@ -349,20 +344,6 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
     useWorkspaceStore.getState().setRightSidebarOpen(true);
   },
 
-  startProjectAiAnalysis: async (agentPrompt, opts) => {
-    set({
-      rightPanelMode: "agent",
-      copilotMode: "architect",
-      draftMode: true,
-      permissionMode: opts?.permissionMode ?? "auto",
-      allowDangerousAuto: false,
-      focusedCodingNodeId: null,
-      agentPrompt,
-    });
-    useWorkspaceStore.getState().setRightSidebarOpen(true);
-    await get().runAgent({ maxSteps: opts?.maxSteps ?? 32 });
-  },
-
   startNewAgentDraft: () => {
     const activeCanvasId = useCanvasStore.getState().activeCanvasId;
     const { pushToast, locale } = useWorkspaceStore.getState();
@@ -372,6 +353,7 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
       agentPrompt: "",
       focusedCodingNodeId: null,
       liveCodingSummary: null,
+      sessionByCanvas: activeCanvasId ? { ...state.sessionByCanvas, [activeCanvasId]: "" } : state.sessionByCanvas,
       historySinceByCanvas: activeCanvasId
         ? { ...state.historySinceByCanvas, [activeCanvasId]: nowIso }
         : state.historySinceByCanvas,
@@ -379,7 +361,6 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
     pushToast(locale === "zh" ? "已开启新对话" : "Started fresh conversation", "info");
   },
 
-  setSelectedModel: (selectedModel) => set({ selectedModel }),
   setAgentPrompt: (agentPrompt) => set({ agentPrompt }),
   setPermissionMode: (permissionMode) => set({ permissionMode }),
   setCodingPermissionMode: (codingPermissionMode) => set({
@@ -428,15 +409,15 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
   },
 
   resetForContextSwitch: (opts) => {
-    activeStream?.controller.abort();
-    activeStream = null;
+    inspectorRequest++;
+    useAgentThreadsStore.getState().reset();
     set({
       agentRunning: false,
       runScope: null,
       activeRunPrompt: "",
       agentPrompt: "",
       draftMode: false,
-      ...(opts?.clearCorpus ? { historySinceByCanvas: {} } : {}),
+      ...(opts?.clearCorpus ? { historySinceByCanvas: {}, sessionByCanvas: {} } : {}),
     });
     get().clearCanvasSession();
   },
@@ -483,6 +464,11 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
         currentWorkspace.workspace?.workspace_dir !== workspace?.workspace_dir ||
         useCanvasStore.getState().activeCanvasId !== canvasId
       ) return;
+      for (const row of rows) {
+        if (row.status === "running" && row.session_id) {
+          void useAgentThreadsStore.getState().recoverRun(row.id).catch(() => {});
+        }
+      }
       const history: AgentRunRecord[] = rows.map((r) => ({
         id: r.id,
         createdAt: new Date(r.created_at).toLocaleTimeString(),
@@ -524,9 +510,9 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
     }
   },
 
-  runAgent: async (opts) => {
+  runAgent: async () => {
     const {
-      client, workspace, canvases, repoStatus, codingAgents, models, selectedProvider, locale, pushToast,
+      client, workspace, canvases, repoStatus, codingAgents, locale, pushToast,
       refreshRepoStatus, refreshWorkspaceLists, setRightSidebarOpen,
     } = useWorkspaceStore.getState();
     const activeCanvasId = useCanvasStore.getState().activeCanvasId;
@@ -537,38 +523,19 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
     const isCode = draft.copilotMode === "code" && Boolean(repoStatus?.bound && repoStatus.is_git_repo !== false);
     const zh = locale === "zh";
     const codingAgent = codingAgents.find((agent) => agent.id === draft.selectedCodingAgent);
-    if (isCode && (!workspace?.repo_root || !codingAgent?.available)) return;
-    const codingOptions = codingRunOptions(codingAgent, draft.codingTransport, draft.codingPermissionMode);
-    const codingModel = codingOptions.supportsModel ? draft.codingModel.trim() : "";
-
+    if (!codingAgent?.available || (!repoStatus?.is_git_repo &&
+      !["codex", "claude"].includes(codingAgent.id))) return;
+    const codingOptions = codingRunOptions(codingAgent, isCode ? draft.codingTransport : "auto",
+      isCode ? draft.codingPermissionMode : "read-only");
+    if (!isCode && !codingOptions.permissions.includes("read-only")) return;
+    const codingModel = isCode && codingOptions.supportsModel ? draft.codingModel.trim() : "";
     const focusedNodeId = useCanvasStore.getState().selectedNodeId;
-    const defaultModelForProvider =
-      selectedProvider === "openai"
-        ? "gpt-4o-mini"
-        : selectedProvider === "anthropic"
-          ? "claude-sonnet-4-5"
-          : selectedProvider === "gemini"
-            ? "gemini-2.5-flash"
-            : selectedProvider === "deepseek"
-              ? "deepseek-chat"
-              : "deepseek-v3.2";
-    const fallbackModel =
-      models.find((m) => m.tool_call)?.id || models[0]?.id || defaultModelForProvider;
-    const trimmedModel = draft.selectedModel.trim();
-    const validSelectedModel =
-      trimmedModel && (models.length === 0 || models.some((m) => m.id === trimmedModel))
-        ? trimmedModel
-        : "";
-    const model = isCode
-      ? codingModel || draft.selectedCodingAgent
-      : validSelectedModel || fallbackModel;
+    const model = codingModel || draft.selectedCodingAgent;
 
     const workspaceDir = workspace?.workspace_dir ?? null;
-    const streamAbort = new AbortController();
-    const stream = { controller: streamAbort, client };
-    activeStream = stream;
+    const request = ++inspectorRequest;
     const isCurrentRun = () =>
-      activeStream === stream && !streamAbort.signal.aborted &&
+      inspectorRequest === request && useWorkspaceStore.getState().client === client &&
       (useWorkspaceStore.getState().workspace?.workspace_dir ?? null) === workspaceDir;
     const refreshRunCanvas = () =>
       useCanvasStore.getState().activeCanvasId === activeCanvasId
@@ -604,144 +571,20 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
     const onEvent = (ev: AgentStreamEvent) => {
       const scope = get().runScope;
       if (!isCurrentRun() || !scope || (scope.runId && ev.run_id !== scope.runId)) return;
-      if (ev.event_type === "run.started") {
-        set({ runScope: { ...scope, runId: ev.run_id } });
-      } else if (ev.event_type === "step.started") {
-        set((state) => ({
-          // Reset per-step streaming text so prior tool steps' intro text stays in step logs
-          streamingText: "",
-          liveSteps: [
-            ...state.liveSteps,
-            {
-              step: ev.step,
-              compiled_tokens: Number(ev.payload.compiled_tokens ?? 0),
-              expansion_hint_count: Number(ev.payload.expansion_hint_count ?? 0),
-              assistant_content: "",
-              tool_calls: [],
-            },
-          ],
-        }));
-      } else if (ev.event_type === "llm.delta") {
-        const delta = String(ev.payload.content ?? "");
-        const reasoning = String(ev.payload.reasoning ?? "");
-        if (delta || reasoning) {
-          set((state) => {
-            const nextSteps =
-              delta && state.liveSteps.length > 0
-                ? state.liveSteps.map((s) =>
-                    s.step === ev.step
-                      ? { ...s, assistant_content: s.assistant_content + delta }
-                      : s
-                  )
-                : state.liveSteps;
-            return {
-              streamingText: delta ? state.streamingText + delta : state.streamingText,
-              streamingReasoning: reasoning
-                ? state.streamingReasoning + reasoning
-                : state.streamingReasoning,
-              liveSteps: nextSteps,
-            };
-          });
-        }
-      } else if (ev.event_type === "tool.approval_required") {
-        set({
-          rightPanelMode: "agent",
-          approvalDraftEdits: null,
-          pendingApproval: {
-            run_id: ev.run_id,
-            approval_id: String(ev.payload.approval_id ?? ""),
-            call_id: String(ev.payload.call_id ?? ""),
-            name: String(ev.payload.name ?? ""),
-            args: (ev.payload.args as Record<string, unknown>) || {},
-          },
+      const run = useAgentThreadsStore.getState().runsById[ev.run_id];
+      if (!scope.runId) {
+        set({ runScope: { ...scope, runId: ev.run_id },
+          streamingText: run.streamingText, streamingReasoning: run.streamingReasoning, liveSteps: run.liveSteps,
+          ...(!isCode && run.sessionId !== run.id
+            ? { sessionByCanvas: { ...get().sessionByCanvas, [activeCanvasId]: run.sessionId } } : {}),
         });
+      }
+      if (ev.event_type === "tool.approval_required" || ev.event_type === "tool.question_required") {
+        set({ rightPanelMode: "agent", approvalDraftEdits: null });
         setRightSidebarOpen(true);
-      } else if (ev.event_type === "tool.question_required") {
-        const rawQuestions = Array.isArray(ev.payload.questions)
-          ? (ev.payload.questions as AgentQuestionItem[])
-          : [];
-        set({
-          rightPanelMode: "agent",
-          pendingQuestion: {
-            run_id: ev.run_id,
-            question_id: String(ev.payload.question_id ?? ""),
-            call_id: String(ev.payload.call_id ?? ""),
-            questions: rawQuestions,
-          },
-        });
-        setRightSidebarOpen(true);
-      } else if (ev.event_type === "tool.called") {
-        const callId = String(ev.payload.call_id ?? "");
-        const toolName = String(ev.payload.name ?? "");
-        const args = (ev.payload.args as Record<string, unknown>) || {};
-        set((state) => ({
-          liveSteps: state.liveSteps.map((s) =>
-            s.step === ev.step
-              ? {
-                  ...s,
-                  tool_calls: [
-                    ...s.tool_calls,
-                    {
-                      call_id: callId,
-                      name: toolName,
-                      ok: true,
-                      status: "running",
-                      token_cost: 0,
-                      args,
-                    },
-                  ],
-                }
-              : s
-          ),
-        }));
       } else if (ev.event_type === "tool.completed") {
-        const callId = String(ev.payload.call_id ?? "");
         const toolName = String(ev.payload.name ?? "");
         const toolOk = Boolean(ev.payload.ok);
-        const errorText =
-          typeof ev.payload.error === "string" && ev.payload.error
-            ? ev.payload.error
-            : undefined;
-        const summary =
-          ev.payload.summary && typeof ev.payload.summary === "object"
-            ? (ev.payload.summary as Record<string, unknown>)
-            : undefined;
-        const durationMs =
-          typeof ev.payload.duration_ms === "number" ? ev.payload.duration_ms : undefined;
-        set((state) => {
-          const nextSteps = state.liveSteps.map((s) => {
-            if (s.step !== ev.step) return s;
-            const existingIdx = callId
-              ? s.tool_calls.findIndex((tc) => tc.call_id === callId)
-              : -1;
-            const updatedCall: AgentTraceToolCall = {
-              call_id: callId || undefined,
-              name: toolName,
-              ok: toolOk,
-              status: toolOk ? "ok" : "error",
-              token_cost: Number(ev.payload.token_cost ?? 0),
-              duration_ms: durationMs,
-              args: (ev.payload.args as Record<string, unknown>) || {},
-              error: errorText,
-              summary,
-            };
-            if (existingIdx >= 0) {
-              const copy = [...s.tool_calls];
-              copy[existingIdx] = updatedCall;
-              return { ...s, tool_calls: copy };
-            }
-            return { ...s, tool_calls: [...s.tool_calls, updatedCall] };
-          });
-          return {
-            liveSteps: nextSteps,
-            pendingApproval:
-              state.pendingApproval?.call_id === callId ? null : state.pendingApproval,
-            approvalDraftEdits:
-              state.pendingApproval?.call_id === callId ? null : state.approvalDraftEdits,
-            pendingQuestion:
-              state.pendingQuestion?.call_id === callId ? null : state.pendingQuestion,
-          };
-        });
         // Immediately refresh the live canvas as the agent builds nodes/edges or ingests docs.
         if (!isCode && toolOk && (MUTATING_TOOLS.includes(toolName) || toolName === "ingest_arxiv" || toolName === "fetch_webpage")) {
           void Promise.all([refreshWorkspaceLists(), refreshRunCanvas()]).catch(() => {});
@@ -790,30 +633,29 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
 
     try {
       if (isCode) {
-        await client.streamCodingAgent(activeCanvasId, {
+        await useAgentThreadsStore.getState().launch(activeCanvasId, "coding", {
           prompt,
           coding_agent: draft.selectedCodingAgent,
+          execution_location: draft.executionLocation,
           transport: codingOptions.transport,
           model: codingModel || undefined,
           permission_mode: codingOptions.permission,
           allow_dangerous_auto: Boolean(
-            codingAgent?.supports_dangerous_auto && codingOptions.permission === "auto" && draft.allowDangerousAuto
+            codingOptions.transport !== "app-server" && codingAgent?.supports_dangerous_auto && codingOptions.permission === "auto" && draft.allowDangerousAuto
           ),
           focused_node_id: draft.focusedCodingNodeId ?? focusedNodeId,
           working_budget: DEFAULT_WORKING_BUDGET,
-        }, onEvent, streamAbort.signal);
+        }, onEvent);
       } else {
-        await client.streamAgent(activeCanvasId, {
+        await useAgentThreadsStore.getState().launch(activeCanvasId, "coding", {
           prompt,
-          provider: selectedProvider,
-          model,
+          coding_agent: draft.selectedCodingAgent,
+          transport: codingOptions.transport,
           working_budget: DEFAULT_WORKING_BUDGET,
-          max_steps: opts?.maxSteps,
-          permission_mode: draft.permissionMode,
-          include_history: true,
-          history_since: draft.historySinceByCanvas[activeCanvasId] ?? null,
+          permission_mode: "read-only",
+          execution_location: "direct",
           focused_node_id: focusedNodeId,
-        }, onEvent, streamAbort.signal);
+        }, onEvent);
       }
       if (isCurrentRun()) {
         if (get().runScope?.runId && !terminalSeen) {
@@ -838,8 +680,7 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
         pushToast(err instanceof Error ? err.message : String(err), "error");
       }
     } finally {
-      if (activeStream === stream) {
-        activeStream = null;
+      if (isCurrentRun()) {
         const currentCanvasId = useCanvasStore.getState().activeCanvasId;
         const moved = currentCanvasId !== activeCanvasId;
         set({
@@ -864,32 +705,35 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
   },
 
   cancelActiveRun: async () => {
-    const { pushToast, locale, workspace } = useWorkspaceStore.getState();
-    const client = activeStream?.client;
+    const { pushToast, locale, workspace, client } = useWorkspaceStore.getState();
+    const request = inspectorRequest;
     const scope = get().runScope;
     if (!client || !scope?.runId || scope.workspaceDir !== (workspace?.workspace_dir ?? null)) return;
     try {
       await client.cancelAgentRun(scope.runId);
+      if (request !== inspectorRequest) return;
       pushToast(locale === "zh" ? "正在取消运行…" : "Cancelling run…", "info");
     } catch (err) {
+      if (request !== inspectorRequest) return;
       pushToast(err instanceof Error ? err.message : String(err), "error");
     }
   },
 
   respondApproval: async (approved, reason = "", approveAllInRun = false) => {
-    const { pushToast, locale, workspace } = useWorkspaceStore.getState();
-    const client = activeStream?.client;
+    const { pushToast, locale, workspace, client } = useWorkspaceStore.getState();
+    const request = inspectorRequest;
     const { pendingApproval: pending, runScope } = get();
     if (!client || !pending || runScope?.runId !== pending.run_id ||
         runScope.workspaceDir !== (workspace?.workspace_dir ?? null)) return;
     try {
-      await client.approveAgentTool(pending.run_id, {
+      await useAgentThreadsStore.getState().approve(pending.run_id, {
         approval_id: pending.approval_id,
         approved,
         reason,
         approve_all_in_run: approveAllInRun,
       });
       if (get().pendingApproval === pending) set({ pendingApproval: null, approvalDraftEdits: null });
+      if (request !== inspectorRequest) return;
       pushToast(
         approved
           ? approveAllInRun
@@ -905,6 +749,7 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
         "info"
       );
     } catch (err) {
+      if (request !== inspectorRequest) return;
       pushToast(err instanceof Error ? err.message : String(err), "error");
     }
   },
@@ -912,18 +757,19 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
   setApprovalDraftEdits: (approvalDraftEdits) => set({ approvalDraftEdits }),
 
   answerQuestion: async (answers, skipped = false) => {
-    const { pushToast, locale, workspace } = useWorkspaceStore.getState();
-    const client = activeStream?.client;
+    const { pushToast, locale, workspace, client } = useWorkspaceStore.getState();
+    const request = inspectorRequest;
     const { pendingQuestion: pending, runScope } = get();
     if (!client || !pending || runScope?.runId !== pending.run_id ||
         runScope.workspaceDir !== (workspace?.workspace_dir ?? null)) return;
     try {
-      await client.answerAgentQuestion(pending.run_id, {
+      await useAgentThreadsStore.getState().answer(pending.run_id, {
         question_id: pending.question_id,
         answers,
         skipped,
       });
       if (get().pendingQuestion === pending) set({ pendingQuestion: null });
+      if (request !== inspectorRequest) return;
       pushToast(
         skipped
           ? locale === "zh"
@@ -935,6 +781,7 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
         "info"
       );
     } catch (err) {
+      if (request !== inspectorRequest) return;
       pushToast(err instanceof Error ? err.message : String(err), "error");
     }
   },
@@ -942,7 +789,7 @@ export const useInspectorStore = create<InspectorState>((set, get) => ({
 
 useWorkspaceStore.subscribe((state, previous) => {
   const workspaceChanged = state.workspace?.workspace_dir !== previous.workspace?.workspace_dir;
-  if (workspaceChanged && previous.workspace) {
+  if ((workspaceChanged || state.client !== previous.client) && previous.workspace) {
     useInspectorStore.getState().resetForContextSwitch({ clearCorpus: true });
   }
   const bindingChanged =
@@ -964,7 +811,7 @@ useWorkspaceStore.subscribe((state, previous) => {
     return {
       selectedCodingAgent,
       ...(resetCodingOptions ? {
-        codingModel: "", codingTransport: "auto" as const, allowDangerousAuto: false,
+        executionLocation: "direct" as const, codingModel: "", codingTransport: "auto" as const, allowDangerousAuto: false,
       } : {}),
     };
   });
@@ -974,4 +821,46 @@ useCanvasStore.subscribe((state, previous) => {
   if (state.activeCanvasId !== previous.activeCanvasId) {
     useInspectorStore.getState().clearCanvasSession();
   }
+});
+
+// Project just one run into the existing inspector. Other sessions remain live in the thread store.
+type ThreadState = ReturnType<typeof useAgentThreadsStore.getState>;
+function projectRun(threads: ThreadState, previous?: ThreadState) {
+  const inspector = useInspectorStore.getState();
+  const { workspace, canvases, setRightSidebarOpen } = useWorkspaceStore.getState();
+  const scope = inspector.runScope;
+  if (!scope && useWorkspaceStore.getState().activePage !== "canvas") return;
+  const pending = Object.values(threads.inboxById);
+  const id = scope?.runId ?? (!inspector.agentRunning ? pending[0]?.run_id : null);
+  if (!id) return;
+  const run = threads.runsById[id];
+  if (!run || (previous && run === previous.runsById[id] && previous.inboxById === threads.inboxById)) return;
+  if (scope?.restored && (run.status !== "running" || run.disconnected)) {
+    useInspectorStore.setState({ agentRunning: false, runScope: null,
+      pendingApproval: null, pendingQuestion: null, approvalDraftEdits: null });
+    void inspector.loadCanvasRuns(run.canvasId);
+    return;
+  }
+  if (!scope && (run.status !== "running" || run.disconnected)) return;
+  if (!scope) {
+    useInspectorStore.setState({
+      agentRunning: true, activeRunPrompt: run.prompt, rightPanelMode: "agent",
+      runScope: { restored: true, runId: id, canvasId: run.canvasId,
+        canvasTitle: canvases.find(c => c.id === run.canvasId)?.title ?? run.canvasId,
+        workspaceDir: workspace?.workspace_dir ?? null, mode: run.mode === "coding" ? "code" : "architect" },
+    });
+    setRightSidebarOpen(true);
+  }
+  const approval = pending.find(item => item.run_id === id && item.kind === "approval");
+  const question = pending.find(item => item.run_id === id && item.kind === "question");
+  useInspectorStore.setState({
+    pendingApproval: approval?.kind === "approval" ? approval : null,
+    pendingQuestion: question?.kind === "question" ? question : null,
+    ...(!approval ? { approvalDraftEdits: null } : {}),
+    streamingText: run.streamingText, streamingReasoning: run.streamingReasoning, liveSteps: run.liveSteps,
+  });
+}
+useAgentThreadsStore.subscribe(projectRun);
+useInspectorStore.subscribe((current, previous) => {
+  if (previous.agentRunning && !current.agentRunning) projectRun(useAgentThreadsStore.getState());
 });

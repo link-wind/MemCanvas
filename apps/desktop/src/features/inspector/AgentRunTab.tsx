@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   ChevronRight,
   Copy,
-  Cpu,
   Eye,
   History,
   Loader2,
@@ -38,6 +37,7 @@ import {
 } from "./AgentTraceList";
 import { ApprovalReviewCard } from "./ApprovalReviewCard";
 import { CodeModeControls } from "./CodeModeControls";
+import { ExecutionLocationMenu } from "../agents/ExecutionLocationMenu";
 import { CodingSummaryCard } from "./CodingSummaryCard";
 import { MarkdownView } from "./MarkdownView";
 import { QuestionOptionCard } from "./QuestionOptionCard";
@@ -45,10 +45,6 @@ import { QuestionOptionCard } from "./QuestionOptionCard";
 export function AgentRunTab() {
   const locale = useWorkspaceStore((s) => s.locale);
   const client = useWorkspaceStore((s) => s.client);
-  const providers = useWorkspaceStore((s) => s.providers);
-  const selectedProvider = useWorkspaceStore((s) => s.selectedProvider);
-  const selectProvider = useWorkspaceStore((s) => s.selectProvider);
-  const models = useWorkspaceStore((s) => s.models);
   const pushToast = useWorkspaceStore((s) => s.pushToast);
   const gitBound = useWorkspaceStore((s) => Boolean(s.repoStatus?.bound && s.repoStatus.is_git_repo !== false));
   const codingAgents = useWorkspaceStore((s) => s.codingAgents);
@@ -63,7 +59,6 @@ export function AgentRunTab() {
   const expandCapsule = useCanvasStore((s) => s.expandCapsule);
   const upsertNode = useCanvasStore((s) => s.upsertNode);
 
-  const selectedModel = useInspectorStore((s) => s.selectedModel);
   const agentPrompt = useInspectorStore((s) => s.agentPrompt);
   const activeRunPrompt = useInspectorStore((s) => s.activeRunPrompt);
   const agentRunning = useInspectorStore((s) => s.agentRunning);
@@ -72,9 +67,9 @@ export function AgentRunTab() {
   const copilotMode = useInspectorStore((s) => s.copilotMode);
   const selectedCodingAgent = useInspectorStore((s) => s.selectedCodingAgent);
   const liveCodingSummary = useInspectorStore((s) => s.liveCodingSummary);
-  const permissionMode = useInspectorStore((s) => s.permissionMode);
   const codingPermissionMode = useInspectorStore((s) => s.codingPermissionMode);
   const setCodingPermissionMode = useInspectorStore((s) => s.setCodingPermissionMode);
+  const location = useInspectorStore((s) => s.executionLocation);
   const codingTransport = useInspectorStore((s) => s.codingTransport);
   const codingOptions = codingRunOptions(
     codingAgents.find((agent) => agent.id === selectedCodingAgent),
@@ -90,9 +85,7 @@ export function AgentRunTab() {
   const runHistory = useInspectorStore((s) => s.runHistory);
   const activeRunIndex = useInspectorStore((s) => s.activeRunIndex);
 
-  const setSelectedModel = useInspectorStore((s) => s.setSelectedModel);
   const setAgentPrompt = useInspectorStore((s) => s.setAgentPrompt);
-  const setPermissionMode = useInspectorStore((s) => s.setPermissionMode);
   const setCopilotMode = useInspectorStore((s) => s.setCopilotMode);
   const setRightPanelMode = useInspectorStore((s) => s.setRightPanelMode);
   const setActiveRunIndex = useInspectorStore((s) => s.setActiveRunIndex);
@@ -129,19 +122,6 @@ export function AgentRunTab() {
     }
   }, [activeCanvasId, loadCanvasRuns]);
 
-  const discoveredToolModels = useMemo(() => {
-    const toolCapable = models.filter((m) => m.tool_call);
-    return toolCapable.length > 0 ? toolCapable : models;
-  }, [models]);
-
-  useEffect(() => {
-    if (discoveredToolModels.length === 0) return;
-    const valid = discoveredToolModels.some((m) => m.id === selectedModel);
-    if (!selectedModel || !valid) {
-      setSelectedModel(discoveredToolModels[0].id);
-    }
-  }, [selectedModel, discoveredToolModels, setSelectedModel]);
-
   const activeNodes = useMemo(
     () => (detail ? detail.nodes.filter((n) => n.status !== "archived") : []),
     [detail]
@@ -163,7 +143,9 @@ export function AgentRunTab() {
     <CodingSummaryCard key={activeRecord?.id ?? activeRunId} summary={codingSummary} status={activeRecord?.status} />
   );
   const canRun = !agentRunning && Boolean(activeCanvasId && agentPrompt.trim()) &&
-    (!isCode || codingAgents.some((agent) => agent.id === selectedCodingAgent && agent.available));
+    codingAgents.some(agent => agent.id === selectedCodingAgent && agent.available &&
+      (gitBound || ["codex", "claude"].includes(agent.id)) &&
+      (isCode || agent.supported_permissions.includes("read-only")));
   const promptLabel = isCode ? (zh ? "编码任务" : "Coding task") : t.agentPlaceholder;
   const selectedNode = useMemo(
     () => activeNodes.find((n) => n.id === selectedNodeId) ?? null,
@@ -232,43 +214,6 @@ export function AgentRunTab() {
             },
           ],
     [locale]
-  );
-
-  const providerOptions = useMemo(
-    () =>
-      providers.map((p) => ({
-        value: p.name,
-        label: p.name,
-        description: p.configured
-          ? p.base_url
-          : locale === "zh"
-            ? "未配置密钥"
-            : "API key not set",
-      })),
-    [providers, locale]
-  );
-
-  const fallbackModelLabel =
-    selectedProvider === "openai"
-      ? "gpt-4o-mini"
-      : selectedProvider === "deepseek"
-        ? "deepseek-chat"
-        : "deepseek-v3.2";
-
-  const modelOptions = useMemo(
-    () =>
-      discoveredToolModels.length > 0
-        ? discoveredToolModels.slice(0, 25).map((m) => ({
-            value: m.id,
-            label: m.display_name || m.id,
-          }))
-        : [
-            {
-              value: selectedModel || fallbackModelLabel,
-              label: selectedModel || fallbackModelLabel,
-            },
-          ],
-    [discoveredToolModels, selectedModel, fallbackModelLabel]
   );
 
   const permissionOptions = useMemo(
@@ -343,12 +288,13 @@ export function AgentRunTab() {
       .filter(({ rec, idx }) => {
         const recSummary = rec.result.coding_summary ?? rec.result.cost?.coding_summary;
         const m = rec.mode ?? (recSummary ? "code" : "architect");
-        if (m !== targetMode) return false;
+        // Terminal records can land before the final workspace refresh ends the stream.
+        if (m !== targetMode || rec.id === activeRunId) return false;
         if (!agentRunning && !draftMode && idx === activeRunIndex) return false;
         return true;
       })
       .reverse();
-  }, [runHistory, isCode, agentRunning, draftMode, activeRunIndex]);
+  }, [runHistory, isCode, agentRunning, draftMode, activeRunIndex, activeRunId]);
 
   const liveStatusText = useMemo(() => {
     if (pendingQuestion) {
@@ -690,7 +636,7 @@ export function AgentRunTab() {
                 <div className="rounded-md border border-danger-border bg-danger-bg px-3.5 py-2.5 text-xs text-danger-ink">
                   {locale === "zh"
                     ? `请求失败：${activeRecord.result.terminated_reason || "请检查模型配置或稍后重试"}`
-                    : `Request failed: ${activeRecord.result.terminated_reason || "check provider settings and retry"}`}
+                    : `Request failed: ${activeRecord.result.terminated_reason || "check the local agent and retry"}`}
                 </div>
               ) : activeRecord.status === "running" ? (
                 <div className="flex items-center justify-between gap-2 rounded-md border border-border-subtle bg-surface-subtle px-3.5 py-2.5 text-xs text-ink-secondary">
@@ -803,35 +749,13 @@ export function AgentRunTab() {
           />
 
           {!isCode && !hasInteractiveSlot && (
-            <Disclosure
-              className="mb-2 text-xs text-ink-secondary"
-              summary={zh ? "模型选项" : "Model options"}
-              summaryClassName="w-fit rounded-sm px-1 py-1"
-            >
-              <fieldset disabled={agentRunning} className="m-0 flex min-w-0 flex-wrap gap-1.5 border-0 p-0 pt-1">
-                {providerOptions.length > 1 && (
-                  <SelectMenu
-                    ariaLabel={zh ? "服务商" : "Provider"}
-                    value={selectedProvider}
-                    options={providerOptions}
-                    onSelect={(next) => { setSelectedModel(""); void selectProvider(next); }}
-                    placement="top"
-                    size="xs"
-                    variant="subtle"
-                  />
-                )}
-                <SelectMenu
-                  ariaLabel={zh ? "模型" : "Model"}
-                  value={selectedModel || modelOptions[0]?.value}
-                  options={modelOptions}
-                  onSelect={setSelectedModel}
-                  placement="top"
-                  size="xs"
-                  variant="subtle"
-                  leadingIcon={<Cpu size={13} aria-hidden="true" />}
-                />
-              </fieldset>
-            </Disclosure>
+            <div className="flex flex-wrap items-center gap-1 text-xs text-ink-secondary">
+              <SelectMenu ariaLabel={zh ? "分析 Agent" : "Analysis agent"} placement="top" size="xs"
+                value={selectedCodingAgent} onSelect={useInspectorStore.getState().setSelectedCodingAgent}
+                options={codingAgents.map(a => ({value:a.id, label:a.name,
+                  disabled: agentRunning || !a.available || !a.supported_permissions.includes("read-only")}))} />
+              <span>{zh ? "只读分析" : "Read-only analysis"}</span>
+            </div>
           )}
 
           <div className="mt-2 flex items-center justify-between gap-2 border-t border-border-subtle pt-2">
@@ -848,19 +772,19 @@ export function AgentRunTab() {
                   ]}
                 />
               )}
-              <SelectMenu
+              {isCode && (
+                <ExecutionLocationMenu value={location}
+                  onSelect={(executionLocation) => useInspectorStore.setState({ executionLocation })} />
+              )}
+              {isCode && <SelectMenu
                 ariaLabel={zh ? "权限模式" : "Safety mode"}
-                value={isCode ? codingOptions.permission : permissionMode}
-                options={isCode ? permissionOptions.map((option) => ({
-                  ...option,
-                  disabled: !codingOptions.permissions.includes(option.value),
-                })) : permissionOptions}
-                onSelect={isCode ? setCodingPermissionMode : setPermissionMode}
-                placement="top"
-                align="end"
-                size="xs"
-                variant="subtle"
-              />
+                value={codingOptions.permission}
+                options={permissionOptions.map((option) => ({
+                  ...option, disabled: !codingOptions.permissions.includes(option.value),
+                }))}
+                onSelect={setCodingPermissionMode}
+                placement="top" align="end" size="xs" variant="subtle"
+              />}
             </fieldset>
 
             <button

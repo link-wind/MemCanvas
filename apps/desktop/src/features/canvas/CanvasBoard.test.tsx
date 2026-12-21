@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
-import type { Edge, Node } from "@xyflow/react";
+import type { Edge, Node, OnNodesChange } from "@xyflow/react";
 import type { CanvasDetailResponse, EdgeRelation, NodeZone } from "../../api/types";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import { CanvasBoard } from "./CanvasBoard";
@@ -9,10 +9,14 @@ import { computeAutoLayout, type PositionedPoint } from "./layout";
 import { panoramaFixture } from "./panoramaFixtures.testData";
 
 const captureNodes = vi.hoisted(() => vi.fn<(nodes: Node[]) => void>());
+const captureChanges = vi.hoisted(() => vi.fn<(onChange: OnNodesChange) => void>());
 const captureEdges = vi.hoisted(() => vi.fn<(edges: Edge[]) => void>());
 vi.mock("@xyflow/react", async (importOriginal) => ({
   ...await importOriginal<typeof import("@xyflow/react")>(),
-  ReactFlow: ({ nodes, edges }: { nodes: Node[]; edges: Edge[] }) => {
+  ReactFlow: ({ nodes, edges, onNodesChange }: {
+    nodes: Node[]; edges: Edge[]; onNodesChange: OnNodesChange;
+  }) => {
+    captureChanges(onNodesChange);
     captureNodes(nodes);
     captureEdges(edges);
     return null;
@@ -186,4 +190,17 @@ it("keeps the outer edge anchored, restores layered coordinates and never saves 
   expect(captureEdges.mock.lastCall![0]).toHaveLength(1);
   expect(saveViewStates).not.toHaveBeenCalled();
   expect(computeAutoLayout).not.toHaveBeenCalled();
+});
+
+it("keeps measured dimensions when an unchanged card is rebuilt after a view-state save", () => {
+  renderGraph([["app", "entry", 0, 0]], []);
+  const dimensions = { width: 280, height: 94 };
+  act(() => captureChanges.mock.lastCall![0]([{ type: "dimensions", id: "app", dimensions }]));
+  const detail = useCanvasStore.getState().detail!;
+  act(() => useCanvasStore.setState({
+    detail: { ...detail, view_states: detail.view_states.map(v => ({ ...v, x: 300 })) },
+  }));
+  expect(captureNodes.mock.lastCall![0][0]).toMatchObject({
+    position: { x: 300, y: 0 }, measured: dimensions,
+  });
 });

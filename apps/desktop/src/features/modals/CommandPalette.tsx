@@ -230,7 +230,10 @@ export function CommandPalette() {
       label: c.title,
       group: t.canvases,
       searchText: c.description.toLowerCase(),
-      run: () => void selectCanvas(c.id),
+      run: () => {
+        useWorkspaceStore.getState().showDeskTool("canvas");
+        if (useCanvasStore.getState().activeCanvasId !== c.id) void selectCanvas(c.id);
+      },
     }));
 
     const currentCanvas = detail ? [{
@@ -311,6 +314,10 @@ export function CommandPalette() {
 
   const activate = (item: PaletteItem) => {
     close();
+    if (item.id.startsWith("node-") || [
+      "act-new-node", "act-impact", "act-tab-agent", "act-ai-context", "act-tab-assets",
+      "act-pack", "act-minimap", "act-exit-replay", "act-sync-drift",
+    ].includes(item.id)) useWorkspaceStore.getState().showDeskTool("canvas");
     item.run();
   };
 

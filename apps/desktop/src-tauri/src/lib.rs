@@ -140,6 +140,15 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(SidecarState::default())
+        .setup(|app| {
+            // Start Python while the webview loads. The first IPC request shares
+            // the same locked startup and receives its connection or cached error.
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let _ = handle.state::<SidecarState>().connection();
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_server_connection,
             restart_sidecar,

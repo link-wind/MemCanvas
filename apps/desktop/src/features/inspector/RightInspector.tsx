@@ -12,7 +12,7 @@ import { AgentRunTab } from "./AgentRunTab";
 import { ContextInspectorTab } from "./ContextInspectorTab";
 import { NodeInspectorTab } from "./NodeInspectorTab";
 
-export function RightInspector() {
+export function RightInspector({ embedded = false }: { embedded?: boolean }) {
   const locale = useWorkspaceStore((s) => s.locale);
   const rightSidebarOpen = useWorkspaceStore((s) => s.rightSidebarOpen);
   const rightSidebarWidth = useWorkspaceStore((s) => s.rightSidebarWidth);
@@ -23,7 +23,7 @@ export function RightInspector() {
   const rightPanelMode = useInspectorStore((s) => s.rightPanelMode);
   const agentRunning = useInspectorStore((s) => s.agentRunning);
 
-  if (!rightSidebarOpen || (!detail && !agentRunning)) return null;
+  if ((!embedded && !rightSidebarOpen) || (!detail && !agentRunning)) return null;
 
   const showContextInspector = rightPanelMode === "context" && Boolean(detail);
   const showNodeDetails = !showContextInspector && Boolean(selectedNodeId) && rightPanelMode === "auto";
@@ -43,7 +43,7 @@ export function RightInspector() {
 
   return (
     <>
-      <ResizeHandle
+      {!embedded && <ResizeHandle
         ariaLabel={locale === "zh" ? "调整右侧面板宽度（双击还原）" : "Resize right panel (double-click to reset)"}
         value={rightSidebarWidth}
         min={MIN_RIGHT_SIDEBAR_WIDTH}
@@ -51,10 +51,10 @@ export function RightInspector() {
         direction={-1}
         onResize={setRightSidebarWidth}
         onReset={resetRightSidebarWidth}
-      />
+      />}
       <aside
         aria-label={panelLabel}
-        style={{ width: `${rightSidebarWidth}px` }}
+        style={embedded ? undefined : { width: `${rightSidebarWidth}px` }}
         className="flex shrink-0 flex-col overflow-hidden border-l border-border-subtle bg-surface"
       >
         <motion.div
@@ -67,7 +67,7 @@ export function RightInspector() {
           {showContextInspector ? (
             <ContextInspectorTab />
           ) : showNodeDetails ? (
-            <NodeInspectorTab />
+            <NodeInspectorTab embedded={embedded} />
           ) : (
             <AgentRunTab />
           )}

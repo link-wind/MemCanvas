@@ -1,3 +1,4 @@
+import { isCanvasVisible } from "../../stores/useWorkspaceStore";
 import {
   ChevronLeft,
   ChevronRight,
@@ -87,6 +88,7 @@ export function CanvasTimelineBar({
   useEffect(() => {
     if (!isReplay) return;
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (!isCanvasVisible()) return;
       if (
         e.defaultPrevented ||
         isImeComposing(e) ||

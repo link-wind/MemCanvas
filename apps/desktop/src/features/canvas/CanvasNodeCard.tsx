@@ -1,3 +1,5 @@
+import { useAgentThreadsStore } from "../../stores/useAgentThreadsStore";
+import { createThread } from "../agents/dispatch";
 import {
   Handle,
   NodeToolbar,
@@ -206,6 +208,10 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected, dra
     onDropFileOnNode,
   } = data as CanvasFlowNodeData;
 
+  const activeRuns = useAgentThreadsStore(s => Object.keys(s.activeRunBySession).filter(id => {
+    const session = s.sessionsById[id];
+    return session?.canvas_id === node.canvas_id && session.bound_node_ids.includes(node.id);
+  }).length);
   const isHoverLinked = useCanvasStore((s) => s.hoveredNodeId === node.id);
   const [dragOver, setDragOver] = useState(false);
   const t = TRANSLATIONS[locale || "zh"];
@@ -378,6 +384,10 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected, dra
               <span>{locale === "zh" ? "连线" : "Link"}</span>
             </button>
           )}
+          <button type="button" className="h-7 rounded-full px-2 text-xs font-medium text-accent-link hover:bg-surface-active"
+            onClick={e => { e.stopPropagation(); void createThread(node); }}>
+            {locale === "zh" ? "派发" : "Dispatch"}
+          </button>
           {onAskAgentAboutNode && (
             <button
               type="button"
@@ -461,6 +471,8 @@ export const CanvasNodeCard = memo(function CanvasNodeCard({ data, selected, dra
         )}
       >
         <span className="inline-flex min-w-0 items-center gap-1.5 font-mono font-semibold uppercase tracking-[0.03em]">
+          {activeRuns > 0 && <span className="rounded-full bg-module-bg px-1.5 text-module-ink"
+            title={locale === "zh" ? "运行中" : "Running"}>● {activeRuns}</span>}
           <KindIcon kind={node.kind} isExternal={isExternalService} />
           <span className="truncate">
             {isCapsule
