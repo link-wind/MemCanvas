@@ -37,7 +37,8 @@ class Item(Strict):
     depends_on:list[str]=Field(default_factory=list,validation_alias=AliasChoices(
         "depends_on","depends_on_item_keys","depends_on_item_ids"))
     node_refs:list[str|dict]=[]
-    executor:CodingAgentId="codex"
+    executor:CodingAgentId=Field("codex", validation_alias=AliasChoices("executor","coding_agent"))
+    reasoning_effort:str|None=None
     transport:Literal["auto","app-server","stream-json"]="auto"
     provider:str=""
     model:str=""
@@ -89,6 +90,7 @@ class Proposal(Strict):
     title:str=""
 
 class Model(Strict):
+    reasoning_effort:str|None=None
     model:str=""
     coding_agent:Planner
     context_digest:str|None=None

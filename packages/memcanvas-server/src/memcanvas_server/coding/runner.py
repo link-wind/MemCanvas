@@ -8,7 +8,6 @@ import os
 import signal
 import subprocess
 import time
-import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing, suppress
 from datetime import UTC, datetime
@@ -30,7 +29,8 @@ from memcanvas_server.coding.checkout import ExecutionEnv, collect_execution_dif
 from memcanvas_server.coding.codex_app_server import CodexAppServer
 from memcanvas_server.coding.packet import CodingTaskPacket
 
-from .events import _stream_json_output
+from .dialects.claude_session import ClaudeSession, UnsupportedControl
+from .events import _stderr_tail, _stream_json_output, _write_stdin
 from .output import _Output
 
 _PROCESS_GROUPS: set[int] = set()
@@ -56,26 +56,6 @@ def _kill_remaining_process_groups() -> None:
                 _kill_windows_tree(pid)
             else:
                 os.killpg(pid, signal.SIGKILL)
-
-
-async def _write_stdin(writer: asyncio.StreamWriter, payload: str | None) -> None:
-    try:
-        if payload is not None:
-            writer.write(payload.encode("utf-8"))
-            await writer.drain()
-    except (BrokenPipeError, ConnectionResetError):
-        pass
-    finally:
-        writer.close()
-        with suppress(BrokenPipeError, ConnectionResetError):
-            await writer.wait_closed()
-
-
-async def _stderr_tail(reader: asyncio.StreamReader) -> str:
-    tail = b""
-    while chunk := await reader.read(4096):
-        tail = (tail + chunk)[-16384:]
-    return tail.decode("utf-8", errors="replace")[-4096:]
 
 
 async def _signal_group(pid: int, sig: int) -> None:
@@ -165,13 +145,16 @@ async def stream_coding_run(
     external_session_id: str | None = None,
     transport: Literal["stream-json", "acp", "app-server"] = "stream-json",
     codex: CodexAppServer | None = None,
+    claude: ClaudeSession | None = None,
+    interactions=None,
+    record_models=None,
+    reasoning_effort: str | None = None,
     on_process: Callable[[asyncio.subprocess.Process], None] | None = None,
     model: str | None = None,
     acp_prompt: str | None = None,
     permission_mode: PermissionMode = "ask",
 ) -> AsyncIterator[AgentEvent]:
     run_id = env.run_id
-    context = packet.compiled_context
     started_at = datetime.now(UTC).isoformat()
     clock = time.monotonic()
     output = _Output(run_id, on_span)
@@ -183,43 +166,30 @@ async def stream_coding_run(
     process: asyncio.subprocess.Process | None = None
     exit_code: int | None = None
 
-    yield AgentEvent(
-        run_id=run_id,
-        event_type="run.started",
-        payload={
-            "canvas_id": packet.canvas_id,
-            "coding_agent": adapter.id,
-            "checkout_id": env.checkout_id,
-            "workdir": str(env.workdir),
-            "transport": transport,
-        },
-    )
-    step_metadata = {
-        "compiled_tokens": context.estimated_tokens,
-        "token_budget": context.token_budget,
-        "expansion_hint_count": len(context.expansion_hints),
-        "omitted_ref_count": len(context.omitted_refs),
-        "injected_caveat_count": len(packet.caveats),
-        "packet_budget": packet.budget.model_dump(),
-    }
-    on_span(
-        AgentSpanRecord(
-            id=uuid.uuid4().hex,
-            run_id=run_id,
-            step=1,
-            span_type="compile",
-            name="build_coding_task_packet",
-            started_at=started_at,
-            token_out=packet.budget.rendered_tokens,
-            attributes=step_metadata,
-        )
-    )
-    yield AgentEvent(run_id=run_id, event_type="step.started", step=1, payload=step_metadata)
+    if transport != adapter.capabilities.effort_transport:
+        reasoning_effort = None
+    elif claude:
+        reasoning_effort = claude.reasoning_effort = claude.supported_effort(reasoning_effort)
+    for event in output.started(
+        adapter, env, packet, transport, started_at, model, reasoning_effort
+    ):
+        yield event
 
-    if not cancel_event.is_set():
+    for control in [claude, None] if claude else [None]:
+        if cancel_event.is_set():
+            break
+        if claude and claude.fallback:
+            yield AgentEvent(
+                run_id=run_id,
+                event_type="llm.delta",
+                step=1,
+                payload={"content": "", "reasoning": claude.fallback},
+            )
+        process = None
+        command = control.command(argv, reasoning_effort=reasoning_effort) if control else argv
         spawn = asyncio.create_task(
             asyncio.create_subprocess_exec(
-                *argv,
+                *command,
                 cwd=str(env.workdir),
                 env=adapter.process_env(checkout_environment()),
                 stdin=asyncio.subprocess.PIPE,
@@ -238,15 +208,22 @@ async def stream_coding_run(
             with suppress(OSError, ValueError):
                 process = await spawn
         except (OSError, ValueError) as exc:
+            if control:
+                control.fallback = "Claude control launch failed. Using one-way stream-json."
+                continue
             error = str(exc)
-
-    if process is not None:
+            break
+        if process is None:
+            break
         if on_process is not None:
             on_process(process)
         _PROCESS_GROUPS.add(process.pid)
         assert process.stdout is not None and process.stderr is not None
         assert process.stdin is not None
-        stderr_task = asyncio.create_task(_stderr_tail(process.stderr))
+        auth_failure = asyncio.get_running_loop().create_future()
+        stderr_task = asyncio.create_task(
+            _stderr_tail(process.stderr, adapter.login_error, auth_failure)
+        )
         stdin_task = None
         if transport == "app-server":
             assert codex is not None
@@ -257,6 +234,7 @@ async def stream_coding_run(
                 resume=external_session_id,
                 permission=permission_mode,
                 model=model,
+                reasoning_effort=reasoning_effort,
             )
         elif transport == "acp":
             items = run_acp_session(
@@ -266,6 +244,14 @@ async def stream_coding_run(
                 permission_mode=permission_mode,
                 cancel_event=cancel_event,
                 resume_session_id=external_session_id,
+                interactions=interactions,
+                record_models=record_models,
+                auth_failure=auth_failure,
+                login_error=adapter.login_error,
+            )
+        elif control:
+            items = control.events(
+                process, packet.rendered_prompt, permission_mode, model, external_session_id
             )
         else:
             stdin_task = asyncio.create_task(_write_stdin(process.stdin, stdin_payload))
@@ -278,6 +264,12 @@ async def stream_coding_run(
         except asyncio.CancelledError:
             cancelled = True
             cancel_event.set()
+        except UnsupportedControl:
+            control.fallback = (
+                "Claude control unavailable. Using one-way stream-json without "
+                "approvals, questions or steering."
+            )
+            continue
         except Exception as exc:
             error = str(exc)
         finally:
@@ -287,7 +279,9 @@ async def stream_coding_run(
                     process,
                     stdin_task,
                     stderr_task,
-                    graceful=transport != "stream-json" and not cancel_event.is_set() and not error,
+                    graceful=(transport != "stream-json" or bool(control and not control.fallback))
+                    and not cancel_event.is_set()
+                    and not error,
                 )
             )
             try:
@@ -296,11 +290,19 @@ async def stream_coding_run(
                 cancel_event.set()
                 stderr_tail = await finish
             exit_code = process.returncode
+        if auth_failure.done():
+            error = auth_failure.result()
+        break
     cancelled = cancelled or cancel_event.is_set()
     if not cancelled:
         error = error or output.terminal_error
         # ACP reports completion via the prompt response, then the server is shut down.
-        if not error and transport == "stream-json" and exit_code not in {None, 0}:
+        if (
+            not error
+            and transport == "stream-json"
+            and (not claude or claude.fallback)
+            and exit_code not in {None, 0}
+        ):
             error = output.error or f"{adapter.name} exited with code {exit_code}."
     for event in output.finish_pending(
         "Run cancelled." if cancelled else "The CLI did not return a tool result."
@@ -351,6 +353,7 @@ async def stream_coding_run(
         env=env,
         transport=transport,
         codex=codex,
+        claude=claude,
         diff=diff,
         drift_report=drift_report,
         started_at=started_at,

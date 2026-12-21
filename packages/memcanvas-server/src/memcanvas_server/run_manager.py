@@ -7,10 +7,12 @@ from typing import TYPE_CHECKING
 
 from memcanvas.runtime import AgentEvent
 
+from memcanvas_server.coding.catalog import AgentModelCatalog
 from memcanvas_server.coding.worktree import create_worktree
 
 from .runtime.launch import launch
 from .runtime.session_runtime import ActiveRun, SessionRuntime
+from .runtime.turn_queue import TurnQueue
 
 if TYPE_CHECKING:
     from memcanvas_server.state import ServerState
@@ -20,6 +22,25 @@ class RunManager(SessionRuntime):
     def __init__(self, state: ServerState) -> None:
         super().__init__()
         self._state = state
+        self.catalog = AgentModelCatalog()
+        self.turn_queue = TurnQueue(state, self)
+
+    def cancel_all_runs(self, *, clear_finished=False):
+        if clear_finished:
+            self.turn_queue.clear()
+        return super().cancel_all_runs(clear_finished=clear_finished)
+
+    def _finish(self, active: ActiveRun) -> None:
+        current = self._active.get(active.run_id) is active
+        super()._finish(active)
+        if current:
+            status = "cancelled" if active.cancel_event.is_set() else active.terminal_status
+            self.turn_queue.finished(active.session_id, status)
+
+    async def stop_workspace_runs(self) -> None:
+        self.turn_queue.clear()
+        await super().stop_workspace_runs()
+        await self.catalog.close()
 
     def start_coding_run(self, **options) -> str:
         return launch(self, self._state, create_worktree, **options)
@@ -44,6 +65,8 @@ class RunManager(SessionRuntime):
             from .orchestration.relay import close_live
 
             close_live(self._state, active.run_id, event.payload.get("interaction_id"))
+        if event.event_type in {"run.completed", "run.failed", "run.cancelled"}:
+            active.terminal_status = event.event_type.removeprefix("run.")
         self._record_event(active, event)
         # Mirror high-level agent lifecycle events onto the shared WebSocket hub.
         if event.event_type != "llm.delta":

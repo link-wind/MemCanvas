@@ -21,6 +21,7 @@ from memcanvas_server.coding.checkout import (
     lock_repository,
 )
 from memcanvas_server.coding.codex_app_server import CodexAppServer
+from memcanvas_server.coding.dialects.claude_session import ClaudeSession
 from memcanvas_server.coding.driver import DriverCapabilities
 
 
@@ -39,13 +40,20 @@ class ActiveRun:
     event_log: list[tuple[int, AgentEvent]] = field(default_factory=list)
     next_seq: int = 0
     done: bool = False
+    terminal_status: str = "failed"
     diff_baselines: dict[str, bytes] = field(default_factory=dict, repr=False)
     coordinated: bool = False
     coordination_task_id: str | None = None
     codex: CodexAppServer | None = None
+    claude: ClaudeSession | None = None
+
     task: asyncio.Task[None] | None = None
     process: asyncio.subprocess.Process | None = field(default=None, repr=False)
     capabilities: DriverCapabilities = field(default_factory=DriverCapabilities)
+
+    @property
+    def turn(self):
+        return self.codex or self.claude
 
     def attach_process(self, process: asyncio.subprocess.Process) -> None:
         self.process = process
@@ -154,23 +162,31 @@ class SessionRuntime:
 
     def codex_turn(self, run_id: str) -> dict[str, Any] | None:
         active = self._active.get(run_id)
-        if not active or active.done or not active.codex or not active.codex.ready:
+        if not active or active.done or not active.turn or not active.turn.ready:
             return None
-        return active.codex.snapshot()
+        return active.turn.snapshot()
 
-    async def steer_codex(self, run_id: str, session_id: str, turn_id: str, text: str):
+    def active_for_session(self, sid: str) -> ActiveRun | None:
+        return next((r for r in self._active.values() if not r.done and r.session_id == sid), None)
+
+    async def steer(self, run_id: str, session_id: str, turn_id: str, text: str):
         active = self._active.get(run_id)
+        if not active or active.done or active.session_id != session_id:
+            raise ValueError("No matching active session")
+        turn = active.turn
         if (
-            not active
-            or not active.capabilities.steering
-            or active.done
-            or active.session_id != session_id
-            or not active.codex
-            or active.codex.turn_id != turn_id
-            or not text.strip()
+            not active.capabilities.steering
+            or not turn
+            or not turn.ready
+            or not turn.allow_steer
+            or active.cancel_event.is_set()
         ):
-            raise ValueError("No matching active Codex turn")
-        await active.codex.steer(text.strip())
+            raise ValueError("Live steering is unavailable for this turn. Queue the message instead.")
+        if turn.turn_id != turn_id or not text.strip():
+            raise ValueError("No matching active turn or empty input")
+        await turn.steer(text.strip())
+
+    steer_codex = steer  # Compatibility for callers using the original Codex API.
 
     def pending_questions(self, run_id: str) -> list[dict[str, Any]]:
         active = self._active.get(run_id)
@@ -255,7 +271,7 @@ class SessionRuntime:
         fut = active.pending_approvals.get(approval_id)
         if fut is None or fut.done():
             return False
-        if active.codex and (approve_all_in_run or active.cancel_event.is_set()):
+        if active.capabilities.approvals and (approve_all_in_run or active.cancel_event.is_set()):
             return False
         active.pending_approval_meta.pop(approval_id, None)
         fut.set_result(
@@ -288,7 +304,7 @@ class SessionRuntime:
         fut = active.pending_questions.get(question_id)
         if fut is None or fut.done():
             return False
-        if active.codex:
+        if active.turn:
             if active.cancel_event.is_set():
                 return False
             questions = active.pending_question_meta[question_id]["questions"]
@@ -296,6 +312,7 @@ class SessionRuntime:
                 len(answers) != len(questions)
                 or any(
                     row.get("question") != q["question"]
+                    or not isinstance(row.get("other_text", ""), (str, type(None)))
                     or not isinstance(row.get("selected", []), list)
                     or not all(isinstance(v, str) for v in row.get("selected", []))
                     for row, q in zip(answers, questions, strict=True)

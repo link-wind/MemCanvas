@@ -52,11 +52,13 @@ class CodexAppServer:
         self.accepted: list[str] = []
         self.ready = False
         self.model = ""
+        self.reasoning_effort = None
 
     def snapshot(self) -> Frame:
         return dict(
             turn_id=self.turn_id,
             model=self.model,
+            reasoning_effort=self.reasoning_effort,
             can_steer=self.allow_steer,
             permission_mode=self.permission,
             execution_location=self.location,
@@ -200,9 +202,15 @@ class CodexAppServer:
             {
                 "threadId": self.thread_id,
                 "input": [{"type": "text", "text": prompt}],
+                **({"effort": self.reasoning_effort} if self.reasoning_effort else {}),
             },
         )
         self.turn_id = turn["turn"]["id"]
+        self.reasoning_effort = (
+            turn["turn"].get("reasoningEffort") or turn["turn"].get("effort")
+            or turn.get("reasoningEffort") or turn.get("effort")
+            or self.reasoning_effort or result.get("reasoningEffort")
+        )
         if not self.turn_id:
             raise ValueError("Missing Codex turn id")
         self.ready = True
@@ -274,8 +282,10 @@ class CodexAppServer:
         resume: str | None,
         permission: PermissionMode,
         model: str | None,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[NormalizedStreamEvent]:
         self.reader, self.writer = process.stdout, process.stdin
+        self.reasoning_effort = reasoning_effort
         self.permission = permission
         self.cwd = cwd.resolve()
         self.stop = asyncio.create_task(self.active.cancel_event.wait())
@@ -302,6 +312,9 @@ class CodexAppServer:
                     continue
                 if method == "turn/completed" and p["turn"]["id"] == self.turn_id:
                     turn = p["turn"]
+                    self.reasoning_effort = (
+                        turn.get("reasoningEffort") or turn.get("effort") or self.reasoning_effort
+                    )
                     if turn["status"] == "interrupted":
                         self.active.cancel_event.set()
                     elif turn["status"] != "completed":

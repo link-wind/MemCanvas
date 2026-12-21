@@ -17,6 +17,7 @@ from memcanvas_server.coding.checkout import (
     prepare_execution_env,
 )
 from memcanvas_server.coding.driver import AgentDriver
+from memcanvas_server.coding.interactions import Interactions
 from memcanvas_server.coding.packet import CodingTaskPacket, build_coding_task_packet
 from memcanvas_server.coding.runner import stream_coding_run
 from memcanvas_server.coding.worktree import check_prerequisites
@@ -122,16 +123,23 @@ async def execute_run(
                         session.id, external_session=dict(session.external_session)
                     )
 
-            def on_codex_event(event: AgentEvent) -> None:
-                if event.event_type == "coding.turn_ready" and active.codex:
-                    remember_thread(active.codex.thread_id)
+            def on_peer_event(event: AgentEvent) -> None:
+                if event.event_type == "coding.turn_ready" and active.turn:
+                    remember_thread(active.turn.thread_id)
                 runtime._dispatch(active, event)
+
+            interactions = Interactions(
+                active, on_peer_event, follow_up=bool(follow_up_of_attempt_id)
+            )
+
+            def record_models(frame):
+                runtime.catalog.record_live_models(adapter, frame)
 
             async def execute(packet, resume):
                 if effective_transport == "app-server":
                     argv = adapter.start_peer(
                         active,
-                        on_codex_event,
+                        on_peer_event,
                         location=execution_location,
                         follow_up=bool(follow_up_of_attempt_id),
                     )
@@ -141,9 +149,14 @@ async def execute_run(
                         env.workdir,
                         permission_mode=permission_mode,
                         allow_dangerous_auto=allow_dangerous_auto,
+                        **adapter.acp_launch_options(model, resume),
                     )
                     stdin_payload = None
                 else:
+                    if adapter.control_session:
+                        active.claude = adapter.control_session(
+                            interactions, execution_location, record_models
+                        )
                     argv, stdin_payload = adapter.build_command(
                         env.workdir,
                         packet.rendered_prompt,
@@ -169,7 +182,11 @@ async def execute_run(
                     on_span=ws.runs.record_span,
                     external_session_id=resume,
                     transport=effective_transport,
+                    reasoning_effort=config["reasoning_effort"],
                     codex=active.codex,
+                    claude=active.claude,
+                    interactions=interactions,
+                    record_models=record_models,
                     model=model,
                     acp_prompt=packet.rendered_prompt if effective_transport == "acp" else None,
                     permission_mode=permission_mode,
@@ -184,7 +201,7 @@ async def execute_run(
                                 and event.event_type == "run.failed"
                                 and not active.cancel_event.is_set()
                                 and not result["final_answer"]
-                                and not (active.codex and active.codex.turn_id)
+                                and not (active.turn and active.turn.turn_id)
                                 and not result["cost"].get("tool_calls")
                             ):
                                 return False
@@ -248,6 +265,7 @@ async def execute_run(
         )
     finally:
         active.codex = None
+        active.claude = None
         try:
             run_rec = ws.runs.get_run(run_id)
             if run_rec.checkout_id:

@@ -13,7 +13,7 @@ from memcanvas.domain.models import (
     NodeProgress,
     NodeStatus,
 )
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 
 from memcanvas_server.coding.adapters import CodingAgentId, CodingTransport, PermissionMode
 
@@ -248,15 +248,22 @@ class ExpandCapsuleRequest(BaseModel):
 
 
 class SessionCreate(BaseModel):
+    bot_id: str | None = None
+    reasoning_effort: str | None = None
     title: str = ""
-    executor: CodingAgentId | None = None
+    executor: CodingAgentId | None = Field(
+        None, validation_alias=AliasChoices("executor", "coding_agent")
+    )
     model: str = ""
     bound_node_ids: list[str] = Field(default_factory=list)
 
 
 class SessionPatch(BaseModel):
+    reasoning_effort: str | None = None
     title: str | None = None
-    executor: CodingAgentId | None = None
+    executor: CodingAgentId | None = Field(
+        None, validation_alias=AliasChoices("executor", "coding_agent")
+    )
     model: str | None = None
     bound_node_ids: list[str] | None = None
     archived: bool | None = None
@@ -267,6 +274,7 @@ class DiscardCheckoutRequest(BaseModel):
 
 
 class CodingRunRequest(BaseModel):
+    reasoning_effort: str | None = None
     prompt: str = Field(min_length=1)
     coding_agent: CodingAgentId | None = None
     execution_location: Literal["direct", "worktree"] = "direct"

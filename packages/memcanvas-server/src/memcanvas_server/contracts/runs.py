@@ -39,6 +39,8 @@ class CodingSummaryCandidateDrift(TypedDict):
 
 
 class CodingPacketBudget(TypedDict):
+    context_window: NotRequired[int]
+    context_tokens: NotRequired[int]
     context_budget: int
     rendered_tokens: int
     compiled_context_tokens: int
@@ -67,7 +69,10 @@ class CodingSummaryDriftReport(TypedDict):
 
 
 class CodingSummary(TypedDict):
+    reasoning_effort: NotRequired[str | None]
     changed_file_stats: NotRequired[list[ChangedFileStat]]
+    usage: NotRequired[dict[str, int]]
+    control_fallback: NotRequired[str]
     turn_id: NotRequired[str]
     resolved_model: NotRequired[str]
     accepted_inputs: NotRequired[list[str]]

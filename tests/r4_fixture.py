@@ -33,9 +33,15 @@ def hashes(path):
             "SELECT name FROM sqlite_master WHERE type='table' AND name!='projects' ORDER BY name"
         ).fetchall()
         result = {}
+        # Hash every original column. C1 tests separately verify new fields start NULL.
+        added = {
+            "agent_sessions": {"reasoning_effort"},
+            "plan_items": {"reasoning_effort"},
+            "workbench_bots": {"default_agent", "default_model", "default_effort"},
+        }
         for (table,) in tables:
             columns = ",".join(f'"{r[1]}"' for r in db.execute(f'PRAGMA table_info("{table}")')
-                               if r[1] != "project_id")
+                               if r[1] != "project_id" and r[1] not in added.get(table, ()))
             result[table] = sorted(hashlib.sha256(json.dumps(
                 row, default=bytes.hex, ensure_ascii=False).encode()).hexdigest()
                 for row in db.execute(f'SELECT {columns} FROM "{table}"'))

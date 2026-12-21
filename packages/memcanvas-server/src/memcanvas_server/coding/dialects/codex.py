@@ -131,6 +131,7 @@ async def _codex(process: asyncio.subprocess.Process) -> dict[str, Any]:
 
 class CodexAdapter(AgentDriver):
     capabilities = DriverCapabilities(
+        effort_transport="app-server",
         native_resume=True,
         account_probe=True,
         folder_read_only=True,

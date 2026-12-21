@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from contextlib import suppress
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field
@@ -155,3 +156,27 @@ async def _stream_json_output(
         cancel_task.cancel()
         read_task.cancel()
         await asyncio.gather(read_task, cancel_task, return_exceptions=True)
+
+
+async def _write_stdin(writer: asyncio.StreamWriter, payload: str | None) -> None:
+    try:
+        if payload is not None:
+            writer.write(payload.encode("utf-8"))
+            await writer.drain()
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+    finally:
+        writer.close()
+        with suppress(BrokenPipeError, ConnectionResetError):
+            await writer.wait_closed()
+
+
+async def _stderr_tail(reader: asyncio.StreamReader, login_error, auth_failure) -> str:
+    tail = b""
+    while chunk := await reader.read(4096):
+        tail = (tail + chunk)[-16384:]
+        if not auth_failure.done() and (reason := login_error(tail.decode(errors="replace"))):
+            auth_failure.set_result(reason)
+    if auth_failure.done():
+        return auth_failure.result()
+    return tail.decode("utf-8", errors="replace")[-4096:]

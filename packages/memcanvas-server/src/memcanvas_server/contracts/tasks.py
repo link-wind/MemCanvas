@@ -4,10 +4,11 @@ from typing import Any, Literal, NotRequired, TypedDict
 
 from .drafts import CoordinationTaskRecord, TaskDraftRecord, TaskPlanDiff
 from .runs import ChangedFileStat
-from .sessions import AccountAgent, AgentInboxItem, PendingDecisionItem
+from .sessions import AgentInboxItem, PendingDecisionItem
 
 
 class CoordinationPlanItem(TypedDict):
+    reasoning_effort: NotRequired[str | None]
     id: str
     plan_id: str
     item_key: str
@@ -42,6 +43,9 @@ class CoordinationAttemptRecordHandoffCommandsItem(TypedDict):
 
 
 class CoordinationAttemptRecordHandoff(TypedDict):
+    reasoning_effort: NotRequired[str | None]
+    coding_agent: NotRequired[str | None]
+    model: NotRequired[str | None]
     merged_sha: NotRequired[str]
     merged_checkout_id: NotRequired[str]
     candidate_tested_sha: NotRequired[str]
@@ -181,7 +185,7 @@ class ReviewEventPayloadObservationsItem(TypedDict):
 
 
 class ReviewEventPayload(TypedDict):
-    coding_agent: AccountAgent
+    coding_agent: Literal["codex", "claude"]
     language: Literal["zh", "en"]
     version: str
     observations: list[ReviewEventPayloadObservationsItem]
@@ -233,7 +237,7 @@ class ReviewPreviewContextSummary(TypedDict):
 
 
 class ReviewPreviewModelProcessingScope(TypedDict):
-    provider: AccountAgent
+    provider: Literal["codex", "claude"]
     endpoint: str
 
 

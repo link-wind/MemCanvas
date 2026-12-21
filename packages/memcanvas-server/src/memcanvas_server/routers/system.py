@@ -14,8 +14,9 @@ from fastapi import (
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from memcanvas_server.coding.accounts import AccountAgent, account_summary
+from memcanvas_server.coding.accounts import account_agents, account_summary
 from memcanvas_server.coding.adapters import list_coding_agents
+from memcanvas_server.coding.catalog import AgentModelCatalogEntry
 from memcanvas_server.contracts import sessions
 from memcanvas_server.demo import seed_media_app_demo, seed_scientific_demo
 from memcanvas_server.routers.common import (
@@ -83,6 +84,7 @@ def router(state: ServerState, workspace_change_lock: asyncio.Lock) -> APIRouter
     def get_coding_agents() -> dict[str, Any]:
         preferences = state.coding_preferences()
         return {
+            "account_agents": account_agents(),
             "agents": [
                 agent.model_dump(mode="json")
                 for agent in list_coding_agents(cli_overrides=preferences.cli_overrides)
@@ -90,12 +92,24 @@ def router(state: ServerState, workspace_change_lock: asyncio.Lock) -> APIRouter
             "preferred_coding_agent": preferences.preferred_coding_agent,
         }
 
+    @api.get("/api/coding-agents/catalog")
+    async def catalog() -> list[AgentModelCatalogEntry]:
+        return state.run_manager.catalog.snapshot(state.coding_preferences().cli_overrides)
+
+    @api.post("/api/coding-agents/catalog/refresh")
+    async def refresh_catalog(
+        agent: sessions.CodingAgentId | None = None,
+    ) -> list[AgentModelCatalogEntry]:
+        return await state.run_manager.catalog.refresh(
+            state.coding_preferences().cli_overrides, agent
+        )
+
     @api.get(
         "/api/coding-agents/{agent}/account",
         response_model=None,
         responses={200: {"model": sessions.AgentAccount}},
     )
-    async def get_agent_account(agent: AccountAgent, response: Response) -> dict[str, Any]:
+    async def get_agent_account(agent: sessions.AccountAgent, response: Response) -> dict[str, Any]:
         response.headers["Cache-Control"] = "no-store"
         return await account_summary(agent, state.coding_preferences().cli_overrides)
 

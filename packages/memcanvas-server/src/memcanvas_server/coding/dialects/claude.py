@@ -6,6 +6,7 @@ from typing import Any
 
 from ..account_utils import _label
 from ..driver import AgentDriver, DriverCapabilities
+from .claude_session import ClaudeSession
 
 
 async def _claude(process: asyncio.subprocess.Process) -> dict[str, Any]:
@@ -30,6 +31,11 @@ async def _claude(process: asyncio.subprocess.Process) -> dict[str, Any]:
 
 class ClaudeCodeAdapter(AgentDriver):
     capabilities = DriverCapabilities(
+        effort_transport="stream-json",
+        approvals=True,
+        questions=True,
+        steering=True,
+        context_usage=True,
         native_resume=True,
         account_probe=True,
         folder_read_only=True,
@@ -37,7 +43,7 @@ class ClaudeCodeAdapter(AgentDriver):
     )
     id = "claude"
     name = "Claude Code"
-    description = "Claude Code in headless mode."
+    description = "Interactive Claude Code with headless fallback."
     supports_model_override = True
     supports_dangerous_auto = True
 
@@ -60,6 +66,7 @@ class ClaudeCodeAdapter(AgentDriver):
             argv.extend(["--resume", resume])
         return argv, prompt
 
+    control_session = ClaudeSession
     account_args = ("auth", "status", "--json")
     probe_account = staticmethod(_claude)
 

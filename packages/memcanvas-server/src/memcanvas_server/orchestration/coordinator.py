@@ -284,7 +284,7 @@ class Coordinator:
                 snapshot["context_manifest"]=manifest
                 session=uid("sess")
                 ws.runs.create_session(session,task["canvas_id"],title=item["title"],
-                    executor=item["executor"],model=item["model"])
+                    **{k:item[k] for k in ("executor","model","reasoning_effort")})
                 repo.update("plan_item_attempts",a["id"],status="claiming",session_id=session,
                     run_id=uid("run"),owner_instance_id=owner,inputs_snapshot=snapshot)
                 a=repo.latest(item["id"])
@@ -366,7 +366,7 @@ class Coordinator:
         perm=item["permission_mode"]
         manager.start_coding_run(
             **opts,
-            coding_agent=item["executor"],
+            coding_agent=item["executor"], reasoning_effort=item["reasoning_effort"],
             transport=item["frozen"].get("transport","auto"),
             auto_sync_drift=False,
             execution_location=item["execution_location"],

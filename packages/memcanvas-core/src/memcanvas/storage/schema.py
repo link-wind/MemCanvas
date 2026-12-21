@@ -538,16 +538,16 @@ CREATE INDEX IF NOT EXISTS idx_agent_spans_run_step
 """ + AUTOMATION_SQL
 
 AGENT_COLUMN_MIGRATIONS = {
+    "plan_items": {"reasoning_effort": "TEXT"},
+    "workbench_bots": {"default_agent": "TEXT", "default_model": "TEXT", "default_effort": "TEXT"},
     "orchestration_plans": {
         "task_id": "TEXT", "draft_revision": "INTEGER", "confirmation_key": "TEXT",
         "plan_digest": "TEXT", "confirmed_by": "TEXT", "confirmed_at": "TEXT",
         "base_sha": "TEXT", "plan_kind": "TEXT NOT NULL DEFAULT 'legacy'",
     },
     "execution_checkouts": {
-        "merged_sha": "TEXT",
-        "initial_run_id": "TEXT",
-        "parent_checkout_id": "TEXT",
-        "origin_sha": "TEXT",
+        "merged_sha": "TEXT", "initial_run_id": "TEXT",
+        "parent_checkout_id": "TEXT", "origin_sha": "TEXT",
         "candidate_tested_sha": "TEXT",
         "candidate_test_summary": "TEXT",
         "candidate_verified": "INTEGER NOT NULL DEFAULT 0",
@@ -555,7 +555,7 @@ AGENT_COLUMN_MIGRATIONS = {
 
     "agent_sessions": {
         "executor": "TEXT NOT NULL DEFAULT 'builtin'",
-        "model": "TEXT NOT NULL DEFAULT ''",
+        "model": "TEXT NOT NULL DEFAULT ''", "reasoning_effort": "TEXT",
         "bound_node_ids_json": "TEXT NOT NULL DEFAULT '[]'",
         "archived": "INTEGER NOT NULL DEFAULT 0",
         "external_session_json": "TEXT NOT NULL DEFAULT '{}'",

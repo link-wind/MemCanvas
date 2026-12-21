@@ -721,7 +721,7 @@ time.sleep(60)
 
 
 def test_get_coding_agents(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("claude", "codex", "agy", "dsh"):
+    for name in ("claude", "codex", "agy", "dsh", "gemini"):
         monkeypatch.setenv(f"MEMCANVAS_{name.upper()}_BIN", sys.executable)
     _use_python(monkeypatch, repo.parent, "")
     with TestClient(create_app(repo.parent / "workspace")) as client:
@@ -732,7 +732,7 @@ def test_get_coding_agents(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         payload = client.get("/api/coding-agents").json()
         assert payload["preferred_coding_agent"] == "custom"
         agents = {info["id"]: info for info in payload["agents"]}
-        assert set(agents) == {"claude", "codex", "agy", "dsh", "custom"}
+        assert set(agents) == {"claude", "codex", "agy", "dsh", "custom", "gemini"}
         assert all(info["available"] and info["executable"] for info in agents.values())
         assert agents["agy"]["supports_acp"] and agents["agy"]["supports_resume"]
         assert agents["codex"]["version"].startswith("Python ")

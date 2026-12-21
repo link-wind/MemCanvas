@@ -48,6 +48,8 @@ def launch(
     execution_location: Literal["direct", "worktree"] = "direct",
     allow_dangerous_auto: bool = False,
     model: str | None = None,
+    reasoning_effort: str | None = None,
+    inherit_session_options: bool = True,
     session_id: str | None = None,
     idempotency_key: str | None = None,
     artifact_seed: dict[str, Any] | None = None,
@@ -77,8 +79,10 @@ def launch(
         adapter = get_coding_adapter(
             coding_agent or preferences.preferred_coding_agent, preferences.cli_overrides
         )
-        if session and session.executor == adapter.id:
+        if inherit_session_options and session and session.executor == adapter.id:
             model = model or session.model or None
+            if reasoning_effort is None:
+                reasoning_effort = session.reasoning_effort
         effective_transport = resolve_coding_transport(adapter, transport)
         permissions = adapter.supported_permissions(effective_transport)
         permission_mode = permission_mode or default_permission(permissions)
@@ -153,6 +157,7 @@ def launch(
                     title=prompt.strip()[:60],
                     executor=adapter.id,
                     model=model or "",
+                    reasoning_effort=reasoning_effort,
                 )
             run_id = reserved_run_id or f"run_{uuid.uuid4().hex[:12]}"
             registered = ws.runs.register_run(
@@ -171,6 +176,8 @@ def launch(
                     config={
                         "mode": "code",
                         "coding_agent": adapter.id,
+                        "model": model,
+                        "reasoning_effort": reasoning_effort,
                         "transport": effective_transport,
                         "permission_mode": permission_mode,
                         "allow_dangerous_auto": allow_dangerous_auto,

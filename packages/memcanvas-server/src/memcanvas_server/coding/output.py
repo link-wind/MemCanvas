@@ -34,6 +34,43 @@ class _Output:
         self.pending: dict[str, tuple[str, dict[str, Any], str, float]] = {}
         self.tools: list[dict[str, Any]] = []
 
+    def started(self, adapter, env, packet, transport, started_at, model=None, effort=None):
+        run_id, context = self.run_id, packet.compiled_context
+        yield AgentEvent(
+            run_id=run_id,
+            event_type="run.started",
+            payload={
+                "canvas_id": packet.canvas_id,
+                "coding_agent": adapter.id,
+                "model": model,
+                "reasoning_effort": effort,
+                "checkout_id": env.checkout_id,
+                "workdir": str(env.workdir),
+                "transport": transport,
+            },
+        )
+        step_metadata = {
+            "compiled_tokens": context.estimated_tokens,
+            "token_budget": context.token_budget,
+            "expansion_hint_count": len(context.expansion_hints),
+            "omitted_ref_count": len(context.omitted_refs),
+            "injected_caveat_count": len(packet.caveats),
+            "packet_budget": packet.budget.model_dump(),
+        }
+        self.on_span(
+            AgentSpanRecord(
+                id=uuid.uuid4().hex,
+                run_id=run_id,
+                step=1,
+                span_type="compile",
+                name="build_coding_task_packet",
+                started_at=started_at,
+                token_out=packet.budget.rendered_tokens,
+                attributes=step_metadata,
+            )
+        )
+        yield AgentEvent(run_id=run_id, event_type="step.started", step=1, payload=step_metadata)
+
     def _called(self, item: NormalizedStreamEvent, call_id: str) -> AgentEvent:
         name = item.tool_name or "external_tool"
         self.pending[call_id] = (
@@ -153,6 +190,7 @@ class _Output:
         env: ExecutionEnv,
         transport: str,
         codex: CodexAppServer | None,
+        claude,
         diff: dict[str, Any],
         drift_report: dict | None,
         started_at: str,
@@ -198,8 +236,23 @@ class _Output:
         }
         if codex is not None:
             summary.update(
+                reasoning_effort=codex.reasoning_effort,
                 turn_id=codex.turn_id, resolved_model=codex.model, accepted_inputs=codex.accepted
             )
+        usage = {}
+        if claude is not None:
+            if claude.fallback:
+                summary.update(control_fallback=claude.fallback)
+            else:
+                usage = claude.usage
+                summary.update(
+                    reasoning_effort=claude.reasoning_effort,
+                    turn_id=claude.turn_id,
+                    resolved_model=claude.model,
+                    accepted_inputs=claude.accepted,
+                    usage=usage,
+                )
+                summary["packet_budget"].update(claude.context)
         if env.checkout_id:
             summary["candidate_drift"] = drift_report
             summary["candidate_impact"] = (drift_report or {}).get("impact", {})
@@ -212,7 +265,12 @@ class _Output:
             steps_taken=1,
             terminated_reason="cancelled" if cancelled else error or "completed",
             cost=CostSummary(
-                context_tokens=packet.budget.rendered_tokens,
+                context_tokens=summary["packet_budget"].get(
+                    "context_tokens", packet.budget.rendered_tokens
+                ),
+                prompt_tokens=usage.get("input_tokens", 0),
+                completion_tokens=usage.get("output_tokens", 0),
+                cache_hit_tokens=usage.get("cache_read_input_tokens", 0),
                 tool_calls=len(self.tools),
                 latency_ms=duration_ms,
             ),

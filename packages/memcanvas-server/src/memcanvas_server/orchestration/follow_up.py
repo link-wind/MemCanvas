@@ -148,6 +148,7 @@ def follow_up(state, tid, aid, req):
         state.run_manager.start_coding_run(
             **options,
             coding_agent=executor,
+            reasoning_effort=item["reasoning_effort"] if same_agent else None,
             model=(item["model"] or None) if same_agent else None,
             transport=transport,
             auto_sync_drift=False,

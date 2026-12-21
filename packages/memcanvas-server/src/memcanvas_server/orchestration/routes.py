@@ -160,6 +160,7 @@ def router(state,coordinator,lock):
                     item.executor = model.coding_agent
                     item.provider = ""
                     item.model = model.model
+                    item.reasoning_effort = model.reasoning_effort
                     item.permission_mode = "read-only"
                     item.execution_location = "direct"
                     item.transport = dr.task_transport(item.executor)

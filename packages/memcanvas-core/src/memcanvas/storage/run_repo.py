@@ -58,6 +58,7 @@ class AgentSessionRecord(BaseModel):
     title: str = ""
     executor: str = "codex"
     model: str = ""
+    reasoning_effort: str | None = None
     bound_node_ids: list[str] = Field(default_factory=list)
     archived: bool = False
     external_session: dict[str, str] = Field(default_factory=dict)
@@ -470,6 +471,7 @@ class RunRepository:
         title: str = "",
         executor: str = "codex",
         model: str = "",
+        reasoning_effort: str | None = None,
         bound_node_ids: list[str] | None = None,
         archived: bool = False,
         external_session: dict[str, str] | None = None,
@@ -481,6 +483,7 @@ class RunRepository:
             title=title,
             executor=executor,
             model=model,
+            reasoning_effort=reasoning_effort,
             bound_node_ids=bound_node_ids or [],
             archived=archived,
             external_session=external_session or {},
@@ -495,9 +498,9 @@ class RunRepository:
                 """
                 INSERT INTO agent_sessions (
                     id, canvas_id, title, compacted_summary, compacted_until_run_id,
-                    turn_count, created_at, updated_at, executor, model,
+                    turn_count, created_at, updated_at, executor, model, reasoning_effort,
                     bound_node_ids_json, archived, external_session_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     rec.id,
@@ -510,6 +513,7 @@ class RunRepository:
                     rec.updated_at,
                     rec.executor,
                     rec.model,
+                    rec.reasoning_effort,
                     json.dumps(rec.bound_node_ids),
                     rec.archived,
                     json.dumps(rec.external_session),
@@ -558,6 +562,7 @@ class RunRepository:
         turn_count: int | None = None,
         executor: str | None = None,
         model: str | None = None,
+        reasoning_effort: str | None = None,
         bound_node_ids: list[str] | None = None,
         archived: bool | None = None,
         external_session: dict[str, str] | None = None,
@@ -569,6 +574,7 @@ class RunRepository:
                    compacted_until_run_id=COALESCE(?,compacted_until_run_id),
                    turn_count=COALESCE(?,turn_count), executor=COALESCE(?,executor),
                    model=COALESCE(?,model), bound_node_ids_json=COALESCE(?,bound_node_ids_json),
+                   reasoning_effort=NULLIF(COALESCE(?,reasoning_effort),''),
                    archived=COALESCE(?,archived),
                    external_session_json=COALESCE(?,external_session_json),
                    updated_at=? WHERE id=?""",
@@ -580,6 +586,7 @@ class RunRepository:
                     executor,
                     model,
                     json.dumps(bound_node_ids) if bound_node_ids is not None else None,
+                    reasoning_effort,
                     archived,
                     json.dumps(external_session) if external_session is not None else None,
                     datetime.now(UTC).isoformat(),
@@ -957,21 +964,10 @@ class RunRepository:
 
     @staticmethod
     def _row_to_session(row: Any) -> AgentSessionRecord:
-        return AgentSessionRecord(
-            id=row["id"],
-            canvas_id=row["canvas_id"],
-            title=row["title"],
-            executor=row["executor"],
-            model=row["model"],
-            bound_node_ids=json.loads(row["bound_node_ids_json"]),
-            archived=bool(row["archived"]),
-            external_session=json.loads(row["external_session_json"]),
-            compacted_summary=row["compacted_summary"],
-            compacted_until_run_id=row["compacted_until_run_id"],
-            turn_count=int(row["turn_count"]),
-            created_at=row["created_at"],
-            updated_at=row["updated_at"],
-        )
+        fields = dict(row)
+        for name in ("bound_node_ids", "external_session"):
+            fields[name] = json.loads(fields.pop(f"{name}_json"))
+        return AgentSessionRecord(**fields)
 
     @staticmethod
     def _row_to_run(row: Any) -> AgentRunRecord:

@@ -8,6 +8,7 @@ from .dialects.claude import ClaudeCodeAdapter as ClaudeCodeAdapter
 from .dialects.codex import CodexAdapter as CodexAdapter
 from .dialects.custom import CustomAdapter as CustomAdapter
 from .dialects.dsh import DshAdapter as DshAdapter
+from .dialects.gemini import GeminiAdapter as GeminiAdapter
 from .driver import (
     AgentDriver,
     list_dialects,

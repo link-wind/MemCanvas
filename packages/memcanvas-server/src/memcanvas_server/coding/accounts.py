@@ -16,12 +16,12 @@ from .driver import get_dialect, list_dialects
 from .runner import _terminate_group
 
 
-def _account_agents():
+def account_agents():
     return [key for key in reversed(list_dialects()) if get_dialect(key).capabilities.account_probe]
 
 
 def _account_agent(value: str) -> str:
-    if value not in _account_agents():
+    if value not in account_agents():
         raise ValueError("Account probe unsupported")
     return value
 
@@ -29,7 +29,7 @@ def _account_agent(value: str) -> str:
 AccountAgent = Annotated[
     str,
     AfterValidator(_account_agent),
-    Field(json_schema_extra=lambda schema: schema.update(enum=_account_agents())),
+    Field(json_schema_extra=lambda schema: schema.update(enum=account_agents())),
 ]
 
 
@@ -54,7 +54,9 @@ async def account_summary(agent: AccountAgent, overrides: dict[str, str]) -> dic
                 if adapter.account_stdin
                 else asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.STDOUT
+                if adapter.account_stderr
+                else asyncio.subprocess.DEVNULL,
                 start_new_session=os.name == "posix",
                 limit=1 << 20,
             )

@@ -90,9 +90,8 @@ def _permission_outcome(params: dict[str, Any], mode: PermissionMode) -> dict[st
         if isinstance(options, list)
         else []
     )
-    kinds = ("allow_once", "allow_always") if mode == "auto" else ("reject_once", "reject_always")
-    default = valid[0] if mode == "auto" and valid else None
-    selected = next((option for option in valid if option.get("kind") in kinds), default)
+    kind = "allow_once" if mode == "auto" else "reject_once"
+    selected = next((option for option in valid if option.get("kind") == kind), None)
     if selected is None:
         return {"outcome": "cancelled"}
     return {"outcome": "selected", "optionId": selected["optionId"]}
@@ -106,11 +105,27 @@ async def run_acp_session(
     permission_mode: PermissionMode,
     cancel_event: asyncio.Event,
     resume_session_id: str | None = None,
+    interactions=None,
+    record_models=None,
+    login_error=None,
+    auth_failure=None,
 ) -> AsyncIterator[NormalizedStreamEvent]:
     """Run the protocol while the caller owns the process group and stderr."""
     reader, writer = process.stdout, process.stdin
     assert reader is not None and writer is not None
-    cancelled = asyncio.create_task(cancel_event.wait())
+
+    async def stopped():
+        if auth_failure is None:
+            return await cancel_event.wait()
+        stop = asyncio.create_task(cancel_event.wait())
+        try:
+            await asyncio.wait([stop, auth_failure], return_when=asyncio.FIRST_COMPLETED)
+            return True
+        finally:
+            stop.cancel()
+            await asyncio.gather(stop, return_exceptions=True)
+
+    cancelled = asyncio.create_task(stopped())
 
     async def send(**message: Any) -> None:
         await _wait_for_io(_write(writer, **message), cancelled)
@@ -131,7 +146,14 @@ async def run_acp_session(
                 "clientInfo": {"name": "memcanvas", "version": "1.1.0"},
             },
         )
-        while line := await _wait_for_io(reader.readline(), cancelled):
+        deadline = asyncio.get_running_loop().time() + 15
+        while True:
+            async with asyncio.timeout_at(deadline):
+                line = await _wait_for_io(reader.readline(), cancelled)
+            if not line:
+                break
+            if login_error and (reason := login_error(line.decode(errors="replace"))):
+                raise InvalidReferenceError(reason)
             try:
                 message = _object(json.loads(line))
             except ValueError:
@@ -143,12 +165,38 @@ async def run_acp_session(
                 incoming_method = message["method"]
                 params = _object(message.get("params"))
                 if "id" not in message:
-                    if incoming_method == "session/update" and (event := _update_event(params)):
+                    if (
+                        method == "session/prompt"
+                        and incoming_method == "session/update"
+                        and (event := _update_event(params))
+                    ):
                         yield event
                 elif incoming_method == "session/request_permission":
-                    outcome = _permission_outcome(params, permission_mode)
+                    mode = permission_mode
+                    if (
+                        method != "session/prompt"
+                        or params.get("sessionId", session_id) != session_id
+                    ):
+                        mode = "read-only"
+                    if (
+                        mode == "ask"
+                        and interactions
+                        and interactions.active.capabilities.approvals
+                    ):
+                        tool = _object(params.get("toolCall"))
+                        if tool and _permission_outcome(params, "auto")["outcome"] == "selected":
+                            approved = await _wait_for_io(
+                                interactions.approval(
+                                    str(tool.get("toolCallId") or message["id"]),
+                                    tool.get("title") or tool.get("kind") or "ACP tool",
+                                    _object(tool.get("rawInput")) or tool,
+                                ),
+                                cancelled,
+                            )
+                            mode = "auto" if approved else "read-only"
+                    outcome = _permission_outcome(params, mode)
                     await send(id=message["id"], result={"outcome": outcome})
-                    if permission_mode != "auto":
+                    if mode != "auto":
                         yield NormalizedStreamEvent(
                             kind="reasoning", text="Denied a headless ACP permission request.\n"
                         )
@@ -177,12 +225,16 @@ async def run_acp_session(
                 request_id, method = 3, "session/new"
                 await send(id=request_id, method=method, params=session_params)
             else:
-                session_id = _object(message.get("result")).get("sessionId")
+                result = _object(message.get("result"))
+                if record_models:
+                    record_models(result)
+                session_id = result.get("sessionId")
                 if not session_id and method == "session/load":
                     session_id = resume_session_id
                 if not isinstance(session_id, str) or not session_id:
                     raise InvalidReferenceError(f"ACP {method} did not return a session ID.")
                 yield NormalizedStreamEvent(kind="session", session_id=session_id)
+                deadline = None
                 request_id, method = 4, "session/prompt"
                 await send(
                     id=request_id,
@@ -194,7 +246,10 @@ async def run_acp_session(
                 )
         raise InvalidReferenceError(f"ACP process closed stdout before replying to {method}.")
     except _SessionCancelled:
-        pass
+        if auth_failure and auth_failure.done():
+            raise InvalidReferenceError(auth_failure.result()) from None
+    except TimeoutError:
+        raise InvalidReferenceError(f"ACP {method} timed out") from None
     except asyncio.CancelledError:
         cancel_event.set()
         raise

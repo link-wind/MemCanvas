@@ -8,6 +8,8 @@ from fastapi import HTTPException
 from memcanvas.workspace import MemCanvasWorkspace
 from pydantic import BaseModel, Field
 
+from .coding.adapters import CodingAgentId
+
 
 class HomeRequest(BaseModel, extra="forbid"):
     workspace_dir: str
@@ -17,6 +19,9 @@ class HomeRequest(BaseModel, extra="forbid"):
     session_id: str | None = None
     name: str = Field("", max_length=64)
     role: str = Field("", max_length=400)
+    default_agent: CodingAgentId | None = None
+    default_model: str | None = None
+    default_effort: str | None = None
     before: int | None = Field(None, ge=1, le=2**63 - 1)
     limit: int = Field(40, ge=1, le=100)
 
@@ -31,6 +36,41 @@ def _create(ws, conn, cid, name, role, executor, coordinator=False):
         (bot, cid, sid, name, role, coordinator),
     )
     return bot
+
+
+def create_bot_session(ws, cid, req, preferred):
+    """Link a new conversation atomically, without changing an existing linked chat."""
+    values = req.model_dump(exclude={"bot_id"}, exclude_unset=True)
+    if req.bot_id is not None:
+        ws.scope.require("human", cid, "write")
+        bot = ws.coordination.one(
+            "SELECT * FROM workbench_bots WHERE id=? AND canvas_id=? AND archived=0",
+            req.bot_id, cid,
+        )
+        if not bot:
+            raise HTTPException(404, "Bot unavailable")
+        agent = bot["default_agent"] or preferred
+        if not req.executor or req.executor == agent:
+            values["executor"] = agent
+            values.setdefault("model", bot["default_model"] or "")
+            values.setdefault("reasoning_effort", bot["default_effort"])
+    values["executor"] = values.get("executor") or preferred
+    session = ws.runs.create_session(f"sess_{uuid4().hex}", cid, **values)
+    if req.bot_id:
+        ws.coordination.insert(
+            "workbench_tasks", bot_id=req.bot_id, kind="session", source_id=session.id
+        )
+    return session.model_dump()
+
+
+def patch_session_options(ws, sid, req):
+    values = req.model_dump(exclude_none=True)
+    if req.executor and req.executor != ws.runs.get_session(sid).executor:
+        values.setdefault("model", "")
+        values.setdefault("reasoning_effort", "")
+    if "reasoning_effort" in req.model_fields_set:
+        values["reasoning_effort"] = req.reasoning_effort or ""
+    return ws.runs.update_session(sid, **values).model_dump()
 
 
 def _tasks(conn, cid):
@@ -166,6 +206,11 @@ def bot_home(ws: MemCanvasWorkspace, cid: str, req: HomeRequest, live=(), *, def
             if req.action != "create" and (not req.bot_id or bot["archived"]):
                 raise HTTPException(409, "Choose an active bot")
         name = req.name.strip()
+        if req.action == "edit" and "name" not in req.model_fields_set:
+            name = bot["name"]
+        defaults = req.model_dump(
+            include={"default_agent", "default_model", "default_effort"}, exclude_unset=True
+        )
         if req.action in ("create", "edit") and not name:
             raise HTTPException(422, "A bot name is required")
         if req.action == "create":
@@ -173,7 +218,7 @@ def bot_home(ws: MemCanvasWorkspace, cid: str, req: HomeRequest, live=(), *, def
         elif req.action == "edit":
             conn.execute(
                 "UPDATE workbench_bots SET name=?,role=? WHERE id=?",
-                (name, req.role.strip(), selected),
+                (name, req.role.strip() if "role" in req.model_fields_set else bot["role"], selected),
             )
             ws.runs.update_session(bot["home_session_id"], title=name)
         elif req.action == "link":
@@ -191,6 +236,20 @@ def bot_home(ws: MemCanvasWorkspace, cid: str, req: HomeRequest, live=(), *, def
             conn.execute(
                 "INSERT INTO workbench_tasks(bot_id,kind,source_id) VALUES (?,'session',?)",
                 (selected, sid),
+            )
+        if defaults and req.action in ("create", "edit"):
+            current = bots()[selected]
+            if "default_agent" in defaults and defaults["default_agent"] != current["default_agent"]:
+                defaults.setdefault("default_model", None)
+                defaults.setdefault("default_effort", None)
+            route = {**current, **defaults}
+            conn.execute(
+                "UPDATE workbench_bots SET default_agent=?,default_model=?,default_effort=? WHERE id=?",
+                (route["default_agent"], route["default_model"], route["default_effort"], selected),
+            )
+            ws.runs.update_session(
+                current["home_session_id"], executor=route["default_agent"] or default_agent,
+                model=route["default_model"] or "", reasoning_effort=route["default_effort"] or "",
             )
         pending = [d for d in unified(ws,live) if d["canvas_id"]==cid]
         tasks = _tasks(conn, cid) + list(_coordination(ws,cid,pending))
@@ -261,7 +320,7 @@ def bot_home(ws: MemCanvasWorkspace, cid: str, req: HomeRequest, live=(), *, def
             "inbox":pending,
             "pending_decision_count":len(pending),
             "sessions":[dict(row) for row in conn.execute(
-                f"SELECT id,title,executor,archived FROM agent_sessions WHERE canvas_id=? "
+                f"SELECT id,title,executor,model,reasoning_effort,archived FROM agent_sessions WHERE canvas_id=? "
                 f"AND id IN ({ids}) ORDER BY rowid",(cid,*sessions))],
             "workspace_id": workspace_id,
             "canvas_id": cid,

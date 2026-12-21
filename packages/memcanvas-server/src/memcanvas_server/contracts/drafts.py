@@ -16,6 +16,7 @@ class TaskReferenceInput(TypedDict):
 
 
 class DraftPlanItemInput(TypedDict):
+    reasoning_effort: NotRequired[str | None]
     transport: NotRequired[Literal["auto", "app-server", "stream-json"]]
     item_key: str
     title: str

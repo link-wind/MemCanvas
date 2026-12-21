@@ -3,6 +3,7 @@
     "schemas": {
       "AccountAgent": {
         "enum": [
+          "gemini",
           "codex",
           "claude"
         ],
@@ -129,6 +130,133 @@
             "$ref": "#/components/schemas/InboxPendingDecisionItem"
           }
         ]
+      },
+      "AgentModelCatalogEntry": {
+        "properties": {
+          "agent_id": {
+            "enum": [
+              "claude",
+              "codex",
+              "agy",
+              "dsh",
+              "custom",
+              "gemini"
+            ],
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/AgentModelOption"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "source": {
+            "enum": [
+              "live",
+              "fallback",
+              "unavailable"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "supports_custom_model": {
+            "title": "Supports Custom Model",
+            "type": "boolean"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "required": [
+          "agent_id",
+          "available",
+          "source",
+          "models",
+          "supports_custom_model",
+          "updated_at",
+          "error"
+        ],
+        "title": "AgentModelCatalogEntry",
+        "type": "object"
+      },
+      "AgentModelOption": {
+        "properties": {
+          "default_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Effort"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "efforts": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Efforts",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "is_default": {
+            "title": "Is Default",
+            "type": "boolean"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "is_default",
+          "efforts",
+          "default_effort"
+        ],
+        "title": "AgentModelOption",
+        "type": "object"
       },
       "AgentQuestionItem": {
         "properties": {
@@ -451,6 +579,17 @@
           "model": {
             "title": "Model",
             "type": "string"
+          },
+          "reasoning_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning Effort"
           },
           "title": {
             "title": "Title",
@@ -1038,7 +1177,8 @@
                   "codex",
                   "agy",
                   "dsh",
-                  "custom"
+                  "custom",
+                  "gemini"
                 ],
                 "type": "string"
               },
@@ -3127,6 +3267,17 @@
           "permission_mode": {
             "$ref": "#/components/schemas/CodingPermissionMode"
           },
+          "reasoning_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning Effort"
+          },
           "turn_id": {
             "title": "Turn Id",
             "type": "string"
@@ -3149,7 +3300,8 @@
           "codex",
           "agy",
           "dsh",
-          "custom"
+          "custom",
+          "gemini"
         ],
         "type": "string"
       },
@@ -3273,6 +3425,13 @@
       },
       "CodingAgentsResponse": {
         "properties": {
+          "account_agents": {
+            "items": {
+              "$ref": "#/components/schemas/AccountAgent"
+            },
+            "title": "Account Agents",
+            "type": "array"
+          },
           "agents": {
             "items": {
               "$ref": "#/components/schemas/CodingAgentInfo"
@@ -3355,6 +3514,14 @@
             "title": "Context Omitted Refs",
             "type": "integer"
           },
+          "context_tokens": {
+            "title": "Context Tokens",
+            "type": "integer"
+          },
+          "context_window": {
+            "title": "Context Window",
+            "type": "integer"
+          },
           "memory_tokens": {
             "title": "Memory Tokens",
             "type": "integer"
@@ -3415,7 +3582,8 @@
               "codex",
               "agy",
               "dsh",
-              "custom"
+              "custom",
+              "gemini"
             ],
             "title": "Preferred Coding Agent",
             "type": "string"
@@ -3455,7 +3623,8 @@
                   "codex",
                   "agy",
                   "dsh",
-                  "custom"
+                  "custom",
+                  "gemini"
                 ],
                 "type": "string"
               },
@@ -3535,6 +3704,17 @@
             "minLength": 1,
             "title": "Prompt",
             "type": "string"
+          },
+          "reasoning_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning Effort"
           },
           "resume_session_id": {
             "anyOf": [
@@ -3646,6 +3826,10 @@
           "coding_agent": {
             "$ref": "#/components/schemas/CodingAgentId"
           },
+          "control_fallback": {
+            "title": "Control Fallback",
+            "type": "string"
+          },
           "diff_error": {
             "title": "Diff Error",
             "type": "string"
@@ -3703,6 +3887,17 @@
           "packet_budget": {
             "$ref": "#/components/schemas/CodingPacketBudget"
           },
+          "reasoning_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning Effort"
+          },
           "resolved_model": {
             "title": "Resolved Model",
             "type": "string"
@@ -3717,6 +3912,13 @@
           "turn_id": {
             "title": "Turn Id",
             "type": "string"
+          },
+          "usage": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Usage",
+            "type": "object"
           },
           "workdir": {
             "title": "Workdir",
@@ -4600,6 +4802,17 @@
             "title": "Changed Files",
             "type": "array"
           },
+          "coding_agent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coding Agent"
+          },
           "commands": {
             "items": {
               "$ref": "#/components/schemas/CoordinationAttemptRecordHandoffCommandsItem"
@@ -4620,6 +4833,17 @@
             "title": "Merged Sha",
             "type": "string"
           },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
           "omissions": {
             "items": {},
             "title": "Omissions",
@@ -4629,6 +4853,17 @@
             "items": {},
             "title": "Open Risks",
             "type": "array"
+          },
+          "reasoning_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning Effort"
           },
           "run_id": {
             "title": "Run Id",
@@ -5078,6 +5313,17 @@
           "provider": {
             "title": "Provider",
             "type": "string"
+          },
+          "reasoning_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning Effort"
           },
           "role": {
             "title": "Role",
@@ -5903,6 +6149,17 @@
           "provider": {
             "title": "Provider",
             "type": "string"
+          },
+          "reasoning_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning Effort"
           },
           "role": {
             "title": "Role",
@@ -7154,6 +7411,47 @@
             ],
             "title": "Bot Id"
           },
+          "default_agent": {
+            "anyOf": [
+              {
+                "enum": [
+                  "claude",
+                  "codex",
+                  "agy",
+                  "dsh",
+                  "custom",
+                  "gemini"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Agent"
+          },
+          "default_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Effort"
+          },
+          "default_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Model"
+          },
           "limit": {
             "default": 40,
             "maximum": 100.0,
@@ -7995,7 +8293,8 @@
               "codex",
               "agy",
               "dsh",
-              "custom"
+              "custom",
+              "gemini"
             ],
             "title": "Executor",
             "type": "string"
@@ -8085,6 +8384,17 @@
             "default": "",
             "title": "Provider",
             "type": "string"
+          },
+          "reasoning_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning Effort"
           },
           "role": {
             "default": "",
@@ -9629,6 +9939,17 @@
             "default": "",
             "title": "Model",
             "type": "string"
+          },
+          "reasoning_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning Effort"
           }
         },
         "required": [
@@ -10814,6 +11135,380 @@
         "title": "ProposeMemoryRequest",
         "type": "object"
       },
+      "QueueCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "coding_agent": {
+            "anyOf": [
+              {
+                "enum": [
+                  "claude",
+                  "codex",
+                  "agy",
+                  "dsh",
+                  "custom",
+                  "gemini"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coding Agent"
+          },
+          "execution_location": {
+            "default": "direct",
+            "enum": [
+              "direct",
+              "worktree"
+            ],
+            "title": "Execution Location",
+            "type": "string"
+          },
+          "focused_node_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Focused Node Id"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "permission_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "read-only",
+                  "ask",
+                  "auto"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Permission Mode"
+          },
+          "prompt": {
+            "minLength": 1,
+            "title": "Prompt",
+            "type": "string"
+          },
+          "reasoning_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning Effort"
+          },
+          "transport": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "stream-json",
+              "acp",
+              "app-server"
+            ],
+            "title": "Transport",
+            "type": "string"
+          }
+        },
+        "required": [
+          "prompt"
+        ],
+        "title": "QueueCreate",
+        "type": "object"
+      },
+      "QueueDelivery": {
+        "properties": {
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "steered": {
+            "title": "Steered",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "run_id",
+          "session_id",
+          "steered"
+        ],
+        "title": "QueueDelivery",
+        "type": "object"
+      },
+      "QueuePatch": {
+        "additionalProperties": false,
+        "properties": {
+          "coding_agent": {
+            "anyOf": [
+              {
+                "enum": [
+                  "claude",
+                  "codex",
+                  "agy",
+                  "dsh",
+                  "custom",
+                  "gemini"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coding Agent"
+          },
+          "execution_location": {
+            "default": "direct",
+            "enum": [
+              "direct",
+              "worktree"
+            ],
+            "title": "Execution Location",
+            "type": "string"
+          },
+          "focused_node_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Focused Node Id"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "permission_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "read-only",
+                  "ask",
+                  "auto"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Permission Mode"
+          },
+          "prompt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt"
+          },
+          "reasoning_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning Effort"
+          },
+          "transport": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "stream-json",
+              "acp",
+              "app-server"
+            ],
+            "title": "Transport",
+            "type": "string"
+          }
+        },
+        "title": "QueuePatch",
+        "type": "object"
+      },
+      "QueuedTurnItem": {
+        "additionalProperties": false,
+        "properties": {
+          "canvas_id": {
+            "title": "Canvas Id",
+            "type": "string"
+          },
+          "coding_agent": {
+            "anyOf": [
+              {
+                "enum": [
+                  "claude",
+                  "codex",
+                  "agy",
+                  "dsh",
+                  "custom",
+                  "gemini"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coding Agent"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "execution_location": {
+            "default": "direct",
+            "enum": [
+              "direct",
+              "worktree"
+            ],
+            "title": "Execution Location",
+            "type": "string"
+          },
+          "focused_node_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Focused Node Id"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "permission_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "read-only",
+                  "ask",
+                  "auto"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Permission Mode"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "prompt": {
+            "minLength": 1,
+            "title": "Prompt",
+            "type": "string"
+          },
+          "reasoning_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning Effort"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "queued",
+              "paused"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "transport": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "stream-json",
+              "acp",
+              "app-server"
+            ],
+            "title": "Transport",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "prompt",
+          "id",
+          "session_id",
+          "canvas_id",
+          "project_id",
+          "state",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "QueuedTurnItem",
+        "type": "object"
+      },
       "Receipt": {
         "properties": {
           "node_id": {
@@ -11984,7 +12679,12 @@
       "ReviewEventPayload": {
         "properties": {
           "coding_agent": {
-            "$ref": "#/components/schemas/AccountAgent"
+            "enum": [
+              "codex",
+              "claude"
+            ],
+            "title": "Coding Agent",
+            "type": "string"
           },
           "language": {
             "enum": [
@@ -12116,7 +12816,12 @@
             "type": "string"
           },
           "provider": {
-            "$ref": "#/components/schemas/AccountAgent"
+            "enum": [
+              "codex",
+              "claude"
+            ],
+            "title": "Provider",
+            "type": "string"
           }
         },
         "required": [
@@ -12486,8 +13191,31 @@
         "title": "SelectedCommitRequest",
         "type": "object"
       },
+      "SendNow": {
+        "additionalProperties": false,
+        "properties": {
+          "steer": {
+            "default": false,
+            "title": "Steer",
+            "type": "boolean"
+          }
+        },
+        "title": "SendNow",
+        "type": "object"
+      },
       "SessionCreate": {
         "properties": {
+          "bot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bot Id"
+          },
           "bound_node_ids": {
             "items": {
               "type": "string"
@@ -12503,7 +13231,8 @@
                   "codex",
                   "agy",
                   "dsh",
-                  "custom"
+                  "custom",
+                  "gemini"
                 ],
                 "type": "string"
               },
@@ -12517,6 +13246,17 @@
             "default": "",
             "title": "Model",
             "type": "string"
+          },
+          "reasoning_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning Effort"
           },
           "title": {
             "default": "",
@@ -12562,7 +13302,8 @@
                   "codex",
                   "agy",
                   "dsh",
-                  "custom"
+                  "custom",
+                  "gemini"
                 ],
                 "type": "string"
               },
@@ -12582,6 +13323,17 @@
               }
             ],
             "title": "Model"
+          },
+          "reasoning_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning Effort"
           },
           "title": {
             "anyOf": [
@@ -12628,6 +13380,29 @@
           "removed_node_ids"
         ],
         "title": "SnapshotDiff",
+        "type": "object"
+      },
+      "SteerReceipt": {
+        "properties": {
+          "accepted": {
+            "title": "Accepted",
+            "type": "boolean"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "turn_id": {
+            "title": "Turn Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "turn_id",
+          "accepted"
+        ],
+        "title": "SteerReceipt",
         "type": "object"
       },
       "SyncDriftRequest": {
@@ -13961,7 +14736,8 @@
                     "codex",
                     "agy",
                     "dsh",
-                    "custom"
+                    "custom",
+                    "gemini"
                   ]
                 },
                 "type": "object"
@@ -13980,7 +14756,8 @@
                   "codex",
                   "agy",
                   "dsh",
-                  "custom"
+                  "custom",
+                  "gemini"
                 ],
                 "type": "string"
               },
@@ -14463,6 +15240,39 @@
           "coordinator": {
             "title": "Coordinator",
             "type": "integer"
+          },
+          "default_agent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Agent"
+          },
+          "default_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Effort"
+          },
+          "default_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Model"
           },
           "home_session_id": {
             "title": "Home Session Id",
@@ -15095,7 +15905,7 @@
     },
     "/api/agent/runs/{run_id}/steer": {
       "post": {
-        "operationId": "steer_codex_turn_api_agent_runs__run_id__steer_post",
+        "operationId": "steer_turn_api_agent_runs__run_id__steer_post",
         "parameters": [
           {
             "in": "path",
@@ -15122,9 +15932,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Steer Codex Turn Api Agent Runs  Run Id  Steer Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/SteerReceipt"
                 }
               }
             },
@@ -15141,7 +15949,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Steer Codex Turn"
+        "summary": "Steer Turn"
       }
     },
     "/api/agent/sessions/{session_id}": {
@@ -15228,6 +16036,265 @@
           }
         },
         "summary": "Patch Session"
+      }
+    },
+    "/api/agent/sessions/{session_id}/queue": {
+      "get": {
+        "operationId": "queued_turns_api_agent_sessions__session_id__queue_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/QueuedTurnItem"
+                  },
+                  "title": "Response Queued Turns Api Agent Sessions  Session Id  Queue Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Queued Turns"
+      },
+      "post": {
+        "operationId": "enqueue_turn_api_agent_sessions__session_id__queue_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueueCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueuedTurnItem"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Enqueue Turn"
+      }
+    },
+    "/api/agent/sessions/{session_id}/queue/{item_id}": {
+      "delete": {
+        "operationId": "remove_turn_api_agent_sessions__session_id__queue__item_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueuedTurnItem"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Remove Turn"
+      },
+      "patch": {
+        "operationId": "edit_turn_api_agent_sessions__session_id__queue__item_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueuePatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueuedTurnItem"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Edit Turn"
+      }
+    },
+    "/api/agent/sessions/{session_id}/queue/{item_id}/send-now": {
+      "post": {
+        "operationId": "send_turn_now_api_agent_sessions__session_id__queue__item_id__send_now_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/SendNow"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Req"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueDelivery"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Send Turn Now"
       }
     },
     "/api/artifacts": {
@@ -18497,6 +19564,78 @@
         "summary": "Get Coding Agents"
       }
     },
+    "/api/coding-agents/catalog": {
+      "get": {
+        "operationId": "catalog_api_coding_agents_catalog_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AgentModelCatalogEntry"
+                  },
+                  "title": "Response Catalog Api Coding Agents Catalog Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Catalog"
+      }
+    },
+    "/api/coding-agents/catalog/refresh": {
+      "post": {
+        "operationId": "refresh_catalog_api_coding_agents_catalog_refresh_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "agent",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/CodingAgentId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Agent"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AgentModelCatalogEntry"
+                  },
+                  "title": "Response Refresh Catalog Api Coding Agents Catalog Refresh Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Refresh Catalog"
+      }
+    },
     "/api/coding-agents/{agent}/account": {
       "get": {
         "operationId": "get_agent_account_api_coding_agents__agent__account_get",
@@ -18507,6 +19646,7 @@
             "required": true,
             "schema": {
               "enum": [
+                "gemini",
                 "codex",
                 "claude"
               ],

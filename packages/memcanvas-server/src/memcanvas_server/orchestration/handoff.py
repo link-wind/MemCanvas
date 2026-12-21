@@ -138,6 +138,9 @@ def evidence(run,attempt,draft,directory,ws=None):
     tested_sha=wt_head or launch_base.get("base_sha") or draft["base_sha"]
     merged_rec,merged_sha=resolve_attempt_merge(ws,{**attempt,"checkout_id":run.checkout_id})
     return dict(summary=redact(run.final_answer or art.get("summary","")),
+        coding_agent=code.get("coding_agent") or run.config.get("coding_agent"),
+        model=code.get("resolved_model") or run.config.get("model"),
+        reasoning_effort=code.get("reasoning_effort"),
         changed_file_stats=code.get("changed_file_stats", []),
         changed_files=sorted(files|set(observed)),unexpected_source_changes=unexpected,
         runner_changes=runner_changes,commands=commands,tested_sha=tested_sha,

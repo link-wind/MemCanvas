@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
-import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -17,13 +16,19 @@ from fastapi import (
 from fastapi.responses import StreamingResponse
 from memcanvas.domain.errors import NotFoundError
 
-from memcanvas_server.bot_home import HomeRequest, bot_home
+from memcanvas_server.bot_home import (
+    HomeRequest,
+    bot_home,
+    create_bot_session,
+    patch_session_options,
+)
 from memcanvas_server.contracts import bots, runs, sessions
 from memcanvas_server.orchestration.inbox import unified
 from memcanvas_server.routers.common import (
     _ensure_canvas_role,
     _is_allowed_ws_origin,
 )
+from memcanvas_server.routers.queue import router as queue_router
 from memcanvas_server.schemas import (
     AnswerQuestionRequest,
     ApproveToolRequest,
@@ -37,6 +42,7 @@ from memcanvas_server.state import ServerState
 
 def router(state: ServerState, workspace_change_lock: asyncio.Lock) -> APIRouter:
     api = APIRouter()
+    api.include_router(queue_router(state, workspace_change_lock))
 
     @api.post(
         "/api/canvases/{canvas_id}/bot-home",
@@ -88,12 +94,9 @@ def router(state: ServerState, workspace_change_lock: asyncio.Lock) -> APIRouter
             ws = state.workspace
             with ws.store.transaction():
                 ws.store.get_canvas(canvas_id)
-                session = ws.runs.create_session(
-                    f"sess_{uuid.uuid4().hex}",
-                    canvas_id,
-                    executor=req.executor or state.coding_preferences().preferred_coding_agent,
-                    **req.model_dump(exclude={"executor"}),
-                ).model_dump()
+                session = create_bot_session(
+                    ws, canvas_id, req, state.coding_preferences().preferred_coding_agent
+                )
             return changed(session)
 
     @api.get(
@@ -117,11 +120,7 @@ def router(state: ServerState, workspace_change_lock: asyncio.Lock) -> APIRouter
                         "SELECT 1 FROM workbench_bots WHERE home_session_id=?", (session_id,)
                     ).fetchone():
                         raise HTTPException(409, "Archive the bot from its home instead")
-            return changed(
-                state.workspace.runs.update_session(
-                    session_id, **req.model_dump(exclude_none=True)
-                ).model_dump()
-            )
+            return changed(patch_session_options(state.workspace, session_id, req))
 
     def changed(session):
         state.hub.publish_raw(
@@ -276,12 +275,12 @@ def router(state: ServerState, workspace_change_lock: asyncio.Lock) -> APIRouter
         cancelled = state.run_manager.cancel_run(run_id)
         return {"run_id": run_id, "cancelled": cancelled}
 
-    @api.post("/api/agent/runs/{run_id}/steer")
-    async def steer_codex_turn(run_id: str, req: CodexSteerRequest) -> dict[str, Any]:
+    @api.post("/api/agent/runs/{run_id}/steer", response_model=sessions.SteerReceipt)
+    async def steer_turn(run_id: str, req: CodexSteerRequest) -> dict[str, Any]:
         run = state.workspace.runs.get_run(run_id)
         _ensure_canvas_role(state.workspace, "human", run.canvas_id, "write")
         try:
-            await state.run_manager.steer_codex(run_id, **req.model_dump())
+            await state.run_manager.steer(run_id, **req.model_dump())
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
         return {"run_id": run_id, "turn_id": req.turn_id, "accepted": True}

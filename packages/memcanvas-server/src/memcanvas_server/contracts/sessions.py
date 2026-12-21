@@ -2,6 +2,8 @@
 
 from typing import Any, Literal, NotRequired, TypedDict
 
+from memcanvas_server.coding import accounts, driver
+
 
 class AgentTraceToolCall(TypedDict):
     call_id: NotRequired[str]
@@ -15,7 +17,7 @@ class AgentTraceToolCall(TypedDict):
     summary: NotRequired[dict[str, Any]]
 
 
-type CodingAgentId = Literal["claude", "codex", "agy", "dsh", "custom"]
+type CodingAgentId = driver.CodingAgentId
 
 
 type CodingPermissionMode = Literal["read-only", "ask", "auto"]
@@ -24,7 +26,7 @@ type CodingPermissionMode = Literal["read-only", "ask", "auto"]
 type CodingTransport = Literal["auto", "stream-json", "acp", "app-server"]
 
 
-type AccountAgent = Literal["codex", "claude"]
+type AccountAgent = accounts.AccountAgent
 
 
 class AgentAccountUsageItem(TypedDict):
@@ -60,11 +62,13 @@ class CodingAgentInfo(TypedDict):
 
 
 class CodingAgentsResponse(TypedDict):
+    account_agents: NotRequired[list[AccountAgent]]
     agents: list[CodingAgentInfo]
     preferred_coding_agent: CodingAgentId
 
 
 class AgentSession(TypedDict):
+    reasoning_effort: NotRequired[str | None]
     id: str
     canvas_id: str
     title: str
@@ -188,7 +192,14 @@ type AgentInboxItem = InboxPendingApprovalItem | InboxPendingQuestionItem | Inbo
 type ExecutionLocation = Literal["direct", "worktree"]
 
 
+class SteerReceipt(TypedDict):
+    run_id: str
+    turn_id: str
+    accepted: bool
+
+
 class CodexTurn(TypedDict):
+    reasoning_effort: NotRequired[str | None]
     permission_mode: CodingPermissionMode
     execution_location: ExecutionLocation
     turn_id: str

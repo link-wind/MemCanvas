@@ -76,6 +76,7 @@ class DriverCapabilities:
     transports: tuple[Literal["stream-json", "acp", "app-server"], ...] = ("stream-json",)
     read_only: bool = True
     folder_read_only: bool = False
+    effort_transport: CodingTransport | None = None
 
 
 def default_permission(permissions: tuple[PermissionMode, ...]) -> PermissionMode:
@@ -115,9 +116,18 @@ class AgentDriver:
     supports_model_override = False
     supports_dangerous_auto = False
     permission_notes: str | None = None
+    acp_supports_model_override = False
     acp_permissions: tuple[PermissionMode, ...] = ()
     account_args: tuple[str, ...] = ()
     account_stdin = False
+    account_stderr = False
+    control_session = None
+
+    def login_error(self, line: str) -> str | None:
+        return None
+
+    def acp_launch_options(self, model, resume):
+        return {}
 
     @property
     def supports_resume(self) -> bool:
@@ -156,7 +166,10 @@ class AgentDriver:
             raise InvalidReferenceError(
                 f"{self.name} does not support {permission_mode} with {transport}."
             )
-        if model and (transport == "acp" or not self.supports_model_override):
+        supports_model = (
+            self.acp_supports_model_override if transport == "acp" else self.supports_model_override
+        )
+        if model and not supports_model:
             raise InvalidReferenceError(
                 f"{self.name} does not support a model override with {transport}."
             )
@@ -229,6 +242,7 @@ class AgentDriver:
             supports_model_override=self.supports_model_override,
             supports_dangerous_auto=self.supports_dangerous_auto,
             acp_supported_permissions=list(self.acp_permissions),
+            acp_supports_model_override=self.acp_supports_model_override,
             permission_notes=self.permission_notes,
         )
 

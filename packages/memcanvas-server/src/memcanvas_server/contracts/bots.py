@@ -8,6 +8,9 @@ from .sessions import AgentInboxItem
 
 
 class WorkbenchBot(TypedDict):
+    default_agent: NotRequired[str | None]
+    default_model: NotRequired[str | None]
+    default_effort: NotRequired[str | None]
     id: str
     canvas_id: str
     name: str
