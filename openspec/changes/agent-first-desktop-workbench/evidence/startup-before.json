@@ -1,0 +1,255 @@
+{
+  "date": "2026-12-20",
+  "environment": "macOS, headless Chrome, production Vite bundle, separate temporary Git repository, one blank canvas, offline model catalog",
+  "probe": "apps/desktop/e2e/measure-startup.mjs",
+  "sourceSnapshotTree": "518d76d299d05f4a7668c17e3e1d4174655021f0",
+  "coordination": {
+    "provider": "magpie",
+    "model": "workbuddy/deepseek-v4.1-flash",
+    "seconds": 29.36,
+    "draftRevision": 2,
+    "proposal": [
+      {
+        "item_key": "a",
+        "title": "Python 引擎启动阻塞只读分析",
+        "executor": "codex",
+        "execution_location": "worktree",
+        "permission_mode": "read-only",
+        "depends_on": []
+      },
+      {
+        "item_key": "b",
+        "title": "桌面 bootstrap 可输入阻塞只读分析",
+        "executor": "codex",
+        "execution_location": "worktree",
+        "permission_mode": "read-only",
+        "depends_on": []
+      },
+      {
+        "item_key": "c",
+        "title": "启动分析结论与风险只读审核",
+        "executor": "builtin",
+        "execution_location": "direct",
+        "permission_mode": "read-only",
+        "depends_on": [
+          "a",
+          "b"
+        ]
+      }
+    ],
+    "reviewRevision": 3,
+    "review": [
+      {
+        "item_key": "a",
+        "title": "减少引擎启动的非必要工作",
+        "executor": "codex",
+        "execution_location": "worktree",
+        "permission_mode": "ask",
+        "depends_on": [],
+        "allowed_scope": [
+          "packages/memcanvas-server/src/memcanvas_server",
+          "tests/test_startup_lazy.py"
+        ],
+        "acceptance_criteria": [
+          "首个请求前可测量地减少非必要工作",
+          "保持接口及既有测试行为",
+          "新增延迟加载回归测试"
+        ]
+      },
+      {
+        "item_key": "b",
+        "title": "解除首屏输入对 Git 状态的等待",
+        "executor": "codex",
+        "execution_location": "worktree",
+        "permission_mode": "ask",
+        "depends_on": [],
+        "allowed_scope": [
+          "apps/desktop/src/stores/useWorkspaceStore.ts",
+          "apps/desktop/src/App.test.tsx"
+        ],
+        "acceptance_criteria": [
+          "Git 请求悬挂时仍进入可交互状态",
+          "不弱化重连和工作区隔离",
+          "附确定性测试"
+        ]
+      },
+      {
+        "item_key": "c",
+        "title": "审查两项交付的证据",
+        "executor": "builtin",
+        "execution_location": "direct",
+        "permission_mode": "read-only",
+        "depends_on": [
+          "a",
+          "b"
+        ],
+        "allowed_scope": [],
+        "acceptance_criteria": [
+          "明确区分有数据的结果和未验证项"
+        ]
+      }
+    ],
+    "errors": [],
+    "warnings": [],
+    "attemptsBeforeConfirmation": 0,
+    "checkoutsBeforeConfirmation": 0
+  },
+  "runs": [
+    {
+      "engine": "source",
+      "browser": "159.0.8154.112",
+      "warmup": {
+        "gitDelayMs": 0,
+        "handshakeMs": 278,
+        "launchToInputMs": 729,
+        "readyToInputMs": 451,
+        "gitRequests": 2,
+        "typedBeforeGit": false
+      },
+      "samples": [
+        {
+          "gitDelayMs": 0,
+          "handshakeMs": 276,
+          "launchToInputMs": 739,
+          "readyToInputMs": 463,
+          "gitRequests": 2,
+          "typedBeforeGit": false
+        },
+        {
+          "gitDelayMs": 1200,
+          "handshakeMs": 281,
+          "launchToInputMs": 1973,
+          "readyToInputMs": 1691,
+          "gitRequests": 2,
+          "typedBeforeGit": false
+        },
+        {
+          "gitDelayMs": 0,
+          "handshakeMs": 274,
+          "launchToInputMs": 748,
+          "readyToInputMs": 473,
+          "gitRequests": 2,
+          "typedBeforeGit": false
+        },
+        {
+          "gitDelayMs": 1200,
+          "handshakeMs": 274,
+          "launchToInputMs": 1974,
+          "readyToInputMs": 1700,
+          "gitRequests": 2,
+          "typedBeforeGit": false
+        },
+        {
+          "gitDelayMs": 0,
+          "handshakeMs": 275,
+          "launchToInputMs": 749,
+          "readyToInputMs": 474,
+          "gitRequests": 2,
+          "typedBeforeGit": false
+        },
+        {
+          "gitDelayMs": 1200,
+          "handshakeMs": 281,
+          "launchToInputMs": 1988,
+          "readyToInputMs": 1708,
+          "gitRequests": 2,
+          "typedBeforeGit": false
+        },
+        {
+          "gitDelayMs": 0,
+          "handshakeMs": 279,
+          "launchToInputMs": 749,
+          "readyToInputMs": 470,
+          "gitRequests": 2,
+          "typedBeforeGit": false
+        },
+        {
+          "gitDelayMs": 0,
+          "handshakeMs": 276,
+          "launchToInputMs": 748,
+          "readyToInputMs": 472,
+          "gitRequests": 2,
+          "typedBeforeGit": false
+        }
+      ]
+    },
+    {
+      "engine": "packaged",
+      "browser": "159.0.8154.112",
+      "warmup": {
+        "gitDelayMs": 0,
+        "handshakeMs": 305,
+        "launchToInputMs": 774,
+        "readyToInputMs": 470,
+        "gitRequests": 2,
+        "typedBeforeGit": false
+      },
+      "samples": [
+        {
+          "gitDelayMs": 0,
+          "handshakeMs": 302,
+          "launchToInputMs": 768,
+          "readyToInputMs": 465,
+          "gitRequests": 2,
+          "typedBeforeGit": false
+        },
+        {
+          "gitDelayMs": 1200,
+          "handshakeMs": 302,
+          "launchToInputMs": 1990,
+          "readyToInputMs": 1687,
+          "gitRequests": 2,
+          "typedBeforeGit": false
+        },
+        {
+          "gitDelayMs": 0,
+          "handshakeMs": 303,
+          "launchToInputMs": 756,
+          "readyToInputMs": 453,
+          "gitRequests": 2,
+          "typedBeforeGit": false
+        },
+        {
+          "gitDelayMs": 1200,
+          "handshakeMs": 323,
+          "launchToInputMs": 2018,
+          "readyToInputMs": 1696,
+          "gitRequests": 2,
+          "typedBeforeGit": false
+        },
+        {
+          "gitDelayMs": 0,
+          "handshakeMs": 329,
+          "launchToInputMs": 794,
+          "readyToInputMs": 465,
+          "gitRequests": 2,
+          "typedBeforeGit": false
+        },
+        {
+          "gitDelayMs": 1200,
+          "handshakeMs": 303,
+          "launchToInputMs": 1988,
+          "readyToInputMs": 1685,
+          "gitRequests": 2,
+          "typedBeforeGit": false
+        },
+        {
+          "gitDelayMs": 0,
+          "handshakeMs": 313,
+          "launchToInputMs": 777,
+          "readyToInputMs": 464,
+          "gitRequests": 2,
+          "typedBeforeGit": false
+        },
+        {
+          "gitDelayMs": 0,
+          "handshakeMs": 305,
+          "launchToInputMs": 766,
+          "readyToInputMs": 461,
+          "gitRequests": 2,
+          "typedBeforeGit": false
+        }
+      ]
+    }
+  ]
+}

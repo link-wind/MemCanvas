@@ -3,7 +3,8 @@
 
 Run from the checkout with:
   `uv run --no-group research --no-dev --with pyinstaller python scripts/build_sidecar.py`
-Use `--tauri-triple` with the native Rust target for a Tauri release bundle.
+For Tauri, use `--onedir` with tauri.sidecar.macos.conf.json on macOS, or
+`--tauri-triple` with tauri.sidecar.conf.json for a single-file sidecar on Windows.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -32,7 +34,6 @@ HIDDEN_IMPORTS = (
     "fastapi",
     "starlette",
     "pydantic",
-    "httpx",
     "pypdf",
     "networkx",
     "memcanvas",
@@ -45,6 +46,7 @@ EXCLUDED_MODULES = (
     "IPython",
     "llvmlite",
     "matplotlib",
+    "memcanvas_eval",
     "numba",
     "numpy",
     "onnxruntime",
@@ -138,8 +140,8 @@ def smoke_test(binary: Path) -> None:
             env["PATH"] = os.pathsep.join((os.path.join(system_root, "System32"), system_root))
         else:
             env["PATH"] = os.defpath
-        env["MEMCANVAS_PROVIDERS_TOML"] = str(directory / "providers.toml")
         log = directory / "stderr.log"
+        started = time.monotonic()
         with (
             log.open("wb") as stderr,
             subprocess.Popen(
@@ -176,6 +178,7 @@ def smoke_test(binary: Path) -> None:
                     ) from exc
                 if frame is None:
                     raise RuntimeError("Sidecar exited before sending a ready handshake.")
+                print(f"Engine ready in {time.monotonic() - started:.3f}s", flush=True)
                 proc.stdin.close()
                 try:
                     returncode = proc.wait(timeout=5)
@@ -234,24 +237,40 @@ def main() -> None:
             "PyInstaller",
             "--noconfirm",
             "--clean",
-            f"--{args.layout}",
-            "--name",
-            NAME,
             "--distpath",
             str(dist),
             "--workpath",
             str(build_dir / "work"),
+        ]
+        spec_args = [
+            f"--{args.layout}",
+            "--name",
+            NAME,
             "--specpath",
             str(build_dir),
             "--collect-submodules",
             "uvicorn",
         ]
         for module in HIDDEN_IMPORTS:
-            command.extend(("--hidden-import", module))
-        if not args.include_research:
+            spec_args.extend(("--hidden-import", module))
+        if args.include_research:
+            # The local embedder is discovered through package entry point metadata.
+            spec_args.extend(("--copy-metadata", "memcanvas-eval"))
+            spec_args.extend(("--hidden-import", "memcanvas_eval.embeddings"))
+        else:
             for module in EXCLUDED_MODULES:
-                command.extend(("--exclude-module", module))
-        command.append(str(wrapper))
+                spec_args.extend(("--exclude-module", module))
+        spec_args.append(str(wrapper))
+        mac_bundle = sys.platform == "darwin" and args.layout == "onedir"
+        if mac_bundle:
+            # BUNDLE separates resources from signed code, retaining PyInstaller's
+            # cross-links. Keep the console bootloader for MCP and parent stdin EOF.
+            spec = build_dir / f"{NAME}.spec"
+            makespec = [sys.executable, "-m", "PyInstaller.utils.cliutils.makespec", *spec_args]
+            print(shlex.join(makespec), flush=True)
+            command.append(str(spec))
+        else:
+            command.extend(spec_args)
         destination = output_dir / (f"{name}{EXE_SUFFIX}" if args.layout == "onefile" else name)
         print(shlex.join(command), flush=True)
         print(f"Output: {destination}", flush=True)
@@ -274,8 +293,19 @@ def main() -> None:
             "    server_main()\n",
             encoding="utf-8",
         )
+        if mac_bundle:
+            subprocess.run(makespec, check=True, cwd=ROOT)
+            with spec.open("a", encoding="utf-8") as stream:
+                stream.write(
+                    f"\napp = BUNDLE(coll, name='{NAME}.app', "
+                    "bundle_identifier='ai.memcanvas.sidecar')\n"
+                )
         subprocess.run(command, check=True, cwd=ROOT)
         artifact = dist / (f"{NAME}{EXE_SUFFIX}" if args.layout == "onefile" else NAME)
+        if mac_bundle:
+            contents = dist / f"{NAME}.app" / "Contents"
+            for directory in ("Frameworks", "Resources"):
+                (contents / directory).rename(artifact / directory)
         if args.smoke_test:
             smoke_test(artifact if args.layout == "onefile" else artifact / f"{NAME}{EXE_SUFFIX}")
         output_dir.mkdir(parents=True, exist_ok=True)

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 from memcanvas.compiler.context_compiler import ContextCompiler
-from memcanvas.runtime.toolsets import build_epistemic_canvas_tools
+from memcanvas.engine.graph_edits import mutate_graph
 from memcanvas.workspace import MemCanvasWorkspace
 from memcanvas_server.app import create_app
 
@@ -185,10 +185,8 @@ def test_mutate_graph_persists_zone_and_extension_point(tmp_path: Path) -> None:
     ws = MemCanvasWorkspace(tmp_path / "ws")
     try:
         cvs = ws.canvas.create_canvas("human", "Agent Blueprint")
-        tools = {t.spec.name: t for t in build_epistemic_canvas_tools(ws, interactive=True)}
-        mutate = tools["mutate_graph"]
 
-        res = mutate.handler(
+        res = mutate_graph(ws,
             "human",
             {
                 "canvas_id": cvs.id,
@@ -212,7 +210,7 @@ def test_mutate_graph_persists_zone_and_extension_point(tmp_path: Path) -> None:
         assert saved.metadata["extension_point"] == "ToolRuntime"
 
         # Update title only -> preserves existing zone & extension_point
-        res2 = mutate.handler(
+        res2 = mutate_graph(ws,
             "human",
             {
                 "canvas_id": cvs.id,

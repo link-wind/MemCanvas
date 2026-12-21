@@ -10,12 +10,13 @@ import pytest
 from fastapi.testclient import TestClient
 from memcanvas.domain.models import Attachment
 from memcanvas.engine.artifacts import check_code_ref_drift, compute_code_ref_fingerprint
+from graph_actions import GraphActions
+from memcanvas.engine.graph_edits import mutate_graph
 from memcanvas.runtime.skills import get_skill, list_skills
-from memcanvas.runtime.toolsets import build_epistemic_canvas_tools, run_epistemic_lint
+from memcanvas.engine.lint import run_epistemic_lint
 from memcanvas.workspace import MemCanvasWorkspace
 from memcanvas_mcp.server import MemCanvasMCPServer
 from memcanvas_server.app import create_app
-from memcanvas_server.toolsets import build_desktop_acquisition_tools
 
 
 def test_universal_nodes_attachments_and_snapshot_roundtrip(tmp_path: Path) -> None:
@@ -320,17 +321,13 @@ def test_server_artifacts_upload_preview_code_lint_and_media_demo(tmp_path: Path
         assert any(f["code"] == "STALE_CODE_REF" for f in lint["findings"])
 
         state = app.state.memcanvas
-        tools = {t.spec.name: t for t in build_desktop_acquisition_tools(state)}
-        assert "search_github" in tools
-        assert "attach_artifact" not in tools
-        epistemic_tools = {t.spec.name: t for t in build_epistemic_canvas_tools(state.workspace)}
         canvas_id, node_id = "media_app_arch", "m_cache_sync"
         uri = "artifacts/cache_monitor.html"
         (tmp_path / uri).write_text("<html><h1>Cache Monitor</h1></html>")
         original = next(
             n for n in state.workspace.store.list_working_nodes(canvas_id) if n.id == node_id
         )
-        res = epistemic_tools["mutate_graph"].handler(
+        res = mutate_graph(state.workspace,
             "human",
             {
                 "canvas_id": canvas_id,
@@ -350,163 +347,16 @@ def test_server_artifacts_upload_preview_code_lint_and_media_demo(tmp_path: Path
         )
 
 
-def test_search_github_auth_cache_relaxation_and_rate_limit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import httpx
-    from memcanvas_server.app import create_app
-    from memcanvas_server.toolsets import (
-        _clear_github_search_caches,
-        build_desktop_acquisition_tools,
-        search_github_repositories,
-    )
-
-    _clear_github_search_caches()
-    monkeypatch.setenv("GITHUB_TOKEN", "ghp_test_token_123")
-
-    seen_calls: list[tuple[str, str | None]] = []
-
-    def _fake_get(url: str, *, params: dict, headers: dict, timeout: float) -> httpx.Response:
-        q = str(params["q"])
-        seen_calls.append((q, headers.get("Authorization")))
-        req = httpx.Request("GET", url, params=params, headers=headers)
-        # Long natural-language query returns empty -> automatic relaxation retries concise terms
-        if len(q.split()) > 4:
-            return httpx.Response(200, request=req, json={"items": []})
-        if "rate-limit-me" in q:
-            return httpx.Response(
-                403,
-                request=req,
-                headers={"X-RateLimit-Remaining": "0", "Retry-After": "42"},
-                json={"message": "API rate limit exceeded"},
-            )
-        return httpx.Response(
-            200,
-            request=req,
-            json={
-                "items": [
-                    {
-                        "full_name": "shaka-project/shaka-player",
-                        "html_url": "https://github.com/shaka-project/shaka-player",
-                        "description": "JavaScript player library / DASH & HLS client / MSE-EME",
-                        "stargazers_count": 9000,
-                        "language": "JavaScript",
-                        "topics": ["hls", "drm"],
-                    }
-                ]
-            },
-        )
-
-    monkeypatch.setattr(httpx, "get", _fake_get)
-
-    # 1. Verbose query relaxes automatically and sends Bearer token
-    repos = search_github_repositories(
-        "video streaming app architecture Flutter HLS player offline download",
-        max_results=3,
-    )
-    assert len(repos) == 1
-    assert repos[0]["full_name"] == "shaka-project/shaka-player"
-    assert len(seen_calls) == 2
-    assert seen_calls[0][1] == "Bearer ghp_test_token_123"
-    assert len(seen_calls[1][0].split()) <= 3
-
-    # 2. Second identical query hits TTL cache with 0 additional HTTP requests
-    cached_repos = search_github_repositories(
-        "video streaming app architecture Flutter HLS player offline download",
-        max_results=3,
-    )
-    assert cached_repos == repos
-    assert len(seen_calls) == 2
-
-    # 3. Rate-limited response is returned gracefully by tool handler without raising 403 crash
-    app = create_app(tmp_path)
-    tools = {t.spec.name: t for t in build_desktop_acquisition_tools(app.state.memcanvas)}
-    out = tools["search_github"].handler("human", {"query": "rate-limit-me", "max_results": 3})
-    assert out["repositories"] == []
-    assert out["rate_limited"] is True
-    assert out["retry_after_seconds"] == 42
-    assert "rate limit" in out["hint"].lower()
-    _clear_github_search_caches()
-
-
-def test_async_runtime_synthesizes_final_answer_when_budget_exhausted(tmp_path: Path) -> None:
-    import asyncio
-
-    from memcanvas.backends import MemCanvasBackend
-    from memcanvas.runtime.async_runtime import AsyncAgentRuntime
-    from memcanvas.runtime.llm import LLMResponse, ToolCall
-    from memcanvas.runtime.protocol import TaskState
-    from memcanvas.workspace import MemCanvasWorkspace
-
-    ws = MemCanvasWorkspace(tmp_path / "budget_synth.db")
-    cvs = ws.canvas.create_canvas("human", "Arch Canvas", canvas_id="arch_synth")
-    ws.scope.grant("human", cvs.id, "admin")
-    backend = MemCanvasBackend(ws)
-
-    class _ScriptedBudgetProvider:
-        model = "fake-synth"
-
-        def __init__(self) -> None:
-            self.calls = 0
-
-        def generate(self, messages, tools):
-            self.calls += 1
-            if self.calls == 1:
-                assert len(tools) > 0
-                return LLMResponse(
-                    content="",
-                    tool_calls=[
-                        ToolCall(
-                            id="tc_1",
-                            name="get_canvas_overview",
-                            arguments={"canvas_id": "arch_synth"},
-                        )
-                    ],
-                    prompt_tokens=600,
-                    completion_tokens=40,
-                )
-            # Synthesis call must disable tools so it always yields a textual summary
-            assert tools == []
-            return LLMResponse(
-                content="基于已读取的画布概览，建议拆分为播放内核、缓存同步与界面层。",
-                tool_calls=[],
-                prompt_tokens=300,
-                completion_tokens=60,
-            )
-
-    async def _run():
-        rt = AsyncAgentRuntime(backend, _ScriptedBudgetProvider())
-        final_res = None
-        async for ev in rt.run_task_stream(
-            run_id="run_synth_1",
-            agent_id="human",
-            task_state=TaskState(task_id="t1", canvas_id="arch_synth", query="规划架构"),
-            task_prompt="规划架构",
-            max_steps=4,
-            max_total_tokens=500,
-        ):
-            if ev.event_type == "run.completed":
-                final_res = ev.payload["result"]
-        return final_res
-
-    result = asyncio.run(_run())
-    assert result is not None
-    assert result["terminated_reason"] == "token_budget_exceeded"
-    assert "播放内核" in result["final_answer"]
-
-
 def test_mutate_graph_atomic_rollback_and_dedup(tmp_path: Path) -> None:
     ws = MemCanvasWorkspace(tmp_path / "atomic_graph.db")
     cvs = ws.canvas.create_canvas("human", "Atomic Canvas", canvas_id="atomic_cvs")
     ws.scope.grant("human", cvs.id, "admin")
-    tools = {t.spec.name: t for t in build_epistemic_canvas_tools(ws)}
-    mutate = tools["mutate_graph"].handler
 
     from pydantic import ValidationError
 
     # 1. Invalid edge relation must roll back entire batch: 0 nodes persisted, rev stays 0
     with pytest.raises(ValidationError):
-        mutate(
+        mutate_graph(ws,
             "human",
             {
                 "canvas_id": cvs.id,
@@ -523,7 +373,7 @@ def test_mutate_graph_atomic_rollback_and_dedup(tmp_path: Path) -> None:
     assert ws.canvas.list_working_nodes("human", cvs.id) == []
 
     # 2. Tolerant temp_id lookup ('$dec_1' referenced as 'dec_1') commits atomically in 1 rev
-    out = mutate(
+    out = mutate_graph(ws,
         "human",
         {
             "canvas_id": cvs.id,
@@ -542,7 +392,7 @@ def test_mutate_graph_atomic_rollback_and_dedup(tmp_path: Path) -> None:
     assert len(out["edge_ids"]) == 1
 
     # 3. Retrying same (kind, title) without node_id updates idempotently instead of duplicating
-    out2 = mutate(
+    out2 = mutate_graph(ws,
         "human",
         {
             "canvas_id": cvs.id,
@@ -557,435 +407,14 @@ def test_mutate_graph_atomic_rollback_and_dedup(tmp_path: Path) -> None:
     assert out2["updated_node_ids"] == [out["temp_id_map"]["$m_gw"]]
 
 
-def test_async_runtime_ask_user_and_approve_all_in_run(tmp_path: Path) -> None:
-    import asyncio
-
-    from memcanvas.backends import MemCanvasBackend
-    from memcanvas.runtime import (
-        AsyncAgentRuntime,
-        ComposableBackend,
-        HITLDecision,
-        LLMResponse,
-        TaskState,
-        ToolCall,
-        UserQuestionResponse,
-    )
-
-    ws = MemCanvasWorkspace(tmp_path / "ask_user.db")
-    cvs = ws.canvas.create_canvas("human", "Plan Canvas", canvas_id="plan_cvs")
-    ws.scope.grant("human", cvs.id, "admin")
-    app = create_app(tmp_path / "server_ws")
-    backend = ComposableBackend(
-        MemCanvasBackend(ws),
-        extra_tools=[
-            *build_epistemic_canvas_tools(ws),
-            *build_desktop_acquisition_tools(app.state.memcanvas),
-        ],
-    )
-
-    class _InteractiveProvider:
-        model = "fake-interactive"
-
-        def __init__(self) -> None:
-            self.step = 0
-
-        def generate(self, messages, tools):
-            self.step += 1
-            if self.step == 1:
-                return LLMResponse(
-                    content="",
-                    tool_calls=[
-                        ToolCall(
-                            id="q1",
-                            name="ask_user",
-                            arguments={
-                                "questions": [
-                                    {
-                                        "question": "优先支持的平台？",
-                                        "options": [
-                                            {"label": "iOS + Android", "recommended": True},
-                                            {"label": "Web PWA"},
-                                        ],
-                                    }
-                                ]
-                            },
-                        )
-                    ],
-                )
-            if self.step == 2:
-                # Two mutating writes in one turn: first approves all in run, second auto-runs
-                return LLMResponse(
-                    content="",
-                    tool_calls=[
-                        ToolCall(
-                            id="m1",
-                            name="mutate_graph",
-                            arguments={
-                                "canvas_id": cvs.id,
-                                "upsert_nodes": [{"kind": "module", "title": "移动端播放器"}],
-                            },
-                        ),
-                        ToolCall(
-                            id="m2",
-                            name="mutate_graph",
-                            arguments={
-                                "canvas_id": cvs.id,
-                                "upsert_nodes": [{"kind": "module", "title": "离线下载器"}],
-                            },
-                        ),
-                    ],
-                )
-            return LLMResponse(
-                content="已按你的选择（iOS + Android）创建 2 个模块。",
-                tool_calls=[],
-            )
-
-    async def _run():
-        rt = AsyncAgentRuntime(backend, _InteractiveProvider())
-        approval_prompts = 0
-        question_events = []
-
-        async def _on_approve(approval_id: str, call: ToolCall) -> HITLDecision:
-            nonlocal approval_prompts
-            approval_prompts += 1
-            return HITLDecision(
-                approval_id=approval_id, approved=True, approve_all_in_run=True
-            )
-
-        async def _on_question(question_id: str, call: ToolCall) -> UserQuestionResponse:
-            return UserQuestionResponse(
-                question_id=question_id,
-                answers=[{"question": "优先支持的平台？", "selected": ["iOS + Android"]}],
-            )
-
-        final_res = None
-        async for ev in rt.run_task_stream(
-            run_id="run_q1",
-            agent_id="human",
-            task_state=TaskState(task_id="t1", canvas_id=cvs.id, query="规划平台"),
-            task_prompt="规划平台",
-            require_approval_for=frozenset({"mutate_graph"}),
-            approval_handler=_on_approve,
-            question_handler=_on_question,
-        ):
-            if ev.event_type == "tool.question_required":
-                question_events.append(ev.payload)
-            if ev.event_type == "run.completed":
-                final_res = ev.payload["result"]
-        return final_res, approval_prompts, question_events
-
-    res, approval_prompts, q_events = asyncio.run(_run())
-    assert len(q_events) == 1
-    assert q_events[0]["questions"][0]["question"] == "优先支持的平台？"
-    assert approval_prompts == 1  # Second mutate_graph auto-approved by approve_all_in_run!
-    assert res is not None
-    assert "iOS + Android" in res["final_answer"]
-    active = [n for n in ws.canvas.list_working_nodes("human", cvs.id) if n.status != "archived"]
-    assert {n.title for n in active} == {"移动端播放器", "离线下载器"}
-
-
-def test_subcanvas_pack_and_import_ergonomics_without_expected_rev(tmp_path: Path) -> None:
-    from memcanvas.backends import MemCanvasBackend
-    from memcanvas.runtime import ComposableBackend
-
-    ws = MemCanvasWorkspace(tmp_path / "pack_ergo.db")
-    parent = ws.canvas.create_canvas("human", "App Root", canvas_id="app_root")
-    ws.scope.grant("human", parent.id, "admin")
-    backend = ComposableBackend(
-        MemCanvasBackend(ws),
-        extra_tools=build_epistemic_canvas_tools(ws),
-    )
-
-    # 1. Agent creates a sub-canvas for a subsystem
-    res_create = backend.execute_tool(
-        "human",
-        "create_canvas",
-        {"title": "离线缓存网关子系统", "description": "独立子架构"},
-    )
-    assert res_create.ok
-    sub_id = res_create.data["canvas_id"]
-
-    # 2. Agent populates the sub-canvas via mutate_graph
-    res_mut = backend.execute_tool(
-        "human",
-        "mutate_graph",
-        {
-            "canvas_id": sub_id,
-            "upsert_nodes": [
-                {"temp_id": "$m1", "kind": "module", "title": "分片预加载调度器"},
-                {"temp_id": "$d1", "kind": "decision", "title": "仅在 Wi-Fi 下预取下一集"},
-            ],
-            "link_edges": [
-                {"src": "$d1", "dst": "$m1", "relation": "implements"},
-            ],
-        },
-    )
-    assert res_mut.ok
-
-    # 3. Agent packs the sub-canvas WITHOUT expected_rev and with concise string claims/caveats
-    res_pack = backend.execute_tool(
-        "human",
-        "pack_canvas",
-        {
-            "canvas_id": sub_id,
-            "contract": {
-                "purpose": "封装离线缓存与分段预取策略",
-                "key_claims": ["支持按剧集配额清理"],
-                "caveats_and_assumptions": ["需遵循 iOS 后台保活配额限制"],
-            },
-        },
-    )
-    assert res_pack.ok, res_pack.error
-    cap_id = res_pack.data["capsule_id"]
-
-    # 4. Agent imports the Capsule into parent canvas WITHOUT expected_rev
-    res_imp = backend.execute_tool(
-        "human",
-        "import_capsule",
-        {"target_canvas_id": parent.id, "capsule_id": cap_id},
-    )
-    assert res_imp.ok, res_imp.error
-    parent_nodes = ws.canvas.list_working_nodes("human", parent.id)
-    assert any(
-        n.id == res_imp.data["node_id"] and n.kind == "capsule"
-        for n in parent_nodes
-    )
-
-
-def test_multi_turn_agent_conversation_memory_and_reset(tmp_path: Path) -> None:
-    import asyncio
-
-    from memcanvas.runtime.llm import LLMResponse
-
-    app = create_app(tmp_path)
-    state = app.state.memcanvas
-    cvs = state.workspace.canvas.create_canvas("human", "Memory Canvas", canvas_id="mem_cvs")
-    state.workspace.scope.grant("human", cvs.id, "admin")
-
-    seen_histories: list[list[tuple[str, str]]] = []
-
-    class _TurnAwareProvider:
-        model = "fake-memory"
-
-        def __init__(self, reply: str) -> None:
-            self.reply = reply
-
-        def generate(self, messages, tools):
-            seen_histories.append([(m.role, m.content) for m in messages if m.role != "system"])
-            return LLMResponse(content=self.reply, tool_calls=[])
-
-    async def _run_turn(prompt: str, reply: str, *, history_since: str | None = None) -> None:
-        run_id = state.run_manager.start_run(
-            canvas_id=cvs.id,
-            actor_id="human",
-            prompt=prompt,
-            model="fake-memory",
-            history_since=history_since,
-            provider_override=_TurnAwareProvider(reply),
-        )
-        async for _ in state.run_manager.subscribe(run_id):
-            pass
-
-    async def _scenario() -> None:
-        # Turn 1: Agent outputs two candidate proposals
-        await _run_turn(
-            "给我两个播放网关方案",
-            "方案 A：直接走 AVPlayer 本地代理。\n方案 B：Rust 统一分片代理服务。",
-        )
-        # Turn 2: User selects one without repeating details -> Turn 2 sees Turn 1 prompt + answer!
-        await _run_turn("选方案 B，直接按它设计", "好的，已记住你选择了方案 B（Rust 分片代理）。")
-        # Turn 3: With fresh history_since in the future -> prior turns are excluded cleanly
-        await _run_turn(
-            "开启新话题",
-            "这是新对话。",
-            history_since="2099-01-01T00:00:00+00:00",
-        )
-
-    asyncio.run(_scenario())
-
-    # Turn 1 saw only user prompt
-    assert seen_histories[0] == [("user", "给我两个播放网关方案")]
-    # Turn 2 saw Turn 1 user + Turn 1 assistant (with Scheme A/B) + Turn 2 user!
-    assert seen_histories[1][0] == ("user", "给我两个播放网关方案")
-    assert seen_histories[1][1][0] == "assistant"
-    assert "方案 B：Rust 统一分片代理服务" in seen_histories[1][1][1]
-    assert seen_histories[1][2] == ("user", "选方案 B，直接按它设计")
-    # Turn 3 reset cleanly
-    assert seen_histories[2] == [("user", "开启新话题")]
-
-
-def test_context_system_prefix_pruning_pin_focus_compaction_and_memory(tmp_path: Path) -> None:
-    import asyncio
-    import json
-
-    from memcanvas.domain.models import NodeViewState
-    from memcanvas.runtime.async_runtime import _prune_tool_messages
-    from memcanvas.runtime.llm import ChatMessage, LLMResponse
-    from memcanvas.storage.run_repo import AgentRunRecord
-
-    # 1. Verify Tool Output Pruning preserves protect window, errors, and ask_user
-    long_payload = json.dumps(
-        {"ok": True, "data": {"repositories": [{"full_name": "a/b", "blob": "x" * 1600}]}}
-    )
-    ask_payload = json.dumps(
-        {"ok": True, "data": {"answers": [{"selected": ["iOS"]}], "blob": "y" * 1400}}
-    )
-    msgs = [
-        ChatMessage(role="user", content="start"),
-        ChatMessage(role="tool", name="search_github", tool_call_id="c1", content=long_payload),
-        ChatMessage(
-            role="tool",
-            name="search_github",
-            tool_call_id="c2",
-            content=json.dumps({"ok": False, "error": {"message": "403 rate limit"}}),
-        ),
-        ChatMessage(
-            role="tool",
-            name="ask_user",
-            tool_call_id="c3",
-            content=ask_payload,
-        ),
-        ChatMessage(role="tool", name="inspect", tool_call_id="c4", content=long_payload),
-        ChatMessage(role="tool", name="inspect", tool_call_id="c5", content=long_payload),
-        ChatMessage(role="tool", name="inspect", tool_call_id="c6", content=long_payload),
-        ChatMessage(role="tool", name="inspect", tool_call_id="c7", content=long_payload),
-    ]
-    pruned = _prune_tool_messages(msgs, protect_last_messages=4, protect_tokens=1600)
-    assert pruned[1].content.startswith("[pruned search_github output: 1 repos (a/b)")
-    assert "403 rate limit" in pruned[2].content  # Errors are never pruned
-    assert "y" * 100 in pruned[3].content  # ask_user is never pruned
-    assert pruned[-1].content == long_payload  # Protect window intact
-
-    # 2. Verify Pin & Focus boosts inside ContextCompiler
-    app = create_app(tmp_path)
-    state = app.state.memcanvas
-    ws = state.workspace
-    cvs = ws.canvas.create_canvas("human", "Context Budget Test", canvas_id="ctx_budget")
-    ws.scope.grant("human", cvs.id, "admin")
-    rev = 0
-    for idx in range(7):
-        _, rev = ws.canvas.upsert_node(
-            "human",
-            cvs.id,
-            expected_rev=rev,
-            node_id=f"n_{idx}",
-            kind="evidence" if idx == 6 else "module",
-            title=f"模块 {idx} 长标题补充描述上下文占用",
-            content="详细说明内容 " * 14,
-        )
-    # Pin lowest-priority node n_6 into permanent context via view_state
-    ws.store.upsert_view_state(
-        NodeViewState(canvas_id=cvs.id, node_id="n_6", x=10, y=10, pinned_to_context=True)
-    )
-    compiled = ws.compiler.compile(
-        "human",
-        cvs.id,
-        query="无关查询词",
-        token_budget=260,
-        focused_node_ids=["n_5"],
-    )
-    assert f"{cvs.id}@HEAD:n_6" in compiled.included_refs
-    assert "[PINNED]" in compiled.text
-    assert f"{cvs.id}@HEAD:n_5" in compiled.included_refs
-    assert "[FOCUSED]" in compiled.text
-
-    # 3. Verify remember_preference (MEMORY.md) + Session Compaction across 5+ runs
-    tools = {t.spec.name: t for t in build_desktop_acquisition_tools(state)}
-    mem_res = tools["remember_preference"].handler(
-        "human",
-        {"category": "TechStack", "note": "音视频端优先 Swift + Kotlin 原生桥接"},
-    )
-    assert mem_res["saved"] is True
-
-    # Seed 5 completed turns in one session, then run turn 6 -> triggers compaction of oldest 2!
-    sess = ws.runs.create_session("sess_comp_1", cvs.id, title="Architecture session")
-    for turn in range(1, 6):
-        ws.runs.create_run(
-            AgentRunRecord(
-                id=f"run_old_{turn}",
-                canvas_id=cvs.id,
-                session_id=sess.id,
-                actor_id="human",
-                model="fake-comp",
-                prompt=f"第 {turn} 轮问题",
-                status="completed",
-                final_answer=f"方案 A：轻量方案 {turn}\n方案 B：Rust 核心方案 {turn}",
-                traces=[
-                    {
-                        "step": 1,
-                        "compiled_tokens": 100,
-                        "tool_calls": [
-                            {
-                                "name": "ask_user",
-                                "ok": True,
-                                "args": {},
-                                "summary": {
-                                    "answers": [
-                                        {"question": f"Q{turn}", "selected": [f"方案 B{turn}"]}
-                                    ]
-                                },
-                            }
-                        ],
-                    }
-                ],
-                created_at=f"2026-12-06T12:00:0{turn}+00:00",
-                finished_at=f"2026-12-06T12:00:1{turn}+00:00",
-            )
-        )
-
-    captured_msgs: list[tuple[str, str]] = []
-
-    class _InspectorProvider:
-        model = "fake-comp"
-
-        def generate(self, messages, tools):
-            captured_msgs.extend((m.role, m.content) for m in messages)
-            return LLMResponse(content="已承接上下文与记忆偏好。", tool_calls=[])
-
-    async def _run_sixth() -> None:
-        rid = state.run_manager.start_run(
-            canvas_id=cvs.id,
-            actor_id="human",
-            prompt="按之前说的继续",
-            model="fake-comp",
-            session_id=sess.id,
-            focused_node_id="n_5",
-            provider_override=_InspectorProvider(),
-        )
-        async for _ in state.run_manager.subscribe(rid):
-            pass
-
-    asyncio.run(_run_sixth())
-
-    updated_sess = ws.runs.get_session(sess.id)
-    assert updated_sess.compacted_until_run_id == "run_old_2"
-    assert "方案 B1" in updated_sess.compacted_summary
-    # Verify Prompt-Cache-friendly message ordering:
-    # index 0 = immutable system prompt + Persistent Workspace Memory
-    assert captured_msgs[0][0] == "system"
-    assert "Swift + Kotlin 原生桥接" in captured_msgs[0][1]
-    # index 1 = compacted summary of earlier turns
-    assert captured_msgs[1][0] == "system"
-    assert "Compacted Earlier Conversation Summary" in captured_msgs[1][1]
-    # dynamic canvas working memory comes AFTER prior conversation turns (just before user prompt)
-    assert captured_msgs[-2][0] == "system"
-    assert "[PINNED]" in captured_msgs[-2][1]
-    assert captured_msgs[-1] == ("user", "按之前说的继续")
-
-
 def test_edge_dedup_self_loop_archived_endpoint_and_dag_cycle_prevention(tmp_path: Path) -> None:
-    from memcanvas.backends import MemCanvasBackend
     from memcanvas.domain.errors import InvalidReferenceError
     from memcanvas.domain.models import Edge, NodeRef
-    from memcanvas.runtime import ComposableBackend
 
     ws = MemCanvasWorkspace(tmp_path / "edge_integrity.db")
     cvs = ws.canvas.create_canvas("human", "Edge Integrity Canvas", canvas_id="edge_cvs")
     ws.scope.grant("human", cvs.id, "admin")
-    backend = ComposableBackend(
-        MemCanvasBackend(ws),
-        extra_tools=build_epistemic_canvas_tools(ws),
-    )
+    backend = GraphActions(ws)
 
     # 1. Intra-batch duplicate edge + repeat call edge reuse same edge_id (no duplicate edges)
     res1 = backend.execute_tool(
@@ -1147,18 +576,13 @@ def test_edge_dedup_self_loop_archived_endpoint_and_dag_cycle_prevention(tmp_pat
 
 
 def test_canvas_compaction_detection_advisory_and_atomic_subcanvas_fold(tmp_path: Path) -> None:
-    from memcanvas.backends import MemCanvasBackend
-    from memcanvas.runtime import ComposableBackend
 
     app = create_app(tmp_path)
     state = app.state.memcanvas
     ws = state.workspace
     cvs = ws.canvas.create_canvas("human", "Dense App Architecture", canvas_id="dense_cvs")
     ws.scope.grant("human", cvs.id, "admin")
-    backend = ComposableBackend(
-        MemCanvasBackend(ws),
-        extra_tools=build_epistemic_canvas_tools(ws),
-    )
+    backend = GraphActions(ws)
 
     # Populate 10 flat nodes with two natural clusters + cross-boundary edges
     res = backend.execute_tool(
@@ -1297,8 +721,6 @@ def test_canvas_compaction_detection_advisory_and_atomic_subcanvas_fold(tmp_path
 
 
 def test_delete_canvas_tool_and_rest_api_with_capsule_dependency_guard(tmp_path: Path) -> None:
-    from memcanvas.backends import MemCanvasBackend
-    from memcanvas.runtime import ComposableBackend
 
     app = create_app(tmp_path)
     ws = app.state.memcanvas.workspace
@@ -1311,10 +733,7 @@ def test_delete_canvas_tool_and_rest_api_with_capsule_dependency_guard(tmp_path:
     sub_extra = ws.canvas.create_canvas("human", "Extra Sub", canvas_id="del_extra")
     ws.scope.grant("human", sub_extra.id, "admin")
 
-    backend = ComposableBackend(
-        MemCanvasBackend(ws),
-        extra_tools=build_epistemic_canvas_tools(ws),
-    )
+    backend = GraphActions(ws)
 
     # Pack sub_used and import it onto root -> must refuse deletion while mounted
     backend.execute_tool(

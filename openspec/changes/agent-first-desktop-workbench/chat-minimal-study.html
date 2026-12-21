@@ -1,0 +1,1668 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MemCanvas · 极简对话界面设计研究（参考 Orca）</title>
+<style>
+/* ==========================================================================
+   Orca-aligned neutral palette & 4-step ink hierarchy
+   - Canvas & reading column: max-width 46rem (736px)
+   - No boxes around assistant prose; subtle 4%/7% fill only for user bubble & decision cards
+   - Hover-only row chrome with zero layout shift
+   ========================================================================== */
+:root {
+  color-scheme: dark;
+  --bg-frame: #1e1e1e;
+  --bg-canvas: #141414;
+  --bg-panel: #191919;
+  --bg-user: rgba(255, 255, 255, 0.065);
+  --bg-user-border: rgba(255, 255, 255, 0.075);
+  --bg-composer: rgba(255, 255, 255, 0.042);
+  --bg-composer-border: rgba(255, 255, 255, 0.11);
+  --bg-inset: rgba(255, 255, 255, 0.042);
+  --bg-hover: rgba(255, 255, 255, 0.06);
+  --bg-active: rgba(255, 255, 255, 0.10);
+  --border: rgba(255, 255, 255, 0.085);
+  --border-strong: rgba(255, 255, 255, 0.16);
+
+  /* 4-step ink hierarchy */
+  --ink-strong: rgba(245, 245, 245, 0.98);
+  --ink-body: rgba(240, 240, 240, 0.88);
+  --ink-faint: rgba(235, 235, 235, 0.58);
+  --ink-hint: rgba(235, 235, 235, 0.40);
+
+  /* Semantic accents — restrained to dots, diff counts, and memory pill */
+  --primary-bg: #ececec;
+  --primary-fg: #141414;
+  --success: #4ade80;
+  --success-bg: rgba(74, 222, 128, 0.11);
+  --warning: #fbbf24;
+  --warning-bg: rgba(251, 191, 36, 0.12);
+  --danger: #f87171;
+  --danger-bg: rgba(248, 113, 113, 0.12);
+  --memory: #c4b5fd;
+  --memory-bg: rgba(196, 181, 253, 0.10);
+  --memory-border: rgba(196, 181, 253, 0.22);
+  --ring: #737373;
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  --col-max: 736px;
+}
+
+body.light {
+  color-scheme: light;
+  --bg-frame: #f2f2f3;
+  --bg-canvas: #ffffff;
+  --bg-panel: #fafafa;
+  --bg-user: rgba(10, 10, 10, 0.04);
+  --bg-user-border: rgba(10, 10, 10, 0.075);
+  --bg-composer: #ffffff;
+  --bg-composer-border: rgba(10, 10, 10, 0.12);
+  --bg-inset: rgba(10, 10, 10, 0.032);
+  --bg-hover: rgba(10, 10, 10, 0.045);
+  --bg-active: rgba(10, 10, 10, 0.08);
+  --border: rgba(10, 10, 10, 0.08);
+  --border-strong: rgba(10, 10, 10, 0.16);
+
+  --ink-strong: rgba(10, 10, 10, 0.96);
+  --ink-body: rgba(10, 10, 10, 0.86);
+  --ink-faint: rgba(10, 10, 10, 0.56);
+  --ink-hint: rgba(10, 10, 10, 0.38);
+
+  --primary-bg: #171717;
+  --primary-fg: #fafafa;
+  --success: #15803d;
+  --success-bg: rgba(21, 128, 61, 0.09);
+  --warning: #b45309;
+  --warning-bg: rgba(180, 83, 9, 0.10);
+  --danger: #b91c1c;
+  --danger-bg: rgba(185, 28, 28, 0.09);
+  --memory: #6d28d9;
+  --memory-bg: rgba(109, 40, 217, 0.07);
+  --memory-border: rgba(109, 40, 217, 0.18);
+  --ring: #a1a1a1;
+}
+
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg-frame);
+  color: var(--ink-body);
+  font: 14px/1.6 var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
+}
+button, input, textarea {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: none;
+  outline: none;
+}
+button {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 6px;
+}
+button:focus-visible, textarea:focus-visible, input:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -1px;
+}
+code, pre, .mono { font-family: var(--font-mono); }
+p { margin: 0; }
+[hidden] { display: none !important; }
+
+/* Shell */
+.app {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  gap: 6px;
+}
+.topbar {
+  height: 36px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+}
+.traffic { display: flex; gap: 7px; margin-right: 6px; }
+.traffic span { width: 11px; height: 11px; border-radius: 50%; background: var(--border-strong); }
+.brand { font-size: 13px; font-weight: 600; color: var(--ink-strong); letter-spacing: -0.01em; }
+.seg {
+  display: inline-flex;
+  background: var(--bg-inset);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+}
+.seg button {
+  height: 24px;
+  padding: 0 10px;
+  font-size: 12px;
+  color: var(--ink-faint);
+  border-radius: 6px;
+}
+.seg button[aria-pressed="true"] {
+  background: var(--bg-canvas);
+  color: var(--ink-strong);
+  box-shadow: 0 1px 2px rgba(0,0,0,0.16);
+}
+.topbar-right { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+.ghost-btn {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 12px;
+  color: var(--ink-faint);
+  border: 1px solid transparent;
+}
+.ghost-btn:hover { background: var(--bg-hover); color: var(--ink-strong); }
+.ghost-btn[aria-pressed="true"] { background: var(--bg-active); color: var(--ink-strong); }
+
+/* Floating rounded canvas card (Orca shell-frame pattern) */
+.shell {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr);
+  gap: 6px;
+}
+.shell.has-side { grid-template-columns: 236px minmax(0, 1fr) 340px; }
+.shell.no-left { grid-template-columns: minmax(0, 1fr); }
+.shell.no-left.has-side { grid-template-columns: minmax(0, 1fr) 340px; }
+
+/* Left rail — quiet, borderless items */
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 4px 4px 6px;
+  gap: 6px;
+  overflow: auto;
+}
+.side-search {
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 7px;
+  background: var(--bg-inset);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--ink-hint);
+  font-size: 12.5px;
+}
+.side-group-title {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-hint);
+  padding: 8px 8px 2px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.side-item {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 7px;
+  font-size: 13px;
+  color: var(--ink-faint);
+  justify-content: flex-start;
+  text-align: left;
+}
+.side-item:hover { background: var(--bg-hover); color: var(--ink-strong); }
+.side-item.active { background: var(--bg-active); color: var(--ink-strong); }
+.side-item .meta { margin-left: auto; font-size: 11px; color: var(--ink-hint); }
+.side-sub {
+  padding-left: 24px;
+  font-size: 12.5px;
+  height: 28px;
+}
+.dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--ink-hint); }
+.dot.run { background: var(--warning); }
+.dot.ok { background: var(--success); }
+.dot.ask { background: var(--danger); }
+.dot.mem { background: var(--memory); }
+
+.side-footer {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* Main rounded workspace card */
+.workspace-card {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+}
+
+/* Pane header: ultra-thin 36px tab strip */
+.pane-bar {
+  height: 36px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border);
+}
+.tab-pill {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  color: var(--ink-faint);
+}
+.tab-pill:hover { background: var(--bg-hover); color: var(--ink-strong); }
+.tab-pill.active { background: var(--bg-active); color: var(--ink-strong); font-weight: 500; }
+.pane-bar .right { margin-left: auto; display: flex; align-items: center; gap: 2px; }
+.icon-btn {
+  width: 26px;
+  height: 26px;
+  justify-content: center;
+  color: var(--ink-faint);
+  padding: 0;
+}
+.icon-btn:hover { background: var(--bg-hover); color: var(--ink-strong); }
+
+/* Transcript viewport + right message rail */
+.chat-stage {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+}
+.transcript-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 28px 40px 28px 28px;
+  scroll-behavior: smooth;
+}
+.transcript-col {
+  width: 100%;
+  max-width: var(--col-max);
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* User message bubble — subtle right-aligned surface, hover meta */
+.turn-user {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+.user-bubble {
+  max-width: 80%;
+  background: var(--bg-user);
+  border: 1px solid var(--bg-user-border);
+  border-radius: 12px;
+  padding: 10px 14px;
+  color: var(--ink-strong);
+  font-size: 14px;
+  line-height: 1.58;
+}
+.user-bubble .chip-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--memory-bg);
+  border: 1px solid var(--memory-border);
+  color: var(--memory);
+  font-size: 12px;
+  vertical-align: 1px;
+  margin-right: 4px;
+}
+
+/* Hover-only row chrome (zero layout shift!) */
+.row-chrome {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  color: var(--ink-hint);
+  font-size: 11.5px;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+  user-select: none;
+}
+.turn-user:hover .row-chrome,
+.turn-user:focus-within .row-chrome,
+.assistant-block:hover .row-chrome,
+.assistant-block:focus-within .row-chrome,
+.assistant-block.latest .row-chrome {
+  opacity: 1;
+}
+.chrome-btn {
+  height: 22px;
+  padding: 0 5px;
+  font-size: 11.5px;
+  color: var(--ink-hint);
+  border-radius: 5px;
+}
+.chrome-btn:hover { background: var(--bg-hover); color: var(--ink-strong); }
+
+/* Turn working/settled 1-line fold (Orca NativeChatWorkingStatus) */
+.turn-status-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 24px;
+  padding: 2px 0;
+  font-size: 13px;
+  color: var(--ink-faint);
+  border-radius: 6px;
+  text-align: left;
+}
+.turn-status-line:hover { color: var(--ink-strong); }
+.chevron {
+  width: 14px;
+  height: 14px;
+  transition: transform 0.16s ease;
+  flex: none;
+}
+.expanded > .turn-status-line .chevron,
+.event-wrap.expanded .event-chevron,
+.diff-file.expanded .diff-chevron {
+  transform: rotate(90deg);
+}
+
+/* Folded 4-line inset detail with soft fade mask (Orca NativeChatEventDetails) */
+.inset-details {
+  margin: 4px 0 2px 20px;
+  padding: 8px 10px 9px;
+  border-radius: 10px;
+  background: var(--bg-inset);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink-faint);
+}
+.inset-clamp {
+  max-height: 82px;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 34px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 34px), transparent);
+}
+.inset-clamp.full {
+  max-height: none;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+.step-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 0;
+}
+.step-row code {
+  font-size: 11.5px;
+  color: var(--ink-body);
+}
+.show-more-btn {
+  margin-top: 6px;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-body);
+}
+.show-more-btn:hover { text-decoration: underline; }
+
+/* Assistant prose — NO box, NO border, calm document typography */
+.assistant-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.prose {
+  font-size: 14px;
+  line-height: 1.66;
+  color: var(--ink-body);
+}
+.prose p + p { margin-top: 10px; }
+.prose strong { color: var(--ink-strong); font-weight: 600; }
+.prose code {
+  font-size: 12.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border);
+  color: var(--ink-strong);
+}
+.prose ul { margin: 8px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+
+/* 1-line EventRow (Orca NativeChatEventRow / NativeChatAgentMessageRow / MemoryUpdatedRow) */
+.event-wrap { display: flex; flex-direction: column; }
+.event-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 3px 6px;
+  margin: 0 -6px;
+  border-radius: 7px;
+  font-size: 13px;
+  color: var(--ink-faint);
+  cursor: pointer;
+}
+.event-row:hover { background: var(--bg-hover); color: var(--ink-body); }
+.event-icon {
+  position: relative;
+  width: 15px;
+  height: 15px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--ink-faint);
+}
+.event-icon .mini-badge {
+  position: absolute;
+  right: -3px;
+  bottom: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1.5px solid var(--bg-canvas);
+  background: var(--success);
+}
+.event-icon .mini-badge.run { background: var(--warning); }
+.event-icon .mini-badge.mem { background: var(--memory); }
+.event-kind { color: var(--ink-faint); flex: none; }
+.event-who { color: var(--ink-strong); font-weight: 500; flex: none; }
+.event-preview {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-faint);
+}
+.event-tail {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex: none;
+}
+.event-action {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11.5px;
+  color: var(--ink-body);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+.event-row:hover .event-action,
+.event-row:focus-within .event-action,
+.event-action.always { opacity: 1; }
+.event-action:hover { background: var(--bg-active); color: var(--ink-strong); }
+.event-action.primary-mini {
+  background: var(--primary-bg);
+  color: var(--primary-fg);
+  border-color: transparent;
+  font-weight: 500;
+}
+.event-time { font-size: 11px; color: var(--ink-hint); }
+
+/* Calm Decision / Plan Card (Orca NativeChatCardFrame — same soft fill as user bubble, max 1 primary btn) */
+.calm-card {
+  width: 100%;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-user);
+  overflow: hidden;
+}
+.calm-card-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.calm-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink-faint);
+}
+.calm-card-status {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 500;
+  color: var(--warning);
+}
+.calm-card-status.done { color: var(--success); }
+.calm-card-title { font-size: 13.5px; font-weight: 600; color: var(--ink-strong); }
+.plan-rows { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }
+.plan-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink-body);
+}
+.plan-tag {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  color: var(--ink-faint);
+  flex: none;
+}
+.plan-scope { font-family: var(--font-mono); font-size: 11.5px; color: var(--ink-hint); margin-left: auto; }
+.calm-card-foot {
+  border-top: 1px solid var(--border);
+  padding: 8px 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.btn-sec {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12.5px;
+  color: var(--ink-body);
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+}
+.btn-sec:hover { background: var(--bg-hover); }
+.btn-pri {
+  height: 28px;
+  padding: 0 12px;
+  font-size: 12.5px;
+  font-weight: 500;
+  background: var(--primary-bg);
+  color: var(--primary-fg);
+  border-radius: 7px;
+}
+.btn-pri:hover { filter: brightness(0.92); }
+.btn-quiet { height: 28px; padding: 0 6px; font-size: 12px; color: var(--ink-faint); }
+.btn-quiet:hover { color: var(--ink-strong); background: var(--bg-hover); }
+
+/* Inline Turn Diff Rollup (Orca NativeChatTurnDiffRollup) */
+.diff-rollup {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 4px;
+  font-size: 12.5px;
+}
+.diff-file-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.diff-file-head:hover { background: var(--bg-hover); }
+.diff-file-name { font-family: var(--font-mono); font-size: 12px; color: var(--ink-strong); }
+.diff-file-dir { font-family: var(--font-mono); font-size: 11.5px; color: var(--ink-hint); }
+.diff-add { color: var(--success); font-family: var(--font-mono); font-size: 11.5px; }
+.diff-del { color: var(--danger); font-family: var(--font-mono); font-size: 11.5px; }
+.diff-patch {
+  margin-top: 4px;
+  border-top: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.65;
+  overflow-x: auto;
+}
+.diff-line {
+  display: grid;
+  grid-template-columns: 34px 18px minmax(0, 1fr) auto;
+  padding: 0 8px;
+  cursor: pointer;
+}
+.diff-line:hover { background: var(--bg-hover); }
+.diff-line.add { background: var(--success-bg); }
+.diff-line.del { background: var(--danger-bg); }
+.diff-ln { color: var(--ink-hint); user-select: none; }
+.diff-sign { color: var(--ink-faint); user-select: none; }
+.diff-line.add .diff-sign { color: var(--success); }
+.diff-note-hint {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  color: var(--ink-faint);
+  opacity: 0;
+  padding: 0 6px;
+}
+.diff-line:hover .diff-note-hint { opacity: 1; }
+.inline-note-box {
+  margin: 6px 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-user);
+  border: 1px solid var(--border-strong);
+  font-family: var(--font-sans);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.inline-note-box input {
+  width: 100%;
+  font-size: 12.5px;
+  color: var(--ink-strong);
+  padding: 4px 0;
+}
+
+/* Right-edge Message Rail (Orca NativeChatMessageRail) */
+.msg-rail {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 8px 4px;
+  z-index: 4;
+}
+.rail-tick {
+  width: 12px;
+  height: 3px;
+  border-radius: 99px;
+  background: var(--border-strong);
+  padding: 0;
+  transition: width 0.14s ease, background 0.14s ease;
+  position: relative;
+}
+.rail-tick:hover, .rail-tick.active {
+  width: 20px;
+  background: var(--ink-strong);
+}
+.rail-tooltip {
+  position: absolute;
+  right: 26px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 220px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 10px 24px rgba(0,0,0,0.28);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-body);
+  text-align: left;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.rail-tick:hover .rail-tooltip { opacity: 1; }
+
+/* Dock + Minimalist Composer (Orca NativeChatComposerField) */
+.composer-area {
+  flex: none;
+  padding: 0 28px 10px;
+}
+.composer-wrap {
+  width: 100%;
+  max-width: var(--col-max);
+  margin: 0 auto;
+}
+.worker-dock-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--bg-composer-border);
+  border-bottom: none;
+  border-radius: 10px 10px 0 0;
+  background: var(--bg-inset);
+  font-size: 12px;
+  color: var(--ink-faint);
+}
+.worker-dock-pill strong { color: var(--ink-strong); font-weight: 500; }
+.composer-box {
+  border: 1px solid var(--bg-composer-border);
+  background: var(--bg-composer);
+  border-radius: 12px;
+  padding: 8px 10px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.composer-box.joined { border-radius: 0 0 12px 12px; }
+.reply-chip-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: var(--bg-inset);
+  font-size: 12px;
+  color: var(--ink-faint);
+}
+.composer-box textarea {
+  width: 100%;
+  min-height: 40px;
+  max-height: 150px;
+  resize: none;
+  padding: 2px 4px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ink-strong);
+}
+.composer-box textarea::placeholder { color: var(--ink-hint); }
+.composer-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.pill-select {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--ink-faint);
+}
+.pill-select:hover { background: var(--bg-hover); color: var(--ink-strong); }
+.ctx-ring {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--ink-hint);
+  padding: 0 6px;
+}
+.send-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  justify-content: center;
+  padding: 0;
+  background: var(--primary-bg);
+  color: var(--primary-fg);
+}
+.send-btn:disabled { opacity: 0.35; cursor: default; }
+.composer-footer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 4px 0;
+  font-size: 11.5px;
+  color: var(--ink-hint);
+}
+.composer-footer .mem-pill {
+  color: var(--memory);
+  margin-left: auto;
+  font-size: 11.5px;
+  padding: 1px 6px;
+  border-radius: 5px;
+}
+.composer-footer .mem-pill:hover { background: var(--memory-bg); }
+
+/* Optional right inspector / worker peek pane (hidden until user clicks!) */
+.side-pane {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.side-pane-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 13px;
+}
+
+/* Comparison View (Before vs After) */
+.compare-view {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 20px 24px 36px;
+}
+.compare-grid {
+  max-width: 1160px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.compare-col {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.compare-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  width: fit-content;
+}
+.compare-tag.old { background: var(--danger-bg); color: var(--danger); }
+.compare-tag.new { background: var(--success-bg); color: var(--success); }
+.old-clutter-box {
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  padding: 10px;
+  background: var(--bg-inset);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+}
+.old-inner-card {
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  padding: 8px;
+  background: var(--bg-panel);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.old-badge {
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  color: var(--ink-faint);
+}
+.old-composer-crowded {
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--ink-faint);
+}
+.old-composer-crowded span {
+  padding: 3px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-panel);
+}
+.principle-list {
+  max-width: 1160px;
+  margin: 18px auto 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.principle-card {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.principle-card h3 { margin: 0; font-size: 13.5px; color: var(--ink-strong); font-weight: 600; }
+.principle-card p { font-size: 12.5px; color: var(--ink-faint); line-height: 1.55; }
+
+.toast {
+  position: fixed;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 8px 14px;
+  border-radius: 9px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  color: var(--ink-strong);
+  font-size: 12.5px;
+  box-shadow: 0 12px 28px rgba(0,0,0,0.32);
+  z-index: 20;
+}
+
+@media (max-width: 980px) {
+  .shell, .shell.has-side { grid-template-columns: minmax(0, 1fr); }
+  .sidebar, .side-pane { display: none; }
+  .compare-grid, .principle-list { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- Minimalist Window Top Bar -->
+  <header class="topbar">
+    <div class="traffic" aria-hidden="true"><span></span><span></span><span></span></div>
+    <button class="icon-btn" id="toggleLeft" title="切换侧边栏">☰</button>
+    <span class="brand">MemCanvas</span>
+
+    <div class="seg" role="tablist" aria-label="视图模式">
+      <button id="modeChat" aria-pressed="true">极简对话方案</button>
+      <button id="modeCompare" aria-pressed="false">改造前后对比</button>
+    </div>
+
+    <div class="topbar-right">
+      <button class="ghost-btn" id="toggleWorkerPane" aria-pressed="false">按需展开测试员窗格</button>
+      <button class="ghost-btn" id="toggleTheme">切换浅色</button>
+    </div>
+  </header>
+
+  <!-- VIEW 1: Minimalist Chat Experience -->
+  <main class="shell" id="chatShell">
+    <!-- Quiet Left Rail -->
+    <aside class="sidebar">
+      <div class="side-search">⌕ <span>搜索对话、任务与记忆…</span></div>
+
+      <div class="side-group-title"><span>Bots</span><span>1</span></div>
+      <button class="side-item active">
+        <span class="dot ok"></span>
+        <span>Scout</span>
+        <span class="meta">刚刚</span>
+      </button>
+      <button class="side-item side-sub active">
+        <span>主对话 · 订单重复提交</span>
+      </button>
+      <button class="side-item side-sub" id="sideWorkerBtn">
+        <span class="dot ok"></span>
+        <span>测试员（可追问）</span>
+        <span class="meta">已释放</span>
+      </button>
+
+      <div class="side-group-title"><span>项目</span></div>
+      <button class="side-item">
+        <span>checkout-lab</span>
+        <span class="meta mono">main</span>
+      </button>
+      <button class="side-item side-sub">
+        <span class="dot mem"></span>
+        <span>项目记忆 · 3 条规则</span>
+      </button>
+
+      <div class="side-footer">
+        <button class="side-item" onclick="showToast('按需打开记忆画布，不抢占对话主屏')">◈ 项目结构画布</button>
+        <button class="side-item" onclick="showToast('按需打开设置整页，Esc 返回原对话')">⚙ 设置</button>
+      </div>
+    </aside>
+
+    <!-- Center: Floating Rounded Conversation Card -->
+    <section class="workspace-card">
+      <div class="pane-bar">
+        <button class="tab-pill active">订单重复提交问题协调</button>
+        <button class="tab-pill" id="diffTabBtn">更改 · 2</button>
+        <div class="right">
+          <button class="ghost-btn" id="splitBtn">向右拆分</button>
+        </div>
+      </div>
+
+      <div class="chat-stage">
+        <div class="transcript-scroll" id="scrollBox">
+          <div class="transcript-col" id="transcript">
+
+            <!-- TURN 1: User submits goal + references project memory -->
+            <div class="turn-user" id="msg-1">
+              <div class="user-bubble">
+                <span class="chip-inline">◈ 订单模块</span>排查重复提交订单产生两笔记录的问题。先只读分析，给出最小复现和一个需要我拍板的业务规则。
+              </div>
+              <div class="row-chrome">
+                <button class="chrome-btn" onclick="copyText('排查重复提交订单产生两笔记录的问题')">复制</button>
+                <button class="chrome-btn" onclick="quoteReply('排查重复提交订单产生两笔记录的问题')">回复</button>
+                <span>00:05</span>
+              </div>
+            </div>
+
+            <!-- MemCanvas unique advantage: 1-line quiet memory hit (replaces bloated context panel) -->
+            <div class="event-wrap" data-expandable>
+              <div class="event-row" onclick="toggleWrap(this)">
+                <span class="event-icon">◈<span class="mini-badge mem"></span></span>
+                <span class="event-who">已参考项目记忆</span>
+                <span class="event-preview">2 条生效规则（订单模块 · 幂等键不跨用户共享）</span>
+                <span class="event-tail">
+                  <span class="event-time">00:05</span>
+                  <svg class="chevron event-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 4l4 4-4 4"/></svg>
+                </span>
+              </div>
+              <div class="inset-details" hidden>
+                <div class="step-row"><code>规则 #12</code> <span>单次下单流程需保持本地事务原子性（已采纳 · v3）</span></div>
+                <div class="step-row"><code>规则 #19</code> <span>幂等键仅在当前购物车生命周期内有效（已采纳 · v4）</span></div>
+              </div>
+            </div>
+
+            <!-- Turn 1 Folded Activity + Clean Document Prose -->
+            <div class="assistant-block">
+              <div data-expandable>
+                <button class="turn-status-line" onclick="toggleWrap(this)">
+                  <span>已工作 6 秒</span>
+                  <svg class="chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 4l4 4-4 4"/></svg>
+                </button>
+                <div class="inset-details" hidden>
+                  <div class="inset-clamp" id="clamp-1">
+                    <div class="step-row"><code>read</code> <span>orders.py (42 lines)</span></div>
+                    <div class="step-row"><code>read</code> <span>test_orders.py (28 lines)</span></div>
+                    <div class="step-row"><code>think</code> <span>Cart.submit(key, amount) 未按 key 索引已有订单，连续提交同一 key 会直接 append。</span></div>
+                    <div class="step-row"><code>think</code> <span>同 key 同金额可安全幂等返回；同 key 不同金额存在语义歧义，必须交由用户决定。</span></div>
+                    <div class="step-row"><code>check</code> <span>核对记忆规则 #19：无需跨会话持久化。</span></div>
+                  </div>
+                  <button class="show-more-btn" onclick="toggleClamp('clamp-1', this)">显示更多</button>
+                </div>
+              </div>
+
+              <div class="prose">
+                <p><strong>最小复现：</strong>连续两次调用 <code>cart.submit("a", 4)</code>，因 <code>orders.py</code> 未记录 <code>key</code>，会生成两笔独立订单。</p>
+                <p><strong>待你决定：</strong>同一 <code>key</code> 但 <code>amount</code> 不同时，应该返回原订单，还是抛出异常？</p>
+              </div>
+
+              <!-- Calm inline Plan Proposal Card (replaces separate 3-step workbench form!) -->
+              <div class="calm-card" id="planCard">
+                <div class="calm-card-body">
+                  <div class="calm-card-head">
+                    <span>建议分工 · 确认后执行</span>
+                    <span class="calm-card-status done" id="planStatus"><span class="dot ok"></span>已确认执行</span>
+                  </div>
+                  <div class="plan-rows">
+                    <div class="plan-row">
+                      <span class="plan-tag">协调者</span>
+                      <span>实现按 key 幂等去重与金额冲突校验</span>
+                      <span class="plan-scope">orders.py</span>
+                    </div>
+                    <div class="plan-row">
+                      <span class="plan-tag">测试员</span>
+                      <span>补充重复提交与冲突回归用例</span>
+                      <span class="plan-scope">test_orders.py</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="row-chrome">
+                <button class="chrome-btn" onclick="copyText('最小复现：连续两次调用 cart.submit...')">复制</button>
+                <button class="chrome-btn" onclick="quoteReply('同 key 不同金额时应如何处理？')">回复</button>
+                <button class="chrome-btn" onclick="showToast('已从此回复创建分支对话')">分支</button>
+                <span>00:05</span>
+              </div>
+            </div>
+
+            <!-- TURN 2: User states rule ONCE -->
+            <div class="turn-user" id="msg-2">
+              <div class="user-bubble">
+                同一 key 同金额返回原订单，同 key 不同金额抛 ValueError，不同 key 独立。按上面的分工开始吧。
+              </div>
+              <div class="row-chrome">
+                <button class="chrome-btn" onclick="copyText('同一 key 同金额返回原订单...')">复制</button>
+                <button class="chrome-btn" onclick="quoteReply('同一 key 同金额返回原订单，同 key 不同金额抛 ValueError')">回复</button>
+                <span>00:06</span>
+              </div>
+            </div>
+
+            <!-- Turn 2: Quiet 1-line Agent-to-Agent Events (ZERO interruption to user!) -->
+            <div class="assistant-block">
+              <div data-expandable>
+                <button class="turn-status-line" onclick="toggleWrap(this)">
+                  <span>已工作 18 秒</span>
+                  <svg class="chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 4l4 4-4 4"/></svg>
+                </button>
+                <div class="inset-details" hidden>
+                  <div class="step-row"><code>edit</code> <span>orders.py (+7 lines)</span></div>
+                  <div class="step-row"><code>dispatch</code> <span>指派测试员（Gemini Neon · 只写 test_orders.py）</span></div>
+                  <div class="step-row"><code>shell</code> <span>python3 -B -m unittest -v → 3 passed</span></div>
+                </div>
+              </div>
+
+              <!-- Event 1: Worker started -->
+              <div class="event-wrap" data-expandable>
+                <div class="event-row" onclick="toggleWrap(this)">
+                  <span class="event-icon">◎<span class="mini-badge"></span></span>
+                  <span class="event-kind">已启动</span>
+                  <span class="event-who">测试员</span>
+                  <span class="event-preview">仅修改 test_orders.py，补充幂等与金额冲突回归测试</span>
+                  <span class="event-tail">
+                    <button class="event-action" onclick="event.stopPropagation(); openWorkerPane()">打开</button>
+                    <span class="event-time">00:06</span>
+                    <svg class="chevron event-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 4l4 4-4 4"/></svg>
+                  </span>
+                </div>
+                <div class="inset-details" hidden>
+                  <div>工作目录：<code>checkout-lab (main)</code> · 写范围：<code>test_orders.py</code></div>
+                </div>
+              </div>
+
+              <!-- Event 2: Agent-to-agent question resolved silently by Coordinator! -->
+              <div class="event-wrap" data-expandable>
+                <div class="event-row" onclick="toggleWrap(this)">
+                  <span class="event-icon">⇄</span>
+                  <span class="event-who">测试员</span>
+                  <span class="event-preview">询问金额冲突规则 → 协调者已用你刚确认的决定直接回复（未打断你）</span>
+                  <span class="event-tail">
+                    <span class="event-time">00:07</span>
+                    <svg class="chevron event-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 4l4 4-4 4"/></svg>
+                  </span>
+                </div>
+                <div class="inset-details" hidden>
+                  <div class="step-row"><code>问</code> <span>同 key 不同金额抛 ValueError 时，是否保证不修改原订单？</span></div>
+                  <div class="step-row"><code>答</code> <span>是的，抛 ValueError 且原订单保持不变。</span></div>
+                </div>
+              </div>
+
+              <!-- Event 3: Worker delivered -->
+              <div class="event-wrap" data-expandable>
+                <div class="event-row" onclick="toggleWrap(this)">
+                  <span class="event-icon">✓<span class="mini-badge"></span></span>
+                  <span class="event-kind">已交付</span>
+                  <span class="event-who">测试员</span>
+                  <span class="event-preview">新增 3 条回归用例（去重、金额冲突、不同 key 独立）</span>
+                  <span class="event-tail">
+                    <button class="event-action" onclick="event.stopPropagation(); quoteReply('@测试员 只读核对同金额不同 key 由哪条断言覆盖')">追问</button>
+                    <span class="event-time">00:07</span>
+                  </span>
+                </div>
+              </div>
+
+              <div class="prose">
+                <p>已按确认的规则完成修复，测试员补充了回归用例。运行 <code>unittest -v</code> <strong>3 项全部通过</strong>（对照原代码其中 2 项失败，确认可抓出原缺陷）。</p>
+              </div>
+
+              <!-- Inline Turn Diff Rollup (1 click to inspect diff + click any line to comment!) -->
+              <div class="diff-rollup">
+                <div class="diff-file" id="diffFile1">
+                  <div class="diff-file-head" onclick="toggleDiff('diffFile1')">
+                    <span class="diff-file-name">orders.py</span>
+                    <span class="diff-add">+7</span>
+                    <span style="margin-left:auto;color:var(--ink-hint);font-size:11.5px;">点击行可批注</span>
+                    <svg class="chevron diff-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 4l4 4-4 4"/></svg>
+                  </div>
+                  <div class="diff-patch" hidden>
+                    <div class="diff-line" onclick="openLineNote(this, 'orders.py', 6)"><span class="diff-ln">6</span><span class="diff-sign"> </span><span>    def submit(self, key: str, amount: int):</span><span class="diff-note-hint">+ 批注</span></div>
+                    <div class="diff-line add" onclick="openLineNote(this, 'orders.py', 7)"><span class="diff-ln">7</span><span class="diff-sign">+</span><span>        if key in self._by_key:</span><span class="diff-note-hint">+ 批注</span></div>
+                    <div class="diff-line add" onclick="openLineNote(this, 'orders.py', 8)"><span class="diff-ln">8</span><span class="diff-sign">+</span><span>            existing = self._by_key[key]</span><span class="diff-note-hint">+ 批注</span></div>
+                    <div class="diff-line add" onclick="openLineNote(this, 'orders.py', 9)"><span class="diff-ln">9</span><span class="diff-sign">+</span><span>            if existing.amount != amount:</span><span class="diff-note-hint">+ 批注</span></div>
+                    <div class="diff-line add" onclick="openLineNote(this, 'orders.py', 10)"><span class="diff-ln">10</span><span class="diff-sign">+</span><span>                raise ValueError("amount mismatch for key")</span><span class="diff-note-hint">+ 批注</span></div>
+                    <div class="diff-line add" onclick="openLineNote(this, 'orders.py', 11)"><span class="diff-ln">11</span><span class="diff-sign">+</span><span>            return existing</span><span class="diff-note-hint">+ 批注</span></div>
+                  </div>
+                </div>
+                <div class="diff-file" id="diffFile2">
+                  <div class="diff-file-head" onclick="toggleDiff('diffFile2')">
+                    <span class="diff-file-name">test_orders.py</span>
+                    <span class="diff-add">+27</span>
+                    <span class="diff-del">-1</span>
+                    <span style="margin-left:auto"></span>
+                    <svg class="chevron diff-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 4l4 4-4 4"/></svg>
+                  </div>
+                  <div class="diff-patch" hidden>
+                    <div class="diff-line add" onclick="openLineNote(this, 'test_orders.py', 9)"><span class="diff-ln">9</span><span class="diff-sign">+</span><span>    def test_duplicate_key_same_amount_returns_existing(self):</span><span class="diff-note-hint">+ 批注</span></div>
+                    <div class="diff-line add" onclick="openLineNote(this, 'test_orders.py', 14)"><span class="diff-ln">14</span><span class="diff-sign">+</span><span>    def test_duplicate_key_different_amount_raises(self):</span><span class="diff-note-hint">+ 批注</span></div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- MemCanvas killer feature in Orca's 1-line grammar: Memory candidate right at decision moment! -->
+              <div class="event-wrap" data-expandable id="memoryProposalRow">
+                <div class="event-row" onclick="toggleWrap(this)">
+                  <span class="event-icon" style="color:var(--memory)">◈<span class="mini-badge mem"></span></span>
+                  <span class="event-who" id="memTitle">建议写入长期记忆</span>
+                  <span class="event-preview">同订单号金额变化时抛 ValueError 且不改动原订单（依据：test_orders.py）</span>
+                  <span class="event-tail">
+                    <button class="event-action primary-mini always" id="adoptMemBtn" onclick="event.stopPropagation(); adoptMemory()">采纳</button>
+                    <button class="event-action always" id="dismissMemBtn" onclick="event.stopPropagation(); dismissMemory()">忽略</button>
+                    <svg class="chevron event-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 4l4 4-4 4"/></svg>
+                  </span>
+                </div>
+                <div class="inset-details" hidden>
+                  <div class="step-row"><code>类型</code> <span>业务决策 · 归属「订单模块」</span></div>
+                  <div class="step-row"><code>证据</code> <span>orders.py:7-11 · test_orders.py (3 passed)</span></div>
+                  <div class="step-row"><code>效果</code> <span>采纳后下次涉及订单模块时自动引用，未采纳前绝不污染新会话</span></div>
+                </div>
+              </div>
+
+              <div class="row-chrome latest">
+                <button class="chrome-btn" onclick="copyText('已按确认的规则完成修复，unittest 3 项全通过')">复制</button>
+                <button class="chrome-btn" onclick="quoteReply('已按确认的规则完成修复，3 项测试通过')">回复</button>
+                <button class="chrome-btn" onclick="showToast('已从此回复创建分支对话')">分支</button>
+                <button class="chrome-btn" onclick="scrollToId('msg-2')">置顶</button>
+                <span>00:08</span>
+              </div>
+            </div>
+
+          </div>
+        </div>
+
+        <!-- Orca Right-Edge Ultra-Thin Message Rail -->
+        <nav class="msg-rail" aria-label="你的消息导航" id="msgRail">
+          <button class="rail-tick active" onclick="scrollToId('msg-1')">
+            <span class="rail-tooltip"><strong>#1 · 00:05</strong><br>排查重复提交订单产生两笔记录的问题…</span>
+          </button>
+          <button class="rail-tick" onclick="scrollToId('msg-2')">
+            <span class="rail-tooltip"><strong>#2 · 00:06</strong><br>同一 key 同金额返回原订单，不同金额抛 ValueError…</span>
+          </button>
+        </nav>
+      </div>
+
+      <!-- Docked Worker Pill + Minimalist 3-Control Composer -->
+      <div class="composer-area">
+        <div class="composer-wrap">
+          <div class="worker-dock-pill" id="workerDock">
+            <span class="dot ok"></span>
+            <span><strong>1 个工作者</strong> · 测试员已完成（可随时原会话追问）</span>
+            <button class="ghost-btn" style="margin-left:auto;height:20px;font-size:11.5px;" onclick="openWorkerPane()">查看记录 ›</button>
+          </div>
+          <div class="composer-box joined">
+            <div class="reply-chip-bar" id="replyBar" hidden>
+              <span>↳ 引用：</span>
+              <span id="replyText" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink-body)"></span>
+              <button class="icon-btn" style="width:20px;height:20px;" onclick="clearReply()">✕</button>
+            </div>
+            <textarea id="composerInput" placeholder="有问题尽管问，@ 引用文件或记忆，/ 命令…"></textarea>
+            <div class="composer-bar">
+              <button class="icon-btn" title="附加文件或 @ 引用记忆节点" onclick="insertAt()">+</button>
+              <button class="pill-select" id="permBtn" onclick="cyclePerm()">权限：询问 ▾</button>
+              <button class="pill-select" id="agentBtn" onclick="cycleAgent()">Codex · 高 ▾</button>
+              <span class="ctx-ring" title="当前上下文占用 12%">◔ 12%</span>
+              <button class="send-btn" id="sendBtn" disabled title="发送 (Enter)" onclick="sendMessage()">↑</button>
+            </div>
+          </div>
+          <div class="composer-footer">
+            <span>checkout-lab</span>
+            <span class="mono">main</span>
+            <button class="mem-pill" onclick="showToast('当前会话已生效 3 条项目记忆，点击可核对版本')">◈ 3 条项目记忆生效</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Optional On-Demand Worker Peek Pane (Hidden by default!) -->
+    <aside class="side-pane" id="workerPane" hidden>
+      <div class="pane-bar">
+        <span class="dot ok"></span>
+        <span style="font-size:12.5px;font-weight:500;color:var(--ink-strong)">测试员 · Gemini Neon</span>
+        <span style="font-size:11.5px;color:var(--ink-hint)">已释放 · 可原会话追问</span>
+        <div class="right">
+          <button class="icon-btn" onclick="closeWorkerPane()" title="关闭">✕</button>
+        </div>
+      </div>
+      <div class="side-pane-body">
+        <div class="user-bubble" style="max-width:100%;font-size:12.5px;">
+          只修改 <code>test_orders.py</code> 补充幂等去重与金额冲突用例，规则不清先向协调者确认。
+        </div>
+        <div class="inset-details" style="margin:0;">
+          <div class="step-row"><code>ask → 协调者</code> <span>同 key 金额不同时是否保证原订单不变？</span></div>
+          <div class="step-row"><code>协调者回复</code> <span>是，抛 ValueError 且原订单不变。</span></div>
+        </div>
+        <div class="prose" style="font-size:13px;">
+          <p>已完成 <code>test_orders.py</code>，覆盖同 key 同金额、同 key 不同金额、不同 key 独立三种场景。</p>
+        </div>
+        <button class="btn-sec" style="width:100%;justify-content:center;margin-top:auto;" onclick="quoteReply('@测试员 只读核对同金额不同 key 由哪条断言覆盖'); closeWorkerPane();">
+          在主对话继续追问这位测试员
+        </button>
+      </div>
+    </aside>
+  </main>
+
+  <!-- VIEW 2: Concrete Before vs After Diagnosis -->
+  <section class="compare-view" id="compareView" hidden>
+    <div class="compare-grid">
+      <!-- BEFORE: Current MemCanvas -->
+      <div class="compare-col">
+        <span class="compare-tag old">改造前 · 当前 MemCanvas 对话痛点</span>
+        <div class="old-clutter-box">
+          <div style="color:var(--ink-hint)">问题 1：多层套娃卡片 + 大量常驻状态按钮</div>
+          <div class="old-inner-card">
+            <span class="old-badge">📋 任务 #1 · 进行中</span>
+            <span class="old-badge">上次复盘</span>
+            <span class="old-badge">打开独立工作台 ↗</span>
+          </div>
+          <div class="old-inner-card">
+            <span class="old-badge">● a · 尝试 #2 · 待验收</span>
+            <span class="old-badge">打开会话 ↗</span>
+            <span class="old-badge">证据与输入</span>
+            <span class="old-badge">验收通过</span>
+            <span class="old-badge">定点重试</span>
+          </div>
+          <div class="old-inner-card">
+            <span class="old-badge">等待验收：a</span>
+            <span class="old-badge">定向收件箱下拉框 ▾</span>
+            <span class="old-badge">生成记忆候选</span>
+          </div>
+        </div>
+
+        <div class="old-clutter-box">
+          <div style="color:var(--ink-hint)">问题 2：输入框堆了 5 个底层技术控件</div>
+          <div class="old-composer-crowded">
+            <span>执行器: Codex ▾</span>
+            <span>协议: App Server ▾</span>
+            <span>模型输入框 [______]</span>
+            <span>位置: worktree ▾</span>
+            <span>权限: 只读 ▾</span>
+          </div>
+        </div>
+
+        <div class="old-clutter-box">
+          <div style="color:var(--ink-hint)">问题 3：表单割裂对话心流</div>
+          <p style="color:var(--ink-faint)">起草分工要切出对话进 3 段式表单填 <code>item_key</code> / <code>depends_on</code> / <code>allowed_scope</code>；审记忆要跳去画布打开侧抽屉；问执行者要切去分屏或挑尝试 ID。</p>
+        </div>
+      </div>
+
+      <!-- AFTER: Orca-inspired Minimalist MemCanvas -->
+      <div class="compare-col">
+        <span class="compare-tag new">改造后 · 参考 Orca 的极简对话</span>
+        <div class="prose" style="font-size:13px;">
+          <p style="color:var(--ink-faint);font-size:12px;margin-bottom:6px;">已工作 18 秒 ›</p>
+          <p style="color:var(--ink-faint);font-size:12.5px;margin-bottom:6px;">⇄ 测试员 询问金额冲突规则 → 协调者已直接回复</p>
+          <p>已按确认的规则完成修复，<strong>3 项单测通过</strong>。</p>
+        </div>
+        <div class="diff-rollup" style="padding:6px 10px;display:flex;align-items:center;gap:8px;">
+          <span class="mono" style="color:var(--ink-strong)">orders.py</span>
+          <span class="diff-add">+7</span>
+          <span style="margin-left:auto;color:var(--ink-hint)">点击展开与行级批注 ›</span>
+        </div>
+        <div class="event-row" style="margin:0;border:1px solid var(--border);padding:5px 8px;">
+          <span style="color:var(--memory)">◈</span>
+          <span class="event-who">建议记住</span>
+          <span class="event-preview">同 key 不同金额抛 ValueError</span>
+          <span class="event-action primary-mini always">采纳</span>
+        </div>
+        <div class="composer-box">
+          <div style="color:var(--ink-hint);font-size:13px;padding:2px 4px;">有问题尽管问，@ 引用文件或记忆，/ 命令…</div>
+          <div class="composer-bar">
+            <span class="pill-select">+</span>
+            <span class="pill-select">权限：询问 ▾</span>
+            <span class="pill-select">Codex · 高 ▾</span>
+            <span class="ctx-ring">◔ 12%</span>
+            <span class="send-btn" style="font-size:12px;">↑</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="principle-list">
+      <div class="principle-card">
+        <h3>1. 取消正文外框，只留 736px 阅读栏</h3>
+        <p>AI 回复直接排在画布上，仅用户消息和需要人拍板的决策卡使用 4%–7% 极淡底色，避免“卡片套卡片”。</p>
+      </div>
+      <div class="principle-card">
+        <h3>2. 用四级灰度代替边框与徽章</h3>
+        <p>标题 98% / 正文 88% / 过程与事件 58% / 复制与时间 40% 且默认隐藏，悬停才浮现，零抖动。</p>
+      </div>
+      <div class="principle-card">
+        <h3>3. 一轮工作折成一行，4 行渐隐预览</h3>
+        <p>完成后自动收成「已工作 18 秒 ›」，工具调用、工作者通信与记忆变更统一为一行 EventRow，需要时才展开。</p>
+      </div>
+      <div class="principle-card">
+        <h3>4. 输入框从 5 控件减到 3 控件</h3>
+        <p>收掉协议与裸模型文本框，只留「+」「权限」「Agent · 模型」和用量环；工作树与协议由上下文自动决定。</p>
+      </div>
+      <div class="principle-card">
+        <h3>5. 交付与记忆就地闭环</h3>
+        <p>回答下方一行展开 Diff 并可点行批注；可沉淀的规则以一行「◈ 建议记住 · 采纳」出现在决策发生的那一刻。</p>
+      </div>
+      <div class="principle-card">
+        <h3>6. 工作者退出后仍可原会话追问</h3>
+        <p>输入框上方一条安静的 Dock 显示关联工作者，无需“定点重试”或重填表单，点一下即可把问题交回原执行者。</p>
+      </div>
+    </div>
+  </section>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script>
+const body = document.body;
+const chatShell = document.getElementById('chatShell');
+const compareView = document.getElementById('compareView');
+const modeChat = document.getElementById('modeChat');
+const modeCompare = document.getElementById('modeCompare');
+const workerPane = document.getElementById('workerPane');
+const toggleWorkerPane = document.getElementById('toggleWorkerPane');
+const composerInput = document.getElementById('composerInput');
+const sendBtn = document.getElementById('sendBtn');
+const replyBar = document.getElementById('replyBar');
+const replyText = document.getElementById('replyText');
+const transcript = document.getElementById('transcript');
+const scrollBox = document.getElementById('scrollBox');
+const msgRail = document.getElementById('msgRail');
+
+let toastTimer;
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 2400);
+}
+
+modeChat.onclick = () => {
+  modeChat.setAttribute('aria-pressed', 'true');
+  modeCompare.setAttribute('aria-pressed', 'false');
+  chatShell.hidden = false;
+  compareView.hidden = true;
+};
+modeCompare.onclick = () => {
+  modeCompare.setAttribute('aria-pressed', 'true');
+  modeChat.setAttribute('aria-pressed', 'false');
+  chatShell.hidden = true;
+  compareView.hidden = false;
+};
+
+document.getElementById('toggleTheme').onclick = function () {
+  const light = body.classList.toggle('light');
+  this.textContent = light ? '切换深色' : '切换浅色';
+};
+
+document.getElementById('toggleLeft').onclick = () => {
+  chatShell.classList.toggle('no-left');
+};
+
+function openWorkerPane() {
+  workerPane.hidden = false;
+  chatShell.classList.add('has-side');
+  toggleWorkerPane.setAttribute('aria-pressed', 'true');
+}
+function closeWorkerPane() {
+  workerPane.hidden = true;
+  chatShell.classList.remove('has-side');
+  toggleWorkerPane.setAttribute('aria-pressed', 'false');
+}
+toggleWorkerPane.onclick = () => workerPane.hidden ? openWorkerPane() : closeWorkerPane();
+document.getElementById('splitBtn').onclick = () => workerPane.hidden ? openWorkerPane() : closeWorkerPane();
+document.getElementById('sideWorkerBtn').onclick = openWorkerPane;
+document.getElementById('diffTabBtn').onclick = () => {
+  toggleDiff('diffFile1', true);
+  document.getElementById('diffFile1').scrollIntoView({ behavior: 'smooth', block: 'center' });
+};
+
+function toggleWrap(trigger) {
+  const wrap = trigger.closest('[data-expandable]');
+  const detail = wrap.querySelector('.inset-details');
+  if (!detail) return;
+  const open = detail.hidden;
+  detail.hidden = !open;
+  wrap.classList.toggle('expanded', open);
+}
+
+function toggleClamp(id, btn) {
+  const el = document.getElementById(id);
+  const full = el.classList.toggle('full');
+  btn.textContent = full ? '收起' : '显示更多';
+}
+
+function toggleDiff(id, forceOpen) {
+  const el = document.getElementById(id);
+  const patch = el.querySelector('.diff-patch');
+  const open = forceOpen !== undefined ? forceOpen : patch.hidden;
+  patch.hidden = !open;
+  el.classList.toggle('expanded', open);
+}
+
+function openLineNote(lineEl, file, lineNo) {
+  const existing = lineEl.nextElementSibling;
+  if (existing && existing.classList.contains('inline-note-box')) {
+    existing.remove();
+    return;
+  }
+  const box = document.createElement('div');
+  box.className = 'inline-note-box';
+  box.innerHTML = `
+    <div style="font-size:11.5px;color:var(--ink-faint)">批注 <span class="mono">${file}:${lineNo}</span></div>
+    <input type="text" placeholder="写下修改意见或追问（回车带入输入框）…" />
+    <div style="display:flex;gap:6px;justify-content:flex-end">
+      <button class="btn-quiet" type="button">取消</button>
+      <button class="btn-pri" type="button" style="height:24px;font-size:12px;">带入对话</button>
+    </div>
+  `;
+  const input = box.querySelector('input');
+  const submit = () => {
+    const val = input.value.trim() || '请确认这一行是否覆盖边界情况';
+    quoteReply(`${file}:${lineNo} · ${val}`);
+    composerInput.value = `@测试员 请看 ${file}:${lineNo}：${val}`;
+    updateSend();
+    box.remove();
+    composerInput.focus();
+  };
+  box.querySelector('.btn-quiet').onclick = () => box.remove();
+  box.querySelector('.btn-pri').onclick = submit;
+  input.onkeydown = (e) => { if (e.key === 'Enter') submit(); if (e.key === 'Escape') box.remove(); };
+  lineEl.after(box);
+  input.focus();
+}
+
+function adoptMemory() {
+  document.getElementById('memTitle').textContent = '已写入长期记忆';
+  document.getElementById('adoptMemBtn').hidden = true;
+  document.getElementById('dismissMemBtn').hidden = true;
+  showToast('已采纳为「订单模块」项目规则（新会话自动生效）');
+}
+function dismissMemory() {
+  document.getElementById('memoryProposalRow').style.opacity = '0.45';
+  document.getElementById('memTitle').textContent = '已忽略记忆建议';
+  document.getElementById('adoptMemBtn').hidden = true;
+  document.getElementById('dismissMemBtn').hidden = true;
+  showToast('已忽略，不会进入新会话上下文');
+}
+
+function copyText(txt) {
+  navigator.clipboard?.writeText(txt).catch(() => {});
+  showToast('已复制');
+}
+function quoteReply(txt) {
+  replyText.textContent = txt;
+  replyBar.hidden = false;
+  composerInput.focus();
+}
+function clearReply() {
+  replyBar.hidden = true;
+  replyText.textContent = '';
+}
+function scrollToId(id) {
+  document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+const perms = ['权限：询问 ▾', '权限：只读 ▾', '权限：自动 ▾'];
+let permIdx = 0;
+function cyclePerm() {
+  permIdx = (permIdx + 1) % perms.length;
+  document.getElementById('permBtn').textContent = perms[permIdx];
+}
+const agents = ['Codex · 高 ▾', 'Claude Code · 默认 ▾', 'Gemini Neon · 中 ▾'];
+let agentIdx = 0;
+function cycleAgent() {
+  agentIdx = (agentIdx + 1) % agents.length;
+  document.getElementById('agentBtn').textContent = agents[agentIdx];
+}
+function insertAt() {
+  composerInput.value += (composerInput.value ? ' ' : '') + '@订单模块 ';
+  updateSend();
+  composerInput.focus();
+}
+
+function updateSend() {
+  sendBtn.disabled = !composerInput.value.trim();
+}
+composerInput.oninput = updateSend;
+composerInput.onkeydown = (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    if (!sendBtn.disabled) sendMessage();
+  }
+};
+
+let msgCount = 2;
+function sendMessage() {
+  const text = composerInput.value.trim();
+  if (!text) return;
+  msgCount++;
+  const id = 'msg-' + msgCount;
+  const userEl = document.createElement('div');
+  userEl.className = 'turn-user';
+  userEl.id = id;
+  userEl.innerHTML = `
+    <div class="user-bubble">${escapeHtml(text)}</div>
+    <div class="row-chrome">
+      <button class="chrome-btn" onclick="copyText(${JSON.stringify(text)})">复制</button>
+      <span>刚刚</span>
+    </div>
+  `;
+  transcript.appendChild(userEl);
+
+  const tick = document.createElement('button');
+  tick.className = 'rail-tick';
+  tick.onclick = () => scrollToId(id);
+  tick.innerHTML = `<span class="rail-tooltip"><strong>#${msgCount} · 刚刚</strong><br>${escapeHtml(text.slice(0, 48))}</span>`;
+  msgRail.appendChild(tick);
+
+  composerInput.value = '';
+  clearReply();
+  updateSend();
+
+  const replyEl = document.createElement('div');
+  replyEl.className = 'assistant-block latest';
+  replyEl.innerHTML = `
+    <div class="event-wrap">
+      <div class="event-row">
+        <span class="event-icon">↺<span class="mini-badge"></span></span>
+        <span class="event-kind">已唤醒</span>
+        <span class="event-who">测试员</span>
+        <span class="event-preview">保留原上下文直接跟进，未重跑整项任务</span>
+        <span class="event-tail"><span class="event-time">刚刚</span></span>
+      </div>
+    </div>
+    <div class="prose"><p>已在原会话核对完毕：<code>TestCart.test_two_orders</code> 已覆盖同金额、不同 <code>key</code> 各自独立成单，无需改动实现。</p></div>
+  `;
+  setTimeout(() => {
+    transcript.appendChild(replyEl);
+    scrollBox.scrollTop = scrollBox.scrollHeight;
+  }, 260);
+  scrollBox.scrollTop = scrollBox.scrollHeight;
+}
+
+function escapeHtml(s) {
+  return s.replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+}
+</script>
+</body>
+</html>

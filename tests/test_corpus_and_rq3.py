@@ -4,15 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from memcanvas import MemCanvasWorkspace
-from memcanvas.backends import MemCanvasBackend
-from memcanvas.runtime import TaskState
 from memcanvas_server import create_app
 from memcanvas_server.ingestion import ingest_markdown_text, normalize_arxiv_id
-
-from benchmarks.scicanvas import build_multi_capsule_tasks, materialize_task
-from experiments.run_rq3_collab import run_rq3_experiment
 
 
 def test_corpus_ingestion_search_and_provenance_endpoints(tmp_path: Path) -> None:
@@ -53,7 +49,32 @@ def test_corpus_ingestion_search_and_provenance_endpoints(tmp_path: Path) -> Non
         assert len(chunks) == 1
 
 
+def test_hybrid_search_ranks_with_an_injected_embedder(tmp_path: Path) -> None:
+    class LocalEmbedder:
+        def embed(self, texts):
+            return [(1.0, 0.0) if "other" not in text else (0.0, 1.0) for text in texts]
+
+    app = create_app(tmp_path / "ws", auto_seed_demo=False)
+    with TestClient(app) as client:
+        state = app.state.memcanvas
+        for title in ("primary", "other"):
+            ingest_markdown_text(
+                state.workspace.store, tmp_path / "corpus", title=title, text=f"needle {title}"
+            )
+        state._hybrid_embedder = LocalEmbedder()
+        result = client.post("/api/corpus/search", json={"query": "needle", "mode": "hybrid"})
+        assert result.status_code == 200
+        assert result.json()["mode"] == "hybrid_rrf"
+        assert len(result.json()["hits"]) == 2
+
+
+@pytest.mark.research
 def test_rq2_ten_capsule_selective_expansion_hints(tmp_path: Path) -> None:
+    from memcanvas_eval.backends import MemCanvasBackend
+    from memcanvas_eval.runtime import TaskState
+    pytest.importorskip("memcanvas_eval")
+    from benchmarks.scicanvas import build_multi_capsule_tasks, materialize_task
+
     tasks = build_multi_capsule_tasks(total_capsules=10, seed=101)
     assert len(tasks) == 2
     t1 = tasks[0]
@@ -76,7 +97,11 @@ def test_rq2_ten_capsule_selective_expansion_hints(tmp_path: Path) -> None:
         assert 2 <= len(ctx.expansion_hints) <= 4
 
 
+@pytest.mark.research
 def test_rq3_multi_agent_refutation_dryrun() -> None:
+    pytest.importorskip("memcanvas_eval")
+    from experiments.run_rq3_collab import run_rq3_experiment
+
     results = run_rq3_experiment(mode="dryrun")
     assert len(results) == 2
     by_method = {r.method: r for r in results}

@@ -11,14 +11,7 @@ from memcanvas import (
     MemCanvasWorkspace,
     RevisionConflictError,
 )
-from memcanvas.backends import MemCanvasBackend
 from memcanvas.domain.models import DocChunk, Document
-from memcanvas.runtime import AgentRunResult, CostSummary, TaskState
-
-from benchmarks.real_arxiv.build_and_eval import (
-    RELATED_WORK_PAPERS,
-    _verify_real_arxiv_synthesis,
-)
 
 
 def test_upsert_nodes_batch_atomic_and_fts_indexed(tmp_path: Path) -> None:
@@ -58,7 +51,10 @@ def test_upsert_nodes_batch_atomic_and_fts_indexed(tmp_path: Path) -> None:
             )
 
 
+@pytest.mark.research
 def test_session_aware_expansion_hints_and_source_ref_inspect(tmp_path: Path) -> None:
+    from memcanvas_eval.backends import MemCanvasBackend
+    from memcanvas_eval.runtime import TaskState
     with MemCanvasWorkspace(tmp_path / "prov.db") as ws:
         doc = Document(
             id="arxiv_2607_23588",
@@ -153,7 +149,15 @@ def test_session_aware_expansion_hints_and_source_ref_inspect(tmp_path: Path) ->
         assert "typed canvas nodes" in res.data["text"]
 
 
+@pytest.mark.research
 def test_real_arxiv_verifier_scores_valid_and_hallucinated_refs() -> None:
+    from memcanvas.runtime import AgentRunResult, CostSummary
+    pytest.importorskip("memcanvas_eval")
+    from benchmarks.real_arxiv.build_and_eval import (
+        RELATED_WORK_PAPERS,
+        _verify_real_arxiv_synthesis,
+    )
+
     assert len(RELATED_WORK_PAPERS) == 7
     valid_refs = {
         "arxiv_2310_08560#p1_c1",

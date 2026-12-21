@@ -7,10 +7,10 @@ import random
 from collections.abc import Sequence
 
 import pytest
-from memcanvas.backends import AMemBackend, DenseRAGBackend, LongContextBackend, RAPTORBackend
 from memcanvas.domain.models import DocChunk
 from memcanvas.engine.composition import estimate_tokens
-from memcanvas.runtime import AgentRuntime, CostTracker, LLMResponse, TaskState, ToolCall
+from memcanvas_eval.runtime import AgentRuntime, CostTracker, LLMResponse, TaskState, ToolCall
+from memcanvas_eval.backends import AMemBackend, DenseRAGBackend, LongContextBackend, RAPTORBackend
 from pydantic import ValidationError
 
 from benchmarks.scicanvas.autonomous import chunk_paper

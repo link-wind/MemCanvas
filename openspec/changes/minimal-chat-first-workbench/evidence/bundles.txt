@@ -1,0 +1,21 @@
+BotHome-GRof3_Ty.js 244449 84060
+RepoPage-X3jbGpQ4.js 35942 12162
+TaskPlanWorkbench-DTUekJAN.js 55887 18325
+index-CyWv7c6p.js 39280 13864
+index-DzhCsABt.js 517110 164916
+vendor-elk-BWZikYNS.js 1438911 438436
+vendor-flow-BeDaLpAW.js 134186 43057
+index-DzhCsABt.js, _commonjsHelpers-Cpj98o6Y.js, vendor-react-DATg98t1.js, vendor-icons-APGcB-u7.js, index-CyWv7c6p.js, vendor-markdown-BNGjtE9M.js => 295997 gzip bytes index-DzhCsABt.js, _commonjsHelpers-Cpj98o6Y.js, vendor-react-DATg98t1.js, vendor-icons-APGcB-u7.js, index-CyWv7c6p.js, vendor-markdown-BNGjtE9M.js
+BotHome-GRof3_Ty.js => 383207 gzip bytes BotHome-GRof3_Ty.js, vendor-react-DATg98t1.js, index-DzhCsABt.js, MemoryActions-BtVJr2GQ.js, with-selector-8W_xc3vZ.js, vendor-icons-APGcB-u7.js, _commonjsHelpers-Cpj98o6Y.js, vendor-markdown-BNGjtE9M.js, index-CyWv7c6p.js, useSessionDraft-CIWnX1dS.js
+index-CyWv7c6p.js => 14043 gzip bytes index-CyWv7c6p.js, _commonjsHelpers-Cpj98o6Y.js
+index-DzhCsABt.js => 295997 gzip bytes index-DzhCsABt.js, vendor-react-DATg98t1.js, vendor-icons-APGcB-u7.js, vendor-markdown-BNGjtE9M.js, _commonjsHelpers-Cpj98o6Y.js, index-CyWv7c6p.js
+BotHome-913OU3-s.js 281235 94106
+RepoPage-Cwl2nTmP.js 35942 12164
+index-CyWv7c6p.js 39280 13864
+index-n8IBYX-J.js 494858 157227
+vendor-elk-BWZikYNS.js 1438911 438436
+vendor-flow-BeDaLpAW.js 134186 43057
+index-n8IBYX-J.js, _commonjsHelpers-Cpj98o6Y.js, vendor-react-DATg98t1.js, vendor-icons-BvhDhO8K.js, index-CyWv7c6p.js, vendor-markdown-BNGjtE9M.js => 288235 gzip bytes index-n8IBYX-J.js, _commonjsHelpers-Cpj98o6Y.js, vendor-react-DATg98t1.js, vendor-icons-BvhDhO8K.js, index-CyWv7c6p.js, vendor-markdown-BNGjtE9M.js
+BotHome-913OU3-s.js => 390368 gzip bytes BotHome-913OU3-s.js, index-n8IBYX-J.js, vendor-react-DATg98t1.js, with-selector-8W_xc3vZ.js, ProjectMemoryPanel-XoFBhfWo.js, vendor-icons-BvhDhO8K.js, useSessionDraft-2Y1YiJz6.js, vendor-markdown-BNGjtE9M.js, index-CyWv7c6p.js, _commonjsHelpers-Cpj98o6Y.js
+index-CyWv7c6p.js => 14043 gzip bytes index-CyWv7c6p.js, _commonjsHelpers-Cpj98o6Y.js
+index-n8IBYX-J.js => 288235 gzip bytes index-n8IBYX-J.js, vendor-react-DATg98t1.js, vendor-icons-BvhDhO8K.js, vendor-markdown-BNGjtE9M.js, _commonjsHelpers-Cpj98o6Y.js, index-CyWv7c6p.js

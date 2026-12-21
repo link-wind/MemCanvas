@@ -220,19 +220,3 @@ def test_trace_impact_follows_engineering_and_epistemic_directions(tmp_path: Pat
             ).status_code
             == 404
         )
-
-
-def test_providers_endpoint_prefers_openai_when_api_key_present(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.delenv("MAGPIE_BASE_URL", raising=False)
-    monkeypatch.delenv("MAGPIE_API_KEY", raising=False)
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-123")
-    app = create_app(tmp_path / "ws", auto_seed_demo=False)
-    with TestClient(app) as client:
-        res = client.get("/api/providers")
-        assert res.status_code == 200
-        data = res.json()
-        assert data["default_provider"] == "openai"
-        openai_item = next(p for p in data["providers"] if p["name"] == "openai")
-        assert openai_item["configured"] is True

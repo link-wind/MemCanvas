@@ -3,26 +3,21 @@
 from __future__ import annotations
 
 import io
-import json
 import os
 import sqlite3
 import stat
 import subprocess
 import sys
 import threading
-import tomllib
-import urllib.error
 import zipfile
 from contextlib import closing
 from pathlib import Path
-from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 from memcanvas.domain.errors import InvalidReferenceError
 from memcanvas.engine.export_backup import restore_workspace_backup_zip
 from memcanvas.engine.repo_sync import read_workspace_meta
-from memcanvas.runtime import gateway
 from memcanvas_server.app import create_app
 from memcanvas_server.coding.adapters import get_coding_adapter
 
@@ -35,171 +30,6 @@ def _restore(client: TestClient, data: bytes, **fields: str):
         files={"file": ("backup.zip", data, "application/zip")},
         data=fields,
     )
-
-
-def test_provider_configuration_masks_keys_and_merges_toml(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    file = tmp_path / ".memcanvas" / "providers.toml"
-    monkeypatch.setenv("MEMCANVAS_PROVIDERS_TOML", str(file))
-    file.parent.mkdir()
-    file.write_text(
-        '[providers.existing]\nbase_url = "http://localhost:1234/v1"\n'
-        '[models.example]\nprovider = "existing"\nmodel_id = "model-1"\n'
-    )
-    secret = "test-provider-key-12345"
-    config = {
-        "name": "local.test",
-        "base_url": "http://localhost:9999/v1",
-        "api_key": secret,
-        "api_key_env": "TEST_LOCAL_PROVIDER_KEY",
-        "persist": True,
-    }
-    monkeypatch.delenv("TEST_LOCAL_PROVIDER_KEY", raising=False)
-    app = create_app(tmp_path / "ws")
-    with TestClient(app) as client:
-        response = client.post("/api/providers/config", json=config)
-        assert response.status_code == 200, response.text
-        expected = {
-            "name": "local.test",
-            "adapter": "openai_compat",
-            "base_url": config["base_url"],
-            "configured": True,
-            "source": "custom",
-            "has_override_key": True,
-        }
-        assert response.json() == expected
-        gateway_state = app.state.memcanvas.gateway
-        assert gateway_state.secret_overrides["local.test"] == secret
-        gateway_state._discovered_cache["local.test"] = {}
-        listing = client.get("/api/providers")
-        assert secret not in listing.text
-        providers = listing.json()["providers"]
-        assert expected in providers
-        assert next(cfg for cfg in providers if cfg["name"] == "openai")["source"] == "builtin"
-        raw = file.read_text()
-        assert secret not in raw
-        parsed = tomllib.loads(raw)
-        assert parsed["models"]["example"]["model_id"] == "model-1"
-        assert parsed["providers"]["existing"]["base_url"] == "http://localhost:1234/v1"
-        assert parsed["providers"]["local.test"] == {
-            "base_url": config["base_url"],
-            "api_key_env": "TEST_LOCAL_PROVIDER_KEY",
-            "adapter": "openai_compat",
-        }
-        restarted = gateway.ProviderGateway.from_toml(file)
-        assert restarted.providers["local.test"].resolve_api_key(restarted.secret_overrides) == ""
-
-        invalid = client.post("/api/providers/config", json={"api_key": secret})
-        assert invalid.status_code == 422
-        assert secret not in invalid.text
-        assert (
-            client.post(
-                "/api/providers/config",
-                json={**config, "name": "../a"},
-            ).status_code
-            == 422
-        )
-        assert (
-            client.post(
-                "/api/providers/config",
-                json={**config, "base_url": f"http://user:{secret}@host"},
-            ).status_code
-            == 422
-        )
-        assert (
-            client.post(
-                "/api/providers/config",
-                json={"name": "requires_url"},
-            ).status_code
-            == 422
-        )
-        cleared = client.post(
-            "/api/providers/config",
-            json={"name": "local.test", "clear_api_key": True},
-        )
-        assert cleared.json() == {**expected, "configured": False, "has_override_key": False}
-        assert "local.test" not in gateway_state._discovered_cache
-        assert "local.test" not in gateway_state.secret_overrides
-
-
-def test_provider_probe_bypasses_cache_and_redacts_echoed_secrets(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    secret = "secret-echoed-by-mock-provider"
-    calls: list[tuple[str, float]] = []
-    failed = False
-
-    def urlopen(request, *, timeout):
-        calls.append((request.get_method(), timeout))
-        assert request.get_header("Authorization") == f"Bearer {secret}"
-        if failed:
-            raise urllib.error.URLError(f"Upstream accidentally echoed {secret}")
-        if request.get_method() == "GET":
-            body: dict[str, Any] = {"data": [{"id": "new-model"}, {"id": f"echo-{secret}"}]}
-        else:
-            body = {
-                "choices": [
-                    {
-                        "message": {
-                            "content": secret,
-                            "tool_calls": [
-                                {
-                                    "id": "1",
-                                    "function": {
-                                        "name": "echo_status",
-                                        "arguments": '{"status": "ok"}',
-                                    },
-                                }
-                            ],
-                        }
-                    }
-                ],
-            }
-        return io.BytesIO(json.dumps(body).encode())
-
-    monkeypatch.setattr(gateway.urllib.request, "urlopen", urlopen)
-    app = create_app(tmp_path / "ws", providers_toml=tmp_path / "providers.toml")
-    with TestClient(app) as client:
-        assert client.post(
-            "/api/providers/config",
-            json={
-                "name": "fake",
-                "base_url": "http://localhost:32112/v1",
-                "api_key": secret,
-            },
-        ).is_success
-        app.state.memcanvas.gateway._discovered_cache["fake"] = {
-            "stale": gateway.DiscoveredModel(id="stale")
-        }
-        response = client.post(
-            "/api/providers/ping",
-            json={"provider": "fake", "model": "new-model", "test_tool_call": True},
-        )
-        result = response.json()
-        assert response.status_code == 200, response.text
-        assert result["ok"] and result["tool_call_ok"] and result["configured"]
-        assert result["model_count"] == 2
-        assert result["resolved_model_id"] == "new-model"
-        assert result["sample_models"] == ["echo-[redacted]", "new-model"]
-        assert result["latency_ms"] >= 0 and result["error"] is None
-        assert "stale" not in response.text
-        assert secret not in response.text
-        assert [method for method, _ in calls] == ["GET", "POST"]
-        assert all(0 < timeout <= 8 for _, timeout in calls)
-
-        failed = True
-        failure = client.post(
-            "/api/providers/ping",
-            json={"provider": "fake", "model": "new-model", "test_tool_call": True},
-        )
-        assert failure.status_code == 200
-        assert failure.json()["ok"] is False
-        assert failure.json()["tool_call_ok"] is False
-        assert secret not in failure.text and failure.json()["error"]
-        assert client.post("/api/providers/ping", json={"provider": "unknown"}).status_code == 404
 
 
 def test_workspace_memory_and_custom_skills(tmp_path: Path) -> None:
@@ -234,7 +64,7 @@ def test_coding_preferences_honor_executable_and_mirror_repo(tmp_path: Path) -> 
     }
     with TestClient(create_app(ws)) as client:
         endpoint = "/api/workspace/coding-preferences"
-        assert client.get(endpoint).json()["preferred_coding_agent"] == "claude"
+        assert client.get(endpoint).json()["preferred_coding_agent"] == "codex"
         stored = client.put(endpoint, json=preferences)
         assert stored.json() == preferences
         response = client.post("/api/workspace/bind-repo", json={"repo_root": str(repo)})

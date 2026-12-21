@@ -7,9 +7,9 @@ from dataclasses import asdict
 from pathlib import Path
 
 import pytest
-from memcanvas.backends import MemCanvasBackend
+from memcanvas_eval.backends import MemCanvasBackend
 from memcanvas.domain.models import CapsuleContract
-from memcanvas.runtime import CostTracker, LLMResponse, ModelPricing, TaskState, ToolCall
+from memcanvas_eval.runtime import CostTracker, LLMResponse, ModelPricing, TaskState, ToolCall
 from memcanvas.workspace import MemCanvasWorkspace
 
 from benchmarks.scicanvas.autonomous import (
@@ -294,7 +294,7 @@ def test_high_compression_probe_reasoning_effort_qmix_and_word_limit(authored_fi
         assert source_words / 120 >= 10.0
 
     # QMix selection triggers negative transfer in verify_answer
-    from memcanvas.runtime import AgentRunResult, CostSummary
+    from memcanvas_eval.runtime import AgentRunResult, CostSummary
 
     bad_run = AgentRunResult(
         task_id=hc.task_id,
@@ -324,7 +324,7 @@ def test_high_compression_probe_reasoning_effort_qmix_and_word_limit(authored_fi
 
     # Word limit rejection in author_topic + semantic judge parsing
     _, topic, record, _ = authored_fixture
-    from memcanvas.runtime import CostTracker
+    from memcanvas_eval.runtime import CostTracker
 
     audit = audit_topic(topic, record, None)
     judge_provider = _Provider(

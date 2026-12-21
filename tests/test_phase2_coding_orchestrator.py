@@ -288,7 +288,7 @@ def test_dsh_defaults_and_explicit_npx(monkeypatch: pytest.MonkeyPatch, tmp_path
     monkeypatch.delenv("MEMCANVAS_DSH_READONLY_PROFILE", raising=False)
     monkeypatch.setattr(
         "memcanvas_server.coding.adapters.shutil.which",
-        lambda binary: "/fake/npx" if binary == "npx" else None,
+        lambda binary, path=None: "/fake/npx" if binary == "npx" else None,
     )
     monkeypatch.setenv("MEMCANVAS_DSH_USE_NPX", "0")
     with pytest.raises(InvalidReferenceError, match="unavailable"):
@@ -726,7 +726,7 @@ def test_get_coding_agents(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _use_python(monkeypatch, repo.parent, "")
     with TestClient(create_app(repo.parent / "workspace")) as client:
         defaults = client.get("/api/coding-agents").json()
-        assert defaults["preferred_coding_agent"] == "claude"
+        assert defaults["preferred_coding_agent"] == "codex"
         monkeypatch.delenv("MEMCANVAS_DSH_READONLY_PROFILE", raising=False)
         _initialize(client, repo)
         payload = client.get("/api/coding-agents").json()
@@ -795,3 +795,236 @@ else:
         final = _stream(client, canvas_id)[-1]
         assert final["event_type"] == "run.completed"
         assert final["payload"]["result"]["coding_summary"]["changed_files"] == ["second.txt"]
+
+
+def test_coding_session_retry_executes_once(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _use_python(monkeypatch, repo.parent,
+                'from pathlib import Path\nwith Path("calls").open("a") as f: f.write("x")')
+    with TestClient(create_app(repo.parent / "workspace")) as client:
+        base = f"/api/canvases/{_initialize(client, repo)}"
+        sid = client.post(base+"/sessions", json={"executor":"custom"}).json()["id"]
+        body = {"prompt":"test", "session_id":sid, "idempotency_key":"retry"}
+        url = base+"/coding/runs"
+        rid = client.post(url, json=body).json()["run_id"]
+        assert client.post(url, json=body).json()["run_id"] == rid
+        assert "run.completed" in client.get(f"/api/agent/runs/{rid}/events").text
+        assert client.post(url, json=body).json()["status"] == "completed"
+        assert (repo/"calls").read_text() == "x"
+
+
+def test_parallel_worktrees_isolate_changes_and_canvas(repo: Path, monkeypatch) -> None:
+    _use_python(
+        monkeypatch,
+        repo.parent,
+        """
+import sys, time, json
+from pathlib import Path
+sys.stdin.read()
+here = Path.cwd()
+Path("source.py").write_text(here.name)
+print(json.dumps({"type":"system", "subtype":"init", "session_id":here.name}))
+for _ in range(400):
+    if len(list(here.parent.glob("*/ready"))) == 2:
+        break
+    Path("ready").touch()
+    time.sleep(.025)
+else:
+    raise SystemExit("Runs did not overlap")
+""",
+    )
+    app = create_app(repo.parent / "workspace")
+    with TestClient(app) as client:
+        cid = _initialize(client, repo)
+        ws = app.state.memcanvas.workspace
+        original = ws.store.list_working_nodes(cid)
+        ids = [
+            client.post(
+                f"/api/canvases/{cid}/coding/runs",
+                json={
+                    "prompt": "Edit",
+                    "execution_location": "worktree",
+                },
+            ).json()["run_id"]
+            for _ in range(2)
+        ]
+        for run_id in ids:
+            _wait_for(lambda run_id=run_id: ws.runs.get_run(run_id).status != "running", timeout=15)
+            run = ws.runs.get_run(run_id)
+            assert run.status == "completed", run.terminated_reason
+            summary = run.cost["coding_summary"]
+            assert summary["checkout_id"] == run.checkout_id
+            assert summary["candidate_drift"]["stale_items"][0]["uri"] == "source.py"
+            assert summary["candidate_impact"]["source_node_ids"]
+            assert not summary["drift_report"]
+            assert sorted(summary["changed_files"]) == ["ready", "source.py"]
+            path = Path(summary["workdir"])
+            assert path.name == run.checkout_id
+            assert (path / "source.py").read_text() == run.checkout_id
+            session = ws.runs.get_session(run.session_id)
+            assert list(session.external_session) == [
+                json.dumps(["custom", str(repo), run.checkout_id])
+            ]
+        assert len(ws.runs.list_checkouts(repo_root=str(repo))) == 2
+        assert ws.store.list_working_nodes(cid) == original
+        assert not _git(repo, "status", "--porcelain")
+
+
+@pytest.mark.parametrize("outcome", ["merge", "diverge", "discard", "redirect"])
+def test_checkout_lifecycle(repo: Path, monkeypatch, outcome: str) -> None:
+    _use_python(monkeypatch, repo.parent, _EDIT_SCRIPT)
+    app = create_app(repo.parent / "workspace")
+    with TestClient(app) as client:
+        cid = _initialize(client, repo)
+        events = _stream(client, cid, execution_location="worktree")
+        assert events[-1]["event_type"] == "run.completed", events[-1]
+        (item,) = client.get("/api/checkouts").json()
+        assert "error" not in item, item
+        assert item["dirty"] and item["commit_count"] == 0 and item["target_branch"] == "main"
+        path = Path(item["worktree_path"])
+        checkout_id = item["id"]
+        endpoint = f"/api/checkouts/{checkout_id}"
+        assert client.get("/api/checkouts/unknown/diff").status_code == 404
+        params = {"checkout_id": checkout_id, "path": "source.py", "canvas_id": cid}
+        assert "value = 2" in client.get("/api/repo/file", params=params).json()["content"]
+        assert "+value = 2" in client.get("/api/repo/git/diff", params=params).json()["diff"]
+        params["canvas_id"] = "other"
+        assert client.get("/api/repo/file", params=params).status_code == 404
+        diff = client.get(f"{endpoint}/diff").json()
+        assert "+added" in diff["diff"]
+        assert "source.py" in diff["uncommitted_files"] and not diff["committed_files"]
+        assert client.post(f"{endpoint}/merge").json()["details"]["reason"] == "dirty_worktree"
+        assert client.post(f"{endpoint}/discard").status_code == 409
+        assert (path / "new file.txt").exists()
+        if outcome == "redirect":
+            path.rename(path.with_name("backup"))
+            path.symlink_to(repo, target_is_directory=True)
+            assert client.post(f"{endpoint}/discard?force=true").is_error
+            assert client.post(f"{endpoint}/merge").is_error
+            assert client.get(f"{endpoint}/diff").is_error
+            assert (repo / "source.py").exists()
+            return
+        if outcome == "discard":
+            assert client.post(f"{endpoint}/discard", json={"force": True}).is_success
+        else:
+            base = _git(repo, "rev-parse", "HEAD")
+            source = _save_git_tree(path, base)
+            assert client.get("/api/checkouts").json()[0]["commit_count"] == 1
+            diff = client.get(f"{endpoint}/diff").json()
+            assert "source.py" in diff["committed_files"] and not diff["uncommitted_files"]
+            assert "+value = 2" in diff["diff"]
+            dirty = repo / "local"
+            dirty.touch()
+            assert client.post(f"{endpoint}/merge").json()["details"]["reason"] == "dirty_target"
+            assert _git(repo, "rev-parse", "HEAD") == base and dirty.exists()
+            if outcome == "diverge":
+                target = _save_git_tree(repo, base)
+                result = client.post(f"{endpoint}/merge")
+                assert result.json()["details"]["reason"] == "non_fast_forward"
+                assert _git(repo, "rev-parse", "HEAD") == target
+                assert _git(path, "rev-parse", "HEAD") == source
+                return
+            dirty.unlink()
+            marker = repo / ".git" / "MERGE_HEAD"
+            marker.write_text(source)
+            assert client.post(f"{endpoint}/merge").json()["details"]["reason"] == "git_operation"
+            marker.unlink()
+            result = client.post(f"{endpoint}/merge")
+            assert result.is_success, result.text
+            assert result.json()["drift_report"]["has_drift"]
+            assert _git(repo, "rev-parse", "HEAD") == source
+            assert (repo / "source.py").read_text() == "value = 2\n"
+            assert client.get("/api/checkouts").json()[0]["status"] == "merged"
+            assert path.exists()
+            assert client.post(f"{endpoint}/discard").is_success
+        assert not path.exists()
+        assert not _git(repo, "branch", "--list", item["branch_name"])
+        assert client.get("/api/checkouts").json() == []
+
+
+@pytest.mark.parametrize("name", ["../x", "CON", "NUL.txt", "c:\\foo", "a:b", "x. ", "a/b"])
+def test_managed_component_is_portable(tmp_path, name):
+    from memcanvas_server.coding.worktree import managed_path
+
+    with pytest.raises(InvalidReferenceError):
+        managed_path(tmp_path, name)
+
+
+def test_preflight_rechecks_heads_and_registration(repo: Path, monkeypatch) -> None:
+    from memcanvas_server.coding import worktree
+
+    _use_python(monkeypatch, repo.parent, _EDIT_SCRIPT)
+    app = create_app(repo.parent / "workspace")
+    with TestClient(app) as client:
+        cid = _initialize(client, repo)
+        _stream(client, cid, execution_location="worktree")
+        (item,) = client.get("/api/checkouts").json()
+        endpoint = f"/api/checkouts/{item['id']}"
+        path = Path(item["worktree_path"])
+        base = _git(repo, "rev-parse", "HEAD")
+        source = _save_git_tree(path, base)
+        _git(repo, "switch", "--detach")
+        assert client.post(f"{endpoint}/merge").json()["details"]["reason"] == "wrong_target"
+        _git(repo, "switch", "main")
+        original_git = worktree._git
+
+        def move_source(root, *args, **kwargs):
+            result = original_git(root, *args, **kwargs)
+            if args[0] == "merge-tree":
+                _save_git_tree(path, source)
+            return result
+
+        monkeypatch.setattr(worktree, "_git", move_source)
+        response = client.post(f"{endpoint}/merge")
+        assert response.json()["details"]["reason"] == "head_changed"
+        assert _git(repo, "rev-parse", "HEAD") == base
+        assert (path / "source.py").read_text() == "value = 2\n"
+        with TestClient(create_app(repo.parent / "other")) as other:
+            _initialize(other, repo)
+            assert other.get(f"{endpoint}/diff").status_code == 404
+            assert other.post(f"{endpoint}/discard?force=true").status_code == 404
+        assert path.exists()
+
+
+def test_cli_resume_and_git_environment_are_checkout_scoped(repo: Path, monkeypatch) -> None:
+    script = repo.parent / "cli.py"
+    script.write_text("""
+from pathlib import Path
+import sys, json, subprocess
+sys.stdin.read()
+root = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()
+assert Path(root).resolve() == Path.cwd()
+assert ("--resume" in sys.argv) == Path("ran").exists()
+Path("ran").touch()
+print(json.dumps({"type": "system", "subtype": "init", "session_id": Path.cwd().name}))
+""")
+    monkeypatch.setattr(ClaudeCodeAdapter, "executable", lambda self: [sys.executable, str(script)])
+    app = create_app(repo.parent / "workspace")
+    with TestClient(app) as client:
+        cid = _initialize(client, repo)
+        monkeypatch.setenv("GIT_DIR", str(repo / ".git"))
+        monkeypatch.setenv("GIT_WORK_TREE", str(repo))
+        ws = app.state.memcanvas.workspace
+        session = ws.runs.create_session("s", cid, executor="claude")
+        for location in ("direct", "worktree", "direct"):
+            result = _stream(
+                client,
+                cid,
+                session_id=session.id,
+                execution_location=location,
+                transport="stream-json",
+                permission_mode="ask",
+            )
+            assert result[-1]["event_type"] == "run.completed", result[-1]
+        ids = ws.runs.get_session(session.id).external_session
+        (checkout,) = ws.runs.list_checkouts(repo_root=str(repo))
+        assert ids == {
+            json.dumps(["claude", str(repo), None]): repo.name,
+            json.dumps(["claude", str(repo), checkout.id]): checkout.id,
+        }
+        assert client.post(f"/api/checkouts/{checkout.id}/merge").status_code == 409
+        (Path(checkout.worktree_path) / "ran").unlink()
+        response = client.post(f"/api/checkouts/{checkout.id}/merge")
+        assert response.json()["details"]["reason"] == "dirty_target"
+        (repo / "ran").unlink()
+        response = client.post(f"/api/checkouts/{checkout.id}/merge")
+        assert response.json()["details"]["reason"] == "no_commits"

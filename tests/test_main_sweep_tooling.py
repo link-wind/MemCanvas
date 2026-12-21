@@ -19,8 +19,9 @@ from types import SimpleNamespace
 from xml.etree import ElementTree
 
 import pytest
-from memcanvas.backends.retrieval import BGE_MODEL, FastEmbedder
-from memcanvas.runtime import ModelPricing
+from memcanvas.compiler import try_load_local_embedder
+from memcanvas_eval.runtime import ModelPricing
+from memcanvas_eval.backends.retrieval import BGE_MODEL, FastEmbedder
 
 fastembed = pytest.importorskip("fastembed", reason="Paper sweep tests require the research group")
 np = pytest.importorskip("numpy", reason="Paper sweep tests require the research group")
@@ -66,7 +67,8 @@ def test_vector_cache_persists_deduplicated_float32_vectors(tmp_path, monkeypatc
 
     monkeypatch.setattr(fastembed, "TextEmbedding", FakeEmbedding)
     texts = ["beta", "alpha", "beta"]
-    first = FastEmbedder(cache_dir=tmp_path, local_files_only=True)
+    first = try_load_local_embedder(cache_dir=tmp_path, local_files_only=True)
+    assert isinstance(first, FastEmbedder)
     assert first.embed([]) == []
     assert first.embed(texts) == [vectors[text] for text in texts]
     assert calls == [("document", ["beta", "alpha"])]

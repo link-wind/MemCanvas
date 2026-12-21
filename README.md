@@ -99,10 +99,13 @@ Automatically spawns `memcanvas-server` on an ephemeral localhost port with a 25
 # Development mode (hot reload)
 npm --prefix apps/desktop run tauri -- dev
 
-# Standalone macOS .app/.dmg bundle (zero .venv/uv runtime dependency)
-uv run --with pyinstaller python scripts/build_sidecar.py --tauri-triple aarch64-apple-darwin --smoke-test
-npm --prefix apps/desktop run tauri -- build --config src-tauri/tauri.sidecar.conf.json
+# Standalone macOS .app/.dmg bundle (build on the target Mac architecture)
+uv run --with pyinstaller python scripts/build_sidecar.py --onedir --smoke-test
+npm --prefix apps/desktop run tauri -- build --config src-tauri/tauri.sidecar.macos.conf.json --bundles app,dmg
+codesign --verify --deep --strict apps/desktop/src-tauri/target/release/bundle/macos/MemCanvas.app
 ```
+
+The macOS bundle installs the engine at `Contents/MacOS/memcanvas-sidecar` and separates Python code in `Contents/Frameworks` from data in `Contents/Resources`. The default macOS configuration uses a local ad hoc signature and does not notarize the app. This layout avoids unpacking Python on each desktop or MCP launch. Keep the two build commands paired. Windows installers continue to use the target-suffixed single-file sidecar and `tauri.sidecar.conf.json`.
 
 ---
 
@@ -135,15 +138,19 @@ Ready-to-use plugin templates: [`packages/memcanvas-mcp/plugin-templates/mcp.jso
 ## Testing & Verification
 
 ```bash
-# Backend unit, streaming SSE, HITL, OTLP, coding orchestrator, and full-stack journey tests
-uv run ruff check packages tests scripts
-uv run pytest -v
+# Install the TypeScript compiler used by the architecture tests
+npm --prefix apps/desktop ci
 
-# Include the optional research suites
-uv run --group research pytest -v
+# Product tests, including architecture checks
+uv run ruff check packages tests scripts
+uv run --frozen --no-group research pytest -m "not research" -v
+
+# Optional comparison backends and offline research tests
+uv run --frozen --group research pytest -m research -v
 
 # Frontend typecheck, production bundle, Vitest suite, and Playwright browser E2E
 npm --prefix apps/desktop run build
+uv run python scripts/ratchets/run_all.py --require-dist
 npm --prefix apps/desktop test
 npm --prefix apps/desktop run test:e2e
 

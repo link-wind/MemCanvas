@@ -66,7 +66,6 @@ def test_phase3_workspace_journey(tmp_path: Path) -> None:
         root / "starter",
         auth_token=token,
         workspaces_root=root,
-        providers_toml=tmp_path / "providers.toml",
     )
 
     with TestClient(app, headers={"Authorization": f"Bearer {token}"}) as client:
@@ -97,20 +96,6 @@ def test_phase3_workspace_journey(tmp_path: Path) -> None:
             == hashlib.sha256(source.read_bytes().removesuffix(b"\n")).hexdigest()
         )
 
-        key = "fixture-provider-secret"
-        provider = request(
-            "POST",
-            "/api/providers/config",
-            json={
-                "name": "journey",
-                "base_url": "http://localhost:32112/v1",
-                "api_key": key,
-                "persist": True,
-            },
-        )
-        assert provider.json()["has_override_key"] is True
-        assert key not in provider.text
-        assert key not in (tmp_path / "providers.toml").read_text(encoding="utf-8")
         memory = "# Project memory\n\nRecord source changes in the canvas.\n"
         memory_result = request("PUT", "/api/workspace/memory", json={"content": memory}).json()
         assert memory_result["bytes"] == len(memory.encode())

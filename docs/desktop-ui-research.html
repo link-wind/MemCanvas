@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MemCanvas · 黑白桌面组件选型</title>
+<style>
+:root {color-scheme:dark;--bg:#161616;--fg:#f2f2f2;--text:#cdcdcd;--sub:#aaa;--rule:#363636;--hover:#2b2b2b;--field:#202020;--active:#424242;--paper:#1b1b1b;--focus:#acd2ff;--bar:#e1e1e1;--select:#484848;--gold:#f0c260;--green:#69d2a1}
+:root[data-look="light"]{color-scheme:light;--bg:#fff;--fg:#151515;--text:#343434;--sub:#606060;--rule:#dedede;--hover:#f3f3f3;--field:#f5f5f5;--active:#e7e7e7;--paper:#fafafa;--focus:#205799;--bar:#333;--select:#d2e7fc;--gold:#805200;--green:#006b42}
+*{box-sizing:border-box}
+body {margin:0;background:var(--bg);color:var(--text);font:15px/1.75 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums}
+a {color:var(--fg);text-decoration:underline;text-underline-offset:4px;text-decoration-color:var(--sub)}
+a:hover {text-decoration-color:currentColor}
+::selection {background:var(--select)}
+button{font:inherit;cursor:pointer;color:var(--text);border:none;background:transparent;display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:6px;white-space:nowrap}
+button:hover {background:var(--hover);color:var(--fg)}
+:focus-visible {outline:2px solid var(--focus);outline-offset:2px}
+button[aria-pressed=true]{background:var(--active);color:var(--fg)}
+svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round;flex:none;vertical-align:middle}
+header,footer,.line{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header{padding:17px 0;border-bottom:1px solid var(--rule);font-size:13px;color:var(--sub)}
+header b{font-weight:620;color:var(--fg);font-size:15px}
+.grow{flex:1}
+main{max-width:980px;margin:auto;padding:0 32px}
+h1,h2,h3,strong{font-weight:600;color:var(--fg)}
+h1 {text-wrap:balance;font-size:32px;line-height:1.3;letter-spacing:-.025em;margin:42px 0 12px}
+h2{font-size:21px;line-height:1.4;margin:0 0 14px}
+h3{font-size:16px;line-height:1.5;margin:24px 0 6px}
+p{max-width:78ch;margin:8px 0 15px}
+section{padding:32px 0 22px;border-bottom:1px solid var(--rule)}
+small,.note,footer{color:var(--sub);font-size:13px}
+.line h2{margin:0}
+.line{margin-bottom:14px;font-size:13px}
+.segment{display:flex;gap:2px;background:var(--field);border-radius:8px;padding:3px}
+.demo{border:1px solid var(--rule);display:grid;grid-template-columns:1.1fr 1fr;border-radius:11px;overflow:hidden}
+.demo>div{min-width:0;padding:18px 20px}
+.demo>div:first-child{background:var(--paper);border-right:1px solid var(--rule)}
+.demo h3{margin:0 0 10px;font-size:14px}
+.demo .task {text-align:left;width:100%;padding:6px 8px;font-size:14px;gap:10px}
+.task span{overflow:hidden;text-overflow:ellipsis}
+.task small{margin-left:auto;font-size:12px}
+.task em{font-style:normal;color:var(--sub);font-size:13px}
+.task[aria-pressed=true] {background:var(--hover);box-shadow:inset 0 0 0 1px var(--rule)}
+.demo.cozy .task{padding-block:12px;font-size:15px}
+.demo.cozy>div{padding:24px}
+.demo p{font-size:14px;margin-block:9px 14px}
+.demo[data-signal="true"] .wait{color:var(--gold)}
+.demo[data-signal="true"] .ok{color:var(--green)}
+.event{display:flex;align-items:center;gap:8px;color:var(--sub);font-size:13px}
+.action{border:1px solid var(--rule);background:var(--field);font-size:13px}
+.action.primary{background:var(--fg);border-color:var(--fg);color:var(--bg);font-weight:550}
+button:active{opacity:.7}
+#detail{align-self:center}
+table{width:100%;border-collapse:collapse;font-size:14px;text-align:left}
+td,th{vertical-align:top;padding:13px 12px 13px 0;border-bottom:1px solid var(--rule)}
+tr:last-child td{border:0}
+th{font-size:13px;color:var(--sub);font-weight:500}
+td:first-child{width:24%;color:var(--fg);font-weight:510}
+td:nth-child(2){width:39%}
+code{font: .9em/1.5 "SFMono-Regular",Menlo,monospace;overflow-wrap:anywhere;color:var(--fg);background:var(--field);border-radius:4px;padding:2px 4px}
+.chart{padding:10px 0 18px}
+.bar{display:grid;grid-template-columns:168px 1fr 84px;align-items:center;gap:14px;font-size:14px;padding:5px 0}
+.bar i{display:block;height:9px;background:var(--hover);border-radius:2px;overflow:hidden}
+.bar i:before{content:"";display:block;height:100%;width:var(--amount);background:var(--bar)}
+.bar span:last-child{text-align:right;color:var(--fg)}
+details{border-block-start:1px solid var(--rule);padding:14px 0;font-size:14px}
+summary{cursor:pointer;color:var(--fg);font-weight:550}
+footer{padding:25px 0 42px}
+@media(max-width:700px){
+main{padding:0 18px}header time{display:none}h1{font-size:26px;margin-top:28px}h2{font-size:19px}.line h2{flex-basis:100%}.line .grow{display:none}section{padding:26px 0 18px}
+.demo {display:block}.demo>div:first-child{border-right:0;border-bottom:1px solid var(--rule)}
+.demo>div,.demo.cozy>div{padding:15px 12px}.demo .task{gap:7px}.line{gap:10px}
+.bar{grid-template-columns:110px 1fr 67px;gap:8px;font-size:12px}
+table,tbody,tr,td{display:block}thead{display:none}td,td:first-child,td:nth-child(2){width:100%;border:0;padding:3px 0}td:first-child{font-size:15px;font-weight:600}
+tr{padding:9px 0;border-bottom:1px solid var(--rule)}tr:last-child{border:0}
+}
+@media print{.segment,header button{display:none}section{break-inside:avoid}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute;width:0;height:0" aria-hidden="true"><defs>
+<symbol id="contrast" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path fill="currentColor" d="M12 3a9 9 0 0 1 0 18Z"/></symbol>
+<symbol id="ask" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9c0-4 6-4 6 0 0 2-3 2-3 5m0 3v.1"/></symbol>
+<symbol id="running" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 1-9 9M12 8v5l3 2"/></symbol>
+<symbol id="done" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
+<symbol id="file" viewBox="0 0 24 24"><path d="M5 2h9l5 5v15H5zM14 2v6h5M9 12h6m-6 4h5"/></symbol>
+</defs></svg>
+<main>
+<header><b>MemCanvas</b><span>桌面端设计研究</span><span class="grow"></span><time>2026.12.20</time><button id="theme"><svg aria-hidden="true"><use href="#contrast"/></svg><span>切换浅色</span></button></header>
+<h1>黑白工作台，哪些组件值得引入？</h1>
+<p>建议采用 <strong>shadcn/ui 的 Mira 间距和 Neutral 灰阶</strong>，用 <strong>Base UI</strong> 补齐复杂菜单和搜索选择器。保留三栏主页和现有原生控件。每个新增组件先在一个场景验证，再决定是否推广。</p>
+<section>
+<div class="line"><h2>先看任务列表的密度</h2><span class="grow"></span><div class="segment" aria-label="间距"><button id="compact" aria-pressed="true">紧凑</button><button id="cozy" aria-pressed="false">宽松</button></div><button id="signals" aria-pressed="false">状态用色</button></div>
+<div class="demo" data-signal="false">
+<div><h3>Scout 的任务</h3>
+<button class="task" aria-pressed="true"><svg class="wait" aria-hidden="true"><use href="#ask"/></svg><em>#41</em><span>缩短引擎连接时间</span><small>待回复</small></button>
+<button class="task" aria-pressed="false"><svg aria-hidden="true"><use href="#running"/></svg><em>#40</em><span>优化画布切换</span><small>进行中</small></button>
+<button class="task" aria-pressed="false"><svg class="ok" aria-hidden="true"><use href="#done"/></svg><em>#38</em><span>修复工作区路径显示</span><small>已完成</small></button>
+</div>
+<div id="detail" aria-live="polite"></div>
+</div>
+<p class="note">点击任务可切换消息。手写样式示意，数据为模拟内容。<a href="../openspec/changes/agent-first-desktop-workbench/bot-home.html">回看已选定的三栏主页</a></p>
+<p>建议任务行用 13–14 px，主对话用 15 px。深色主区沿用样稿的 #161616，左栏 #292929，右栏 #181818。用文字、细线、留白和选中底色分层。待确认、失败、完成可保留小面积信号色。记忆图中的类型色与 Git 增删色继续承担辨识功能。</p>
+</section>
+<section>
+<h2>组件取舍</h2>
+<table>
+<thead><tr><th>场景</th><th>选择</th><th>理由与限制</th></tr></thead>
+<tbody>
+<tr><td>菜单、工具提示</td><td>先试 <a href="https://ui.shadcn.com/docs/components/base/context-menu">Context Menu</a> 和 <a href="https://ui.shadcn.com/docs/components/base/tooltip">Tooltip</a>，底层统一 <a href="https://base-ui.com/react/overview/quick-start">Base UI</a></td><td>从 Bot 行右键菜单开始，复用键盘、焦点和定位行为。简单选择仍用现有 SelectMenu。</td></tr>
+<tr><td>模型和文件选择</td><td>有搜索需求时再加 <a href="https://ui.shadcn.com/docs/components/base/combobox">Combobox</a> 和 Popover</td><td>长列表、空结果与分组值得引入。聊天里的 @ 引用仍需处理输入法、光标和附件身份。</td></tr>
+<tr><td>主对话与提问</td><td>试用 <a href="https://ui.shadcn.com/docs/components/base/message-scroller">Message Scroller</a>。参考 <a href="https://ui.shadcn.com/docs/ai-elements/base/plan">Plan</a> 与 <a href="https://ui.shadcn.com/docs/components/base/questionnaire">Questionnaire</a></td><td>验证补历史、跳回原问题、滚动跟随。收件人、交互 ID、授权和任务状态继续由 MemCanvas 管理。</td></tr>
+<tr><td>执行日志与分屏</td><td>压力测试后再定 <a href="https://tanstack.com/virtual/latest/docs/introduction">TanStack Virtual</a> 与 <a href="https://github.com/bvaughn/react-resizable-panels">react-resizable-panels</a></td><td>先复用 ResizeHandle。嵌套分栏再试新库。一个滚动区域只设一个负责锚点和跟随的控制器。</td></tr>
+<tr><td>Git 审查</td><td>M3A 试用 <a href="https://diffs.com/docs">@pierre/diffs</a> 的 React 视图</td><td>按需加载，验证左右与统一差异、长文件、行选择、离线高亮。工作树身份、比较基线和合入仍由项目控制。</td></tr>
+<tr><td>已有基础控件</td><td>保留 Dialog、Disclosure、Button、SegmentedControl、CommandPalette、Sonner 与 Lucide</td><td>保留原生焦点、折叠语义、快捷键及通知生命周期。只调整协作区域的颜色和密度，旧画布保持原有规则。</td></tr>
+</tbody></table>
+</section>
+<section>
+<h2>为什么选择这一组</h2>
+<p><a href="https://ui.shadcn.com/docs">shadcn/ui</a> 提供可放进项目维护的组件源码。<a href="https://ui.shadcn.com/docs/changelog/2025-12-shadcn-create">Mira</a> 面向高信息密度，<a href="https://ui.shadcn.com/docs/theming">Neutral</a> 提供中性灰。<a href="https://base-ui.com/react/components/combobox">Base UI</a> 负责无样式交互。这样可以保留用户已认可的布局，也能把菜单与搜索选择器放在同一套底层上。</p>
+<p><a href="https://www.radix-ui.com/primitives/docs/overview/introduction">Radix Primitives</a> 也适合现有样式，单用菜单、浮层和提示时体积有优势。调研当天的 <a href="https://ui.shadcn.com/r/styles/radix-mira/combobox.json">Radix Mira 组合框源码</a> 仍然引用 Base UI。预期要做搜索选择时，直接统一到 Base UI 更容易维护。</p>
+<p><a href="https://react-aria.adobe.com/Tree">React Aria</a> 的键盘树形选择值得关注。如果文件树多选与键盘导航成为首要难点，再做专项验证。<a href="https://www.radix-ui.com/themes/docs/theme/overview">Radix Themes</a> 可以直接配置灰色主题，但会同时引入另一套组件样式和尺寸约定，当前已有主题系统，收益有限。</p>
+</section>
+<section>
+<div class="line"><h2>局部打包实测</h2><span class="grow"></span><div class="segment"><button id="three" aria-pressed="true">三项基础控件</button><button id="four" aria-pressed="false">加搜索选择</button></div></div>
+<div class="chart" aria-live="polite"></div>
+<p class="note" id="scope"></p>
+<p>三个控件时 Radix 更小。引入搜索选择后，两种 Mira 路线的底层模块体积接近。React Aria 在第二组的测量值更低。最终选择还取决于代码维护、原生弹窗兼容以及与已选界面的匹配程度。</p>
+<details><summary>测量方法与版本</summary>
+<p>临时工程使用 React 19.3.1，esbuild 0.25.12，浏览器 ESM，Safari 17 目标，production 压缩，gzip 级别 9。React、React DOM 和 JSX runtime 作为外部依赖。各方案按需导出实现菜单、工具提示和浮层所用的部件。第二组加各自的组合框部件，其中 Radix 配 Base UI。不同库的细分功能有差异，未计样式、图标、包装层和业务代码。</p>
+<p>Base UI 1.10.0。Radix Dropdown Menu 2.3.1、Tooltip 1.5.1、Popover 1.4.1。React Aria Components 1.23.0。单独测量 @shadcn/react 0.3.1 的 message-scroller 入口约 6.3 KiB，TanStack React Virtual 3.15.4 约 13.1 KiB，react-resizable-panels 4.27.5 约 18.0 KiB。各项有共享依赖，不能直接累加推算应用体积。</p>
+</details>
+<details><summary>许可证与维护快照</summary>
+<p>核对 npm 发布元数据及上游仓库。<a href="https://github.com/shadcn-ui/ui/blob/main/LICENSE.md">shadcn/ui</a>、<a href="https://github.com/mui/base-ui">Base UI</a>、<a href="https://github.com/radix-ui/primitives">Radix Primitives</a>、<a href="https://github.com/TanStack/virtual">TanStack Virtual</a> 与 react-resizable-panels 标注 MIT。<a href="https://github.com/adobe/react-spectrum">React Aria</a> 与 <a href="https://github.com/pierrecomputer/pierre/tree/main/packages/diffs">Pierre Diffs</a> 标注 Apache-2.0。分发前按实际锁定版本核对许可、版权与 NOTICE。导入源码时记录来源、版本和本地改动。</p>
+<p>按 npm 发布记录的 UTC 日期，Base UI 1.10.0 发布于 2026-12-18，Radix Dropdown Menu 2.3.1 发布于 2026-12-17，React Aria Components 1.23.0 发布于 2026-12-02。三个包的 peer 范围均覆盖本项目 React 19。发布记录只能说明近期有维护。</p>
+</details>
+</section>
+<section>
+<h2>落地前先消除两个风险</h2>
+<h3>原生弹窗中的菜单必须能点到</h3>
+<p>在 macOS 26.6.2 的独立 WKWebView 与 Chrome 最小测试中，Base UI 和 Radix 的菜单在普通页面都可命中。放进 <a href="https://developer.mozilla.org/en-US/docs/Web/API/HTMLDialogElement/showModal">原生模态框</a> 后，默认挂到 body 的弹层都无法命中菜单项。将 <a href="https://base-ui.com/react/components/menu">Portal</a> 挂到当前 dialog 后恢复。Chrome 另测点击、方向键和 Esc 返回焦点通过。WKWebView 用脚本按键与命中检测，未验证完整 Tauri 安装版或系统输入法。</p>
+<p>沿用 <a href="../apps/desktop/src/components/ui/SelectMenu.tsx">SelectMenu</a> 的最近 dialog 容器规则。新控件经本地薄封装设置容器，把协作区的主题变量传入弹层。保留原生 dialog 和 details。</p>
+<h3>按需导入仍可能进入首屏</h3>
+<p><a href="../apps/desktop/vite.config.ts">现有 Vite 配置</a>按路径包含 <code>react</code> 归到 vendor-react。用 Vite 6.4.6 在临时页面只放一个按钮，点击才动态加载 Base UI 四项部件。复用当前规则时首屏静态依赖约 416.3 KiB。把 React 匹配收窄到 react、react-dom 和 scheduler 包后约 219.8 KiB，其余约 194.3 KiB 转为按需加载。这里是压缩后的 JS 原始字节，未 gzip，与上图口径不同。</p>
+<p>这是分包规则的最小复现。正式项目仍要看构建产物、首屏可输入时间和引擎握手，不能用这组数字预测启动秒数。</p>
+</section>
+<section>
+<h2>第一批只验证一条路径</h2>
+<p>在 <a href="../openspec/changes/agent-first-desktop-workbench/tasks.md">M1</a> 的 Bot 行打开右键菜单，进入「并排查看」，再从任务回到原问题。先试 Context Menu 和 Tooltip。等出现长列表搜索需求再加 Combobox。用已有 <a href="../apps/desktop/src/styles/app.css">设计变量</a> 映射背景、文字和选中态，沿用 data-theme，不运行会覆盖全局样式的初始化。</p>
+<p>验收覆盖 1024 × 680 与 1440 × 900、明暗两色、中文输入法、纯键盘、弹窗内操作、返回原焦点和分屏草稿恢复。同步对比安装版首屏。通过后再逐项接入其他控件。</p>
+</section>
+<footer>MemCanvas · 技术选型调研<span class="grow"></span>静态示意与隔离测试，未改动客户端</footer>
+</main>
+<script>
+const one=s=>document.querySelector(s)
+const mark=(el,value)=>el.setAttribute('aria-pressed',String(value))
+const active=el=>el.getAttribute('aria-pressed')==='true'
+one('#theme').onclick=()=>{
+const light=document.documentElement.dataset.look!=='light'
+document.documentElement.dataset.look=light?'light':'dark'
+one('#theme span').textContent=light?'切换深色':'切换浅色'
+}
+for(const k of ['cozy','compact'])one('#'+k).onclick=()=>{
+one('.demo').classList.toggle('cozy',k==='cozy')
+mark(one('#compact'),k==='compact');mark(one('#cozy'),k==='cozy')
+}
+one('#signals').onclick=()=>{
+const state=!active(one('#signals'));mark(one('#signals'),state)
+one('.demo').dataset.signal=String(state)
+}
+let decision=''
+const tasks=Array.from(document.querySelectorAll('.task'))
+function select(i){
+ tasks.forEach((row,j)=>mark(row,j===i))
+ const messages=[['engine-prewarm · #41',decision?'已记下你的选择「'+decision+'」。':'引擎预热失败后，要保留手动重连入口吗？'],['canvas-profile · #40','正在对照两次切换的渲染记录，检查哪些节点重复更新。'],['workspace-path · #38','路径显示已修复，工作区重开与路径切换两项检查均通过。']]
+ const box=one('#detail')
+ box.innerHTML='<div class="event"><svg aria-hidden="true"><use href="#file"/></svg>'+messages[i][0]+'</div><p>'+messages[i][1]+'</p>'
+ if(i===0){
+ if(!decision)box.innerHTML+='<button class="action primary">保留手动重连</button> <button class="action">仅自动重试</button>'
+ else box.innerHTML+='<button class="action">重置示例</button>'
+ box.querySelectorAll('button').forEach(b=>b.onclick=()=>{
+ decision=decision?'':b.textContent
+ tasks[0].querySelector('small').textContent=decision?'进行中':'待回复'
+ tasks[0].querySelector('use').setAttribute('href',decision?'#running':'#ask')
+ tasks[0].querySelector('svg').classList.toggle('wait',!decision)
+ select(0);box.querySelector('button').focus({preventScroll:true})
+ })
+ }
+}
+tasks.forEach((el,i)=>el.onclick=()=>select(i))
+select(0)
+function chart(more){
+ const names=['Base UI',more?'Radix + Base UI':'Radix','React Aria']
+ const sizes=more?[82.4,81.6,67.2]:[66.2,36.7,52.3]
+ one('.chart').innerHTML=names.map((n,i)=>'<div class="bar"><span>'+n+'</span><i style="--amount:'+sizes[i]+'%"></i><span>'+sizes[i]+' KiB</span></div>').join('')
+ one('#scope').textContent='下拉菜单、工具提示、浮层'+(more?'和搜索选择器':'')+'的独立 JS 打包体积。横轴 0–100 KiB，gzip 后，不含 React 与样式。'
+ mark(one('#three'),!more);mark(one('#four'),more)
+}
+one('#three').onclick=()=>chart(false);one('#four').onclick=()=>chart(true);chart(false)
+</script>
+</body>
+</html>

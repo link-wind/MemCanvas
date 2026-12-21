@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from memcanvas.domain.errors import SnapshotInUseError
 from memcanvas.domain.models import CapsuleContract
 from memcanvas.engine.compaction import compact_subcanvas
-from memcanvas.runtime.toolsets import run_epistemic_lint
+from memcanvas.engine.lint import run_epistemic_lint
 from memcanvas.workspace import MemCanvasWorkspace
 from memcanvas_mcp import MemCanvasMCPServer
 from memcanvas_server.app import create_app

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import stat
 import subprocess
 import sys
@@ -10,8 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-from memcanvas.domain.models import Attachment, Document
-from memcanvas.runtime import ChatMessage, LLMResponse, ToolSpec
+from memcanvas.domain.models import Document
 from memcanvas_server.app import create_app
 from pypdf import PdfWriter
 
@@ -50,10 +48,9 @@ def _init_repo(repo: Path) -> None:
     _git(repo, "commit", "-m", "initial")
 
 
-def test_providers_adapter_config_and_semantic_compile(tmp_path: Path) -> None:
+def test_semantic_compile(tmp_path: Path) -> None:
     ws_dir = tmp_path / "ws"
-    toml_path = tmp_path / "providers.toml"
-    app = create_app(ws_dir, providers_toml=toml_path, workspaces_root=tmp_path)
+    app = create_app(ws_dir, workspaces_root=tmp_path)
 
     class _StubEmbedder:
         def embed(self, texts: Sequence[str], *, query: bool = False) -> list[tuple[float, ...]]:
@@ -66,26 +63,6 @@ def test_providers_adapter_config_and_semantic_compile(tmp_path: Path) -> None:
             return out
 
     with TestClient(app) as client:
-        providers = client.get("/api/providers").json()["providers"]
-        by_name = {p["name"]: p for p in providers}
-        assert by_name["anthropic"]["adapter"] == "anthropic"
-        assert by_name["gemini"]["adapter"] == "gemini"
-
-        res = client.post(
-            "/api/providers/config",
-            json={
-                "name": "my-claude",
-                "adapter": "anthropic",
-                "base_url": "https://claude.internal/v1",
-                "api_key": "sk-test-secret",
-                "persist": True,
-            },
-        )
-        assert res.status_code == 200
-        assert res.json()["adapter"] == "anthropic"
-        assert res.json()["configured"] is True
-        assert 'adapter = "anthropic"' in toml_path.read_text(encoding="utf-8")
-
         cvs = client.post("/api/canvases", json={"title": "Semantic"}).json()
         cid = cvs["id"]
         n1 = client.post(
@@ -110,67 +87,6 @@ def test_providers_adapter_config_and_semantic_compile(tmp_path: Path) -> None:
         assert comp.status_code == 200
         body = comp.json()
         assert body["included_refs"][0] == f"{cid}@HEAD:{n2['node']['id']}"
-
-
-def test_vision_image_attachment_passed_to_agent_run(tmp_path: Path) -> None:
-    ws_dir = tmp_path / "ws"
-    app = create_app(ws_dir, workspaces_root=tmp_path)
-    seen_messages: list[list[ChatMessage]] = []
-
-    class _VisionMockProvider:
-        model = "vision-test"
-
-        def generate(
-            self, messages: list[ChatMessage], tools: list[ToolSpec], *, temperature: float = 0.0
-        ) -> LLMResponse:
-            seen_messages.append(messages)
-            return LLMResponse(content="Reviewed image.")
-
-    with TestClient(app):
-        state = app.state.memcanvas
-        artifacts = ws_dir / "artifacts"
-        (artifacts / "mockup.png").write_bytes(_PNG_1X1)
-        (artifacts / "vector.svg").write_text("<svg></svg>", encoding="utf-8")
-        outside = tmp_path / "outside.png"
-        outside.write_bytes(_PNG_1X1)
-        (artifacts / "escape.png").symlink_to(outside)
-
-        cvs = state.workspace.canvas.create_canvas("human", "Vision")
-        node, _ = state.workspace.canvas.upsert_node(
-            "human",
-            cvs.id,
-            expected_rev=cvs.working_rev,
-            kind="artifact",
-            title="UI Mockup",
-            content="Screen",
-            attachments=[
-                Attachment(type="image", title="Mockup", uri="artifacts/mockup.png"),
-                Attachment(type="image", title="Vector", uri="artifacts/vector.svg"),
-                Attachment(type="image", title="Escape", uri="artifacts/escape.png"),
-            ],
-        )
-
-        async def _execute() -> str:
-            run_id = state.run_manager.start_run(
-                canvas_id=cvs.id,
-                actor_id="human",
-                prompt="Check the UI mockup.",
-                model="vision-test",
-                focused_node_id=node.id,
-                enable_vision=True,
-                provider_override=_VisionMockProvider(),
-            )
-            async for _ in state.run_manager.subscribe(run_id):
-                pass
-            return run_id
-
-        run_id = asyncio.run(_execute())
-        run_rec = state.workspace.runs.get_run(run_id)
-        assert run_rec.config["vision_image_count"] == 1
-        user_msgs = [m for m in seen_messages[0] if m.role == "user"]
-        assert len(user_msgs[0].images) == 1
-        assert user_msgs[0].images[0].mime_type == "image/png"
-        assert user_msgs[0].images[0].source_uri == "artifacts/mockup.png"
 
 
 def test_code_symbols(tmp_path: Path) -> None:

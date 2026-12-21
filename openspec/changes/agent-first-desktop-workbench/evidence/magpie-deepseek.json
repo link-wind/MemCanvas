@@ -1,0 +1,129 @@
+{
+  "date_local": "2026-12-20 Asia/Shanghai",
+  "environment": "Source FastAPI server via TestClient, isolated empty non-Git workspace, synthetic prompts only",
+  "provider": "magpie",
+  "model": "workbuddy/deepseek-v4.1-flash",
+  "tool_call_probe": {
+    "tool": "echo_status",
+    "arguments": {
+      "status": "ok"
+    },
+    "latency_ms": 774.5,
+    "prompt_tokens": 315,
+    "completion_tokens": 59,
+    "tool_executed": false
+  },
+  "draft": {
+    "first_error": "invalid_model_output: expected_handoff given as a string",
+    "second_call_elapsed_ms_approx": 5760,
+    "dependencies": {
+      "a": [],
+      "b": [],
+      "c": [
+        "a",
+        "b"
+      ]
+    },
+    "edits_before_confirmation": [
+      "Removed sample numbers from the shared goal. Kept each sample in its own assignment.",
+      "Removed proposed solutions from acceptance criteria and expected handoffs.",
+      "Limited each built-in read-only worker to one step."
+    ]
+  },
+  "median_inputs_ms": {
+    "a": [
+      210,
+      310,
+      290
+    ],
+    "b": [
+      450,
+      390,
+      430
+    ]
+  },
+  "confirmation_and_verification": "Scripted, using task APIs against synthetic data",
+  "confirmation_count": 1,
+  "confirmed_at": "2026-12-19T19:20:58.676645+00:00",
+  "runs_before_confirmation": 0,
+  "loopback_models_get_http_status": {
+    "system_proxy": 502,
+    "direct": 200
+  },
+  "recovery": "Reopened workspace, resumed the plan and retried only A and B after the proxy fix",
+  "attempts": [
+    {
+      "item_key": "a",
+      "attempt": 1,
+      "status": "failed",
+      "created_at": "2026-12-19T19:20:58.677681+00:00",
+      "finished_at": "2026-12-19T19:20:58.825773+00:00",
+      "verified_at": null,
+      "steps_taken": 0,
+      "http_error": 502
+    },
+    {
+      "item_key": "b",
+      "attempt": 1,
+      "status": "failed",
+      "created_at": "2026-12-19T19:20:58.678749+00:00",
+      "finished_at": "2026-12-19T19:20:58.827683+00:00",
+      "verified_at": null,
+      "steps_taken": 0,
+      "http_error": 502
+    },
+    {
+      "item_key": "a",
+      "attempt": 2,
+      "status": "verified",
+      "created_at": "2026-12-19T19:22:06.393130+00:00",
+      "finished_at": "2026-12-19T19:22:08.214207+00:00",
+      "verified_at": "2026-12-19T19:22:08.383195+00:00",
+      "steps_taken": 1,
+      "reply": "290",
+      "upstream": [],
+      "usage": {
+        "prompt_tokens": 1769,
+        "completion_tokens": 44,
+        "reasoning_tokens": 42
+      }
+    },
+    {
+      "item_key": "b",
+      "attempt": 2,
+      "status": "verified",
+      "created_at": "2026-12-19T19:22:06.477145+00:00",
+      "finished_at": "2026-12-19T19:22:07.979140+00:00",
+      "verified_at": "2026-12-19T19:22:08.389821+00:00",
+      "steps_taken": 1,
+      "reply": "430",
+      "upstream": [],
+      "usage": {
+        "prompt_tokens": 1769,
+        "completion_tokens": 31,
+        "reasoning_tokens": 29
+      }
+    },
+    {
+      "item_key": "c",
+      "attempt": 1,
+      "status": "verified",
+      "created_at": "2026-12-19T19:22:08.392662+00:00",
+      "finished_at": "2026-12-19T19:22:09.652417+00:00",
+      "verified_at": "2026-12-19T19:22:09.725295+00:00",
+      "steps_taken": 1,
+      "reply": "720",
+      "upstream": [
+        "a",
+        "b"
+      ],
+      "usage": {
+        "prompt_tokens": 2211,
+        "completion_tokens": 25,
+        "reasoning_tokens": 23
+      },
+      "answer_in_prompt": false
+    }
+  ],
+  "task_status": "completed"
+}

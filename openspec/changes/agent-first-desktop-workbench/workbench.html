@@ -1,0 +1,636 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MemCanvas · 多 Agent 工作台交互样稿</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--bg:#18191c;--side:#141518;--bar:#1e1f23;--pop:#222428;--high:#2b2e33;--line:#303238;--strong:#43464f;--ink:#ededef;--muted:#abafb9;--dim:#989ca7;--blue:#94baff;--cyan:#76dcca;--gold:#f3ba72;--purple:#c4afff;--green:#91d8a4;--red:#ffa59b;--soft:#253348;--btn:#a9caff;--inv:#14243c;--warn:#30281f;--add:#1b332b;--del:#3c2728;--mono:'SFMono-Regular',Menlo,Consolas,monospace;--sx:238px}
+body:has(#light:checked){color-scheme:light;--bg:#fff;--side:#f4f5f7;--bar:#f9fafb;--pop:#fff;--high:#e5e8ed;--line:#e3e5e8;--strong:#c8cdd6;--ink:#20242c;--muted:#505867;--dim:#606a79;--blue:#235aaa;--cyan:#09685f;--gold:#8b540a;--purple:#734abb;--green:#176235;--red:#a5312b;--soft:#e3edfc;--btn:#204fa4;--inv:#fff;--warn:#fff6e7;--del:#ffe9e7;--add:#e0f6e8}
+body{margin:0;font:13px/1.54 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--ink);font-variant-numeric:tabular-nums;accent-color:var(--blue);caret-color:var(--blue)}
+::selection{background:var(--soft);color:var(--blue)}*{scrollbar-width:thin;scrollbar-color:var(--strong) transparent}
+svg{height:16px;width:16px;flex:none;vertical-align:-3px}a,button,summary{font:inherit;color:inherit;text-decoration:none;cursor:pointer;display:inline-flex;align-items:center;gap:8px;border:0;background:none;padding:0}button,a,summary,select,input{border-radius:6px}summary{list-style:none}summary::-webkit-details-marker{display:none}details[open]>summary .arrow{transform:rotate(90deg)}
+a:hover,button:hover,summary:hover{background:var(--high);color:var(--ink)}:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+h1,h2,h3,p,pre{margin:0}h1{font-size:16px;font-weight:620}h2{font-size:14px;font-weight:600}h3{font-size:13px}b,strong{font-weight:600}small,.small{font-size:12px}code,pre,.mono{font:12px/1.7 var(--mono)}code{color:var(--muted);background:var(--high);padding:2px 5px;border-radius:4px}
+.top,.flex,.row,.band,.head,.foot,.label,.line{display:flex;align-items:center;gap:9px}.flex>*,.row>*,.head>*{min-width:0}.grow{flex:1}.column{display:flex;flex-direction:column;min-height:0;min-width:0}.scroll{overflow:auto;min-height:0}.muted{color:var(--muted)}.dim,time{color:var(--dim)}.blue{color:var(--blue)}.gold{color:var(--gold)}.green{color:var(--green)}.violet{color:var(--purple)}.aqua{color:var(--cyan)}.red{color:var(--red)}
+.btn,.primary,.ic{min-height:29px;padding:4px 10px;justify-content:center;white-space:nowrap;gap:6px;font-size:12px;font-weight:510}
+.btn{border:1px solid var(--strong);background:var(--bar)}.primary{background:var(--btn);color:var(--inv);font-weight:620}.primary:hover{background:var(--btn);color:var(--inv);filter:brightness(1.1)}.ic{padding:4px 6px;color:var(--muted)}
+.screen{height:100dvh;min-width:890px;min-height:600px;display:grid;grid-template-columns:var(--sx) minmax(0,1fr);grid-template-rows:48px minmax(0,1fr) 26px}
+.top{grid-column:1/-1;border-bottom:1px solid var(--line);background:var(--side);padding:0 14px;position:relative}.brand{font-size:14px;letter-spacing:-.02em}.brand img{width:24px;height:24px}.top nav{display:flex;align-items:center;gap:5px;position:absolute;left:50%;transform:translateX(-50%)}.top nav a{padding:6px 14px;color:var(--muted);font-weight:500}
+aside{grid-column:1;grid-row:2;background:var(--side);border-right:1px solid var(--line);overflow:auto;padding:12px 10px 10px;display:flex;flex-direction:column}.row{padding:7px 10px;color:var(--muted);width:100%}.selected{background:var(--high);color:var(--ink);font-weight:520}.label{margin:22px 9px 8px;color:var(--dim);font-size:12px;font-weight:530}.label:first-child{margin-top:5px}
+.task{margin:4px 0 7px}.branch{margin-left:17px;border-left:1px solid var(--line);padding-left:6px}.branch .row{padding:7px 6px;font-size:12px}.branch .row svg{height:14px;width:14px}.branch .row small{margin-left:auto;font-size:11px}.count{background:var(--warn);color:var(--gold);min-width:19px;border-radius:5px;font-size:12px;text-align:center;margin-left:auto}.sep{border-top:1px solid var(--line);margin:14px 8px}
+main{grid-row:2;grid-column:2;min-width:0;min-height:0;display:none;flex-direction:column}
+#mem:target~.screen .memory,#git:target~.screen .repo,body:not(:has(#mem:target,#git:target)) .desk{display:flex}
+#mem:target~.screen nav a[href="#mem"],#git:target~.screen nav a[href="#git"],body:not(:has(#mem:target,#git:target)) nav a[href="#desk"]{background:var(--high);color:var(--ink)}
+.band{height:55px;border-bottom:1px solid var(--line);padding:0 18px;gap:12px;flex:none}.band .small{display:flex;align-items:center;gap:6px}.divider{height:16px;width:1px;background:var(--strong);margin:0 3px}.toolbar{display:flex;align-items:center;gap:3px}.toolbar .selected{color:var(--blue);background:var(--soft)}
+.split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));min-height:0;flex:1}.pane{min-width:0;overflow:hidden;display:flex;flex-direction:column}.pane+.pane{border-left:1px solid var(--strong)}
+.head{padding:13px 19px 12px;gap:11px;border-bottom:1px solid var(--line)}.head h2{margin-bottom:3px}.head .mono{font-size:11.5px;display:flex;gap:5px;align-items:center}.head .mono svg{width:13px}.avatar{height:31px;width:31px;border:1px solid color-mix(in srgb,currentColor 18%,transparent);background:color-mix(in srgb,currentColor 10%,transparent);display:grid;place-items:center;border-radius:9px;flex:none}.avatar svg{height:19px;width:19px}
+.status{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:520}.dot{width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block}
+.feed{padding:21px 22px;flex:1;overflow:auto}.feed>*{max-width:720px;margin-inline:auto}
+.speaker{display:flex;align-items:center;gap:8px;margin-bottom:6px}.speaker time{font:11px var(--mono)}.feed p{font-size:14px;line-height:1.78;margin-bottom:16px;text-wrap:pretty}.feed p+details{margin-top:-3px}
+details.tool{margin-block:9px}details.tool summary{padding:3px 0;color:var(--muted);width:100%;font-size:12px}summary .arrow{width:13px;color:var(--dim)}.tool .mono{font-size:12px;color:var(--ink)}.tool pre{color:var(--muted);margin-top:5px;background:var(--side);padding:10px 12px;border-radius:5px;white-space:pre-wrap;overflow-wrap:anywhere}.patch{margin-block:14px 20px;border:1px solid var(--line);border-radius:7px;overflow:hidden}.patch>a{width:100%;padding:8px 12px;background:var(--bar);border-radius:0}.patch>a:hover{background:var(--high)}.patch pre{padding:3px 12px;white-space:pre-wrap;overflow-wrap:anywhere}.minus{color:var(--red);background:var(--del)}.plus{color:var(--green);background:var(--add)}
+.prompt{margin-top:17px;background:var(--warn);padding:13px 15px 15px;border-radius:6px}.prompt p{font-size:13px;margin:6px 0 13px}.paneFooter{margin:0 18px;border-top:1px solid var(--line);padding:11px 0;gap:7px;font-size:12px;color:var(--muted)}
+.coordinator{border-top:1px solid var(--strong);background:var(--bar);padding:15px 19px;gap:13px}.coordinator p{margin-top:3px;color:var(--muted);font-size:13px}.foot{grid-column:1/-1;grid-row:3;padding:0 14px;color:var(--dim);background:var(--side);border-top:1px solid var(--line);font-size:11px}.foot svg{height:13px;width:13px}
+.hide{position:fixed;width:1px;height:1px;opacity:0;pointer-events:none}.after,.one,.two,.done,.denied,.alt,.source,.approved,.files,.entry{display:none}
+body:has(#yes:checked,#no:checked) .pending,body:has(#no:checked) .done{display:none}
+body:has(#yes:checked) .done,body:has(#no:checked) .denied,body:has(#yes:checked,#no:checked) .after{display:inline-flex}
+body:has(#light:checked) .moon,body:not(:has(#light:checked)) .sun{display:none}
+label{cursor:pointer;display:inline-flex;align-items:center;gap:6px;border-radius:5px}label:not(.choose):hover{background:var(--high);color:var(--ink)}label:has(:focus-visible){outline:2px solid var(--blue)}
+[popover]{color:var(--ink);background:var(--pop);border:1px solid var(--strong);border-radius:13px;width:min(780px,90vw);padding:24px;box-shadow:0 12px 32px #0005;max-height:88vh;overflow:auto} [popover]::backdrop{background:#080b106e}
+[popover] h1{font-size:19px}[popover] p{margin:10px 0 16px;line-height:1.8;color:var(--muted)}[popover] .line{border-top:1px solid var(--line);margin-top:20px;padding-top:18px}
+input:not(.hide),select,textarea{padding:7px 8px;font:inherit;border:1px solid var(--strong);background:var(--bg);color:var(--ink);min-width:0}textarea{width:100%;resize:vertical;border-radius:6px}.planrow{display:grid;grid-template-columns:1.55fr 1fr 1fr 1fr;gap:8px;padding:9px 0;align-items:center;border-bottom:1px solid var(--line)}
+.subnav{border-right:1px solid var(--line);background:var(--bar);width:252px;padding:12px;overflow:auto;flex:none}.subnav .row{font-size:12.5px;padding:8px 9px}.subnav .label{margin-top:21px}.subnav .label:first-child{margin-top:3px}
+.wide{display:flex;flex:1;min-height:0;min-width:0}.pad{padding:17px 20px}.lines{padding:17px 0;overflow:auto}.lines pre{min-width:max-content;padding:2px 15px;font-size:13px;line-height:1.85;tab-size:4}.lines i{display:inline-block;width:65px;user-select:none;opacity:.74;font-style:normal;white-space:pre}.lines .hunk{background:var(--soft);color:var(--blue);margin:7px 0}.hint{font-size:12px;line-height:1.7;border-top:1px solid var(--line);padding:16px 18px;color:var(--muted)}.hint p{margin:7px 0 12px}
+body:has(#wtB:checked) .normal,body:has(#tree:checked) .changes,body:has(#tree:checked) .delta,body:has(#save:checked) .candidate{display:none}
+body:has(#wtB:checked) .alt,body:has(#tree:checked) .files,body:has(#tree:checked) .source,body:has(#save:checked) .approved{display:block}
+label.row:has(input:checked),label.tab:has(input:checked){color:var(--ink);background:var(--high)}.tab{padding:5px 9px;color:var(--muted);font-size:12px}
+.map{display:flex;min-height:0;min-width:0;flex:1;flex-direction:column;overflow:auto;background:radial-gradient(var(--line) .8px,transparent 1px) 0 0/18px 18px}
+.flow{width:min(535px,93%);margin:auto;padding:28px 0;text-align:center}.node{background:var(--bar);border:1px solid var(--strong);border-radius:8px;display:inline-flex;flex-direction:column;align-items:flex-start;gap:5px;padding:12px 15px;min-width:46%;text-align:left}.node b{font-size:14px}.node.on{background:var(--soft);border-color:var(--blue)}.stem{width:1px;background:var(--dim);height:30px;margin:auto}.fork{height:22px;border:1px solid var(--dim);border-bottom:0;border-radius:6px 6px 0 0;width:53%;margin:auto}.pair{display:flex;justify-content:space-between;gap:6px}.pair .node{width:47%}.note{border-left:1px solid var(--line);width:32%;min-width:245px;overflow:auto;padding:20px}.note p{line-height:1.8;margin:8px 0 15px}.note .label{margin-left:0}.note .row{padding-left:0}.note h1{margin:10px 0}
+@media(max-width:1200px){:root{--sx:198px}.feed{padding:15px}.head{padding:11px 13px;gap:8px}.head .avatar,.head .mono svg,.roomy{display:none}.subnav{width:215px}.paneFooter{margin:0 12px}.note{padding:14px}.flow .node{padding:10px}.flow .node b{font-size:13px}.feed p{font-size:13px}.row{gap:6px}.band{padding-inline:14px}.band h1{font-size:15px}}
+@media(max-height:780px){.feed{padding-top:13px}.feed p{margin-bottom:9px;line-height:1.6}.patch{margin-block:10px}.tool pre{font-size:11px;line-height:1.55}.coordinator{padding:10px 16px}.head{padding-block:9px}.band{height:47px}.prompt{margin-top:10px}.row{padding-block:6px}.label{margin-top:13px}}
+
+@media(max-height:780px){
+ .feed{padding:10px 14px}.feed .speaker{margin-bottom:3px}
+ .feed .tool{margin-block:5px}.prompt{padding:9px 12px}.paneFooter{padding-block:5px}
+ .coordinator p{font-size:12px}.coordinator{gap:8px}.coordinator .avatar{display:none}
+ .patch pre{padding-block:1px}.patch>a{padding-block:4px}
+ .prompt p{margin-block:3px 7px}.tool pre{padding:6px 10px}
+}
+@media(max-width:1160px){.coordinator button{padding-inline:7px}.coordinator button svg{display:none}}
+#sendnote{width:580px}#noteText{display:block;margin:12px 0}#notice{max-width:68ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--blue)}
+
+/* 协作总览与各工作树拥有独立的标签和窗格布局。 */
+aside .label{margin-top:18px}
+aside .treeName{display:flex;align-items:center;gap:7px;font-weight:570;color:var(--ink)}
+aside .scope{display:flex;flex-direction:column;align-items:stretch;gap:5px;padding:10px;margin:2px 0;text-align:left}
+.scope .mono{font-size:12px}
+.scope .meta{margin-left:23px;display:flex;gap:8px;align-items:center;font-size:12px}
+aside button[aria-pressed="true"]{background:var(--high);color:var(--ink)}
+aside .scope[aria-pressed="true"] .treeName{color:var(--blue)}
+.label .ic{min-height:20px;padding:0 2px}
+.desk .band{height:50px;padding-inline:16px}
+.desk .band button[aria-pressed="true"]{color:var(--blue);background:var(--soft)}
+.desk .head{padding:11px 16px;gap:10px;border-bottom:0}
+.desk .head h2{margin:0;font-size:13px}
+.desk .head .mono{font-size:12px}
+.desk .head .avatar{width:29px;height:29px}
+.desk .head .avatar svg{width:17px;height:17px}
+.split{position:relative;grid-template-columns:minmax(0,var(--cut,50%)) minmax(0,1fr)}
+.desk:not([data-scope="board"]) .split{grid-template-columns:1fr}
+[hidden]{display:none!important}
+.pane+.pane{border-left:0}
+.paneBody{display:grid;position:relative;min-height:0;flex:1;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
+.paneBody.duo{grid-template-columns:minmax(0,var(--cut,50%)) minmax(0,1fr)}
+.paneBody.duo .panel[data-view="agent"]{grid-column:1;grid-row:1}
+.paneBody.duo .panel:not([data-view="agent"]){grid-column:2;grid-row:1}
+.sash{position:absolute;z-index:2;top:0;bottom:0;width:9px;left:calc(var(--cut,50%) - 4.5px);cursor:col-resize;touch-action:none;display:grid;justify-content:center}
+.sash:before{content:"";width:1px;background:var(--strong)}
+.sash:is(:hover,:focus-visible,.moving):before{background:var(--blue);width:2px}
+.paneTabs{display:flex;align-items:stretch;border-block:1px solid var(--line);background:var(--side);height:38px;flex:none}
+.paneTabs [data-tab]{padding:0 13px;color:var(--muted);font-size:12px;border-radius:0;border-right:1px solid var(--line);white-space:nowrap;gap:7px;position:relative}
+.paneTabs svg{height:14px;width:14px}
+.paneTabs button[aria-pressed=true]{background:var(--bg);color:var(--ink);box-shadow:inset 0 2px var(--blue)}
+.paneTabs button[aria-pressed=true]:after{content:"";position:absolute;inset:auto 0 -1px;height:2px;background:var(--bg)}
+.paneTabs .ic{margin:3px 7px 3px 3px;min-height:24px}
+.duo .panel{opacity:1}
+.paneBody.dragging:after{content:"在这里并排打开";position:absolute;top:0;right:0;height:100%;width:50%;background:var(--soft);display:grid;place-items:center;color:var(--blue);border:1px dashed currentColor;pointer-events:none}
+.output,.inlineView{padding:21px 22px;overflow:auto;min-width:0}
+.output{background:color-mix(in srgb,var(--side) 55%,var(--bg))}
+.output pre,.inlineView pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.8}
+.output .terminalInfo{font-size:12px;display:flex;align-items:center;gap:7px;margin-bottom:19px}
+.output .cliPrompt{display:flex;gap:8px;align-items:center;margin:0 0 8px}
+.output pre+.cliPrompt{margin-top:22px}
+.output .rule{border-top:1px dashed var(--strong);margin:21px 0 18px}
+.output .stamp{color:var(--dim)}
+.output .ask{margin-top:17px}
+.inlineView .patch pre{font-size:12px}
+.inlineView .mono{overflow-wrap:anywhere}
+.inlineView .sourceCode{padding:15px 0;border-block:1px solid var(--line);margin:18px 0}
+.inlineView p{margin:16px 0}
+.panel .locate{margin-top:20px}
+.coordinator{padding:13px 17px}
+.coordinator h3{display:flex;align-items:center;gap:9px}
+.coordinator p{font-size:12.5px}
+.paneFooter{padding:8px 0;margin:0 10px}
+#mailbox{width:670px}
+#mailbox ul{list-style:none;padding:0;margin:18px 0}
+#mailbox li{padding:11px 0;display:flex;align-items:flex-start;gap:15px;border-top:1px solid var(--line)}
+#mailbox li p{font-size:13px;margin:4px 0 0;line-height:1.5;overflow-wrap:anywhere}
+#mailbox time{font-size:12px;min-width:43px}
+#mailbox .line{margin-top:6px}
+.delivery{font-size:12px;color:var(--muted);overflow-wrap:anywhere;margin-bottom:8px}
+.sent{max-width:100%;margin:12px 0 0;overflow-wrap:anywhere;color:var(--blue)}
+@media(max-width:1200px){
+ .paneTabs [data-tab]{padding:0 9px;gap:5px}.desk .head{padding:10px 12px}
+ aside .scope{padding:8px}.scope .meta{margin-left:21px;font-size:11.5px;gap:5px}
+ .output,.inlineView{padding:15px}.output pre{font-size:12px}.coordinator button{padding-inline:7px}
+}
+@media(max-height:780px){
+ .desk .head{padding-block:7px}.desk .band{height:43px}.paneTabs{height:33px}.paneFooter{padding-block:2px}
+ .coordinator{padding:9px 14px}.coordinator p{font-size:12px}
+ aside .label{margin-top:12px}aside .row{padding-block:5px}.output .terminalInfo{margin-bottom:10px}
+ .output pre{line-height:1.55}.output .rule{margin:12px 0}.output pre+.cliPrompt{margin-top:12px}
+}
+
+</style>
+<body>
+<!-- ISC License
+
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2022.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ -->
+<svg style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true"><symbol id="iColumns2" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-columns2 lucide-columns-2" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M12 3v18"></path></symbol>
+<symbol id="iWaypoints" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-waypoints" aria-hidden="true"><circle cx="12" cy="4.5" r="2.5"></circle><path d="m10.2 6.3-3.9 3.9"></path><circle cx="4.5" cy="12" r="2.5"></circle><path d="M7 12h10"></path><circle cx="19.5" cy="12" r="2.5"></circle><path d="m13.8 17.7 3.9-3.9"></path><circle cx="12" cy="19.5" r="2.5"></circle></symbol>
+<symbol id="iGitBranch" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-git-branch" aria-hidden="true"><line x1="6" x2="6" y1="3" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></symbol>
+<symbol id="iInbox" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-inbox" aria-hidden="true"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"></polyline><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path></symbol>
+<symbol id="iSun" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-sun" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path></symbol>
+<symbol id="iMoon" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-moon" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path></symbol>
+<symbol id="iCircleHelp" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-circle-help" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><path d="M12 17h.01"></path></symbol>
+<symbol id="iFolderGit2" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-folder-git2 lucide-folder-git-2" aria-hidden="true"><path d="M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5"></path><circle cx="13" cy="12" r="2"></circle><path d="M18 19c-2.8 0-5-2.2-5-5v8"></path><circle cx="20" cy="19" r="2"></circle></symbol>
+<symbol id="iSquarePen" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-square-pen" aria-hidden="true"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"></path></symbol>
+<symbol id="iChevronDown" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-down" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></symbol>
+<symbol id="iWorkflow" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-workflow" aria-hidden="true"><rect width="8" height="8" x="3" y="3" rx="2"></rect><path d="M7 11v4a2 2 0 0 0 2 2h4"></path><rect width="8" height="8" x="13" y="13" rx="2"></rect></symbol>
+<symbol id="iBox" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-box" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path><path d="m3.3 7 8.7 5 8.7-5"></path><path d="M12 22V12"></path></symbol>
+<symbol id="iUnplug" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-unplug" aria-hidden="true"><path d="m19 5 3-3"></path><path d="m2 22 3-3"></path><path d="M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z"></path><path d="M7.5 13.5 10 11"></path><path d="M10.5 16.5 13 14"></path><path d="m12 6 6 6 2.3-2.3a2.4 2.4 0 0 0 0-3.4l-2.6-2.6a2.4 2.4 0 0 0-3.4 0Z"></path></symbol>
+<symbol id="iFlaskConical" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-flask-conical" aria-hidden="true"><path d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2"></path><path d="M6.453 15h11.094"></path><path d="M8.5 2h7"></path></symbol>
+<symbol id="iNetwork" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-network" aria-hidden="true"><rect x="16" y="16" width="6" height="6" rx="1"></rect><rect x="2" y="16" width="6" height="6" rx="1"></rect><rect x="9" y="2" width="6" height="6" rx="1"></rect><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"></path><path d="M12 12V8"></path></symbol>
+<symbol id="iGitPullRequest" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-git-pull-request" aria-hidden="true"><circle cx="18" cy="18" r="3"></circle><circle cx="6" cy="6" r="3"></circle><path d="M13 6h3a2 2 0 0 1 2 2v7"></path><line x1="6" x2="6" y1="9" y2="21"></line></symbol>
+<symbol id="iListTree" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-list-tree" aria-hidden="true"><path d="M21 12h-8"></path><path d="M21 6H8"></path><path d="M21 18h-8"></path><path d="M3 6v4c0 1.1.9 2 2 2h3"></path><path d="M3 10v6c0 1.1.9 2 2 2h3"></path></symbol>
+<symbol id="iMousePointer2" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-mouse-pointer2 lucide-mouse-pointer-2" aria-hidden="true"><path d="M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435l-1.579 6.126a.5.5 0 0 1-.947.063z"></path></symbol>
+<symbol id="iMaximize2" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-maximize2 lucide-maximize-2" aria-hidden="true"><path d="M15 3h6v6"></path><path d="m21 3-7 7"></path><path d="m3 21 7-7"></path><path d="M9 21H3v-6"></path></symbol>
+<symbol id="iMinimize2" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-minimize2 lucide-minimize-2" aria-hidden="true"><path d="m14 10 7-7"></path><path d="M20 10h-6V4"></path><path d="m3 21 7-7"></path><path d="M4 14h6v6"></path></symbol>
+<symbol id="iChevronRight" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-right" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></symbol>
+<symbol id="iFileCode2" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-file-code2 lucide-file-code-2" aria-hidden="true"><path d="M4 22h14a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v4"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="m5 12-3 3 3 3"></path><path d="m9 18 3-3-3-3"></path></symbol>
+<symbol id="iFileDiff" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-file-diff" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M9 10h6"></path><path d="M12 13V7"></path><path d="M9 17h6"></path></symbol>
+<symbol id="iArrowUpRight" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-up-right" aria-hidden="true"><path d="M7 7h10v10"></path><path d="M7 17 17 7"></path></symbol>
+<symbol id="iTerminal" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-terminal" aria-hidden="true"><path d="M12 19h8"></path><path d="m4 17 6-6-6-6"></path></symbol>
+<symbol id="iLayers" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-layers" aria-hidden="true"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"></path><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"></path><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"></path></symbol>
+<symbol id="iMessageCircleQuestion" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-message-circle-question" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"></path><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><path d="M12 17h.01"></path></symbol>
+<symbol id="iCircleCheck" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-circle-check" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="m9 12 2 2 4-4"></path></symbol>
+<symbol id="iArrowRight" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-right" aria-hidden="true"><path d="M5 12h14"></path><path d="m12 5 7 7-7 7"></path></symbol>
+<symbol id="iArrowLeft" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-left" aria-hidden="true"><path d="m12 19-7-7 7-7"></path><path d="M19 12H5"></path></symbol>
+<symbol id="iFolderOpen" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-folder-open" aria-hidden="true"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"></path></symbol>
+<symbol id="iGitCompareArrows" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-git-compare-arrows" aria-hidden="true"><circle cx="5" cy="6" r="3"></circle><path d="M12 6h5a2 2 0 0 1 2 2v7"></path><path d="m15 9-3-3 3-3"></path><circle cx="19" cy="18" r="3"></circle><path d="M12 18H7a2 2 0 0 1-2-2V9"></path><path d="m9 15 3 3-3 3"></path></symbol>
+<symbol id="iCircleAlert" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-circle-alert" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="12" x2="12" y1="8" y2="12"></line><line x1="12" x2="12.01" y1="16" y2="16"></line></symbol>
+<symbol id="iPackageOpen" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-package-open" aria-hidden="true"><path d="M12 22v-9"></path><path d="M15.17 2.21a1.67 1.67 0 0 1 1.63 0L21 4.57a1.93 1.93 0 0 1 0 3.36L8.82 14.79a1.655 1.655 0 0 1-1.64 0L3 12.43a1.93 1.93 0 0 1 0-3.36z"></path><path d="M20 13v3.87a2.06 2.06 0 0 1-1.11 1.83l-6 3.08a1.93 1.93 0 0 1-1.78 0l-6-3.08A2.06 2.06 0 0 1 4 16.87V13"></path><path d="M21 12.43a1.93 1.93 0 0 0 0-3.36L8.83 2.2a1.64 1.64 0 0 0-1.63 0L3 4.57a1.93 1.93 0 0 0 0 3.36l12.18 6.86a1.636 1.636 0 0 0 1.63 0z"></path></symbol>
+<symbol id="iBoxes" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-boxes" aria-hidden="true"><path d="M2.97 12.92A2 2 0 0 0 2 14.63v3.24a2 2 0 0 0 .97 1.71l3 1.8a2 2 0 0 0 2.06 0L12 19v-5.5l-5-3-4.03 2.42Z"></path><path d="m7 16.5-4.74-2.85"></path><path d="m7 16.5 5-3"></path><path d="M7 16.5v5.17"></path><path d="M12 13.5V19l3.97 2.38a2 2 0 0 0 2.06 0l3-1.8a2 2 0 0 0 .97-1.71v-3.24a2 2 0 0 0-.97-1.71L17 10.5l-5 3Z"></path><path d="m17 16.5-5-3"></path><path d="m17 16.5 4.74-2.85"></path><path d="M17 16.5v5.17"></path><path d="M7.97 4.42A2 2 0 0 0 7 6.13v4.37l5 3 5-3V6.13a2 2 0 0 0-.97-1.71l-3-1.8a2 2 0 0 0-2.06 0l-3 1.8Z"></path><path d="M12 8 7.26 5.15"></path><path d="m12 8 4.74-2.85"></path><path d="M12 13.5V8"></path></symbol>
+<symbol id="iClipboardList" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-clipboard-list" aria-hidden="true"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"></rect><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path><path d="M12 11h4"></path><path d="M12 16h4"></path><path d="M8 11h.01"></path><path d="M8 16h.01"></path></symbol>
+<symbol id="iCheck" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-check" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></symbol>
+<symbol id="iPlay" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-play" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"></polygon></symbol>
+<symbol id="iCircleDashed" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-circle-dashed" aria-hidden="true"><path d="M10.1 2.182a10 10 0 0 1 3.8 0"></path><path d="M13.9 21.818a10 10 0 0 1-3.8 0"></path><path d="M17.609 3.721a10 10 0 0 1 2.69 2.7"></path><path d="M2.182 13.9a10 10 0 0 1 0-3.8"></path><path d="M20.279 17.609a10 10 0 0 1-2.7 2.69"></path><path d="M21.818 10.1a10 10 0 0 1 0 3.8"></path><path d="M3.721 6.391a10 10 0 0 1 2.7-2.69"></path><path d="M6.391 20.279a10 10 0 0 1-2.69-2.7"></path></symbol>
+<symbol id="iMinus" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-minus" aria-hidden="true"><path d="M5 12h14"></path></symbol></svg>
+<span id="desk"></span><span id="git"></span><span id="mem"></span>
+<div class="screen">
+<header class="top">
+<div class="flex brand"><img alt="" src="data:image/png;base64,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"><b>MemCanvas</b></div>
+<span class="grow"></span>
+<nav><a href="#desk"><svg aria-hidden="true"><use href="#iColumns2"/></svg> 协作</a><a href="#mem"><svg aria-hidden="true"><use href="#iWaypoints"/></svg> 项目记忆</a><a href="#git"><svg aria-hidden="true"><use href="#iGitBranch"/></svg> Git</a></nav>
+<button class="ic" popovertarget="inbox" title="待处理"><svg aria-hidden="true"><use href="#iInbox"/></svg> <span class="count pending">1</span><span class="after">0</span></button>
+<span class="divider"></span>
+<label class="ic" title="明暗主题"><input id="light" class="hide" type="checkbox" aria-label="切换浅色"><span class="moon"><svg aria-hidden="true"><use href="#iSun"/></svg></span><span class="sun"><svg aria-hidden="true"><use href="#iMoon"/></svg></span></label>
+<button class="ic" popovertarget="about" aria-label="关于样稿"><svg aria-hidden="true"><use href="#iCircleHelp"/></svg></button>
+</header>
+
+<aside>
+<button class="row" popovertarget="newtask"><svg aria-hidden="true"><use href="#iSquarePen"/></svg> 新建协作</button>
+<button class="row" popovertarget="inbox"><svg aria-hidden="true"><use href="#iInbox"/></svg> 需要你处理<span class="count pending">1</span></button>
+<div class="label">本轮协作</div>
+<button class="row" data-open="board"><svg aria-hidden="true"><use href="#iColumns2"/></svg> 并行总览</button>
+<button class="row" popovertarget="mailbox"><svg aria-hidden="true"><use href="#iWorkflow"/></svg> 协调收件箱</button>
+<button class="row" popovertarget="plan"><svg aria-hidden="true"><use href="#iListTree"/></svg> 分工与依赖</button>
+<div class="label"><svg aria-hidden="true"><use href="#iFolderGit2"/></svg> <b>MemCanvas</b><span class="grow"></span>工作树</div>
+<button class="scope row" data-open="A">
+<span class="treeName mono"><svg aria-hidden="true"><use href="#iGitBranch"/></svg> fix/sidecar</span>
+<span class="meta">Codex<span class="grow"></span><span class="aqua">运行中</span></span>
+</button>
+<button class="scope row" data-open="B">
+<span class="treeName mono"><svg aria-hidden="true"><use href="#iGitBranch"/></svg> perf/prewarm</span>
+<span class="meta">Claude Code<span class="grow"></span><span class="gold pending">等你确认</span><span class="aqua after">运行中</span></span>
+</button>
+<div class="label">尚未派发</div>
+<button class="row" popovertarget="qa"><svg aria-hidden="true"><use href="#iFlaskConical"/></svg> 回归验证<span class="grow"></span><small>等上游</small></button>
+<span class="grow"></span>
+<div class="sep"></div>
+<a class="row" href="#mem"><svg aria-hidden="true"><use href="#iNetwork"/></svg> 项目记忆</a>
+<a class="row" href="#git"><svg aria-hidden="true"><use href="#iGitPullRequest"/></svg> Git 审查</a>
+<button popovertarget="about" class="row"><svg aria-hidden="true"><use href="#iMousePointer2"/></svg> 样稿说明</button>
+</aside>
+<main class="desk" data-scope="board">
+<div class="band"><h1>加速桌面引擎启动</h1><span class="small dim roomy" id="scopeLabel">2 个工作树</span><span class="grow"></span>
+<button class="btn" popovertarget="plan"><svg aria-hidden="true"><use href="#iWorkflow"/></svg> 查看分工</button>
+<div class="divider"></div>
+<button class="ic" data-open="board" id="both"><svg aria-hidden="true"><use href="#iColumns2"/></svg> 并行总览</button>
+</div>
+<div class="split">
+
+<section class="pane pa" data-key="A">
+<div class="head">
+<span class="avatar blue"><svg aria-hidden="true"><use href="#iBox"/></svg></span>
+<div class="grow"><h2>优化 Sidecar 打包</h2><a class="mono muted" data-wt="wtA" href="#git"><svg aria-hidden="true"><use href="#iGitBranch"/></svg> fix/sidecar</a></div>
+<span class="status aqua"><span class="dot"></span>运行中</span>
+<button class="ic" data-zoom="A" title="进入工作树" aria-label="进入 fix/sidecar"><svg aria-hidden="true"><use href="#iMaximize2"/></svg></button>
+</div>
+<div class="paneTabs">
+<button data-tab="agent" draggable="true"><svg aria-hidden="true"><use href="#iMessageCircleQuestion"/></svg> Codex</button>
+<button data-tab="term" draggable="true"><svg aria-hidden="true"><use href="#iTerminal"/></svg> 命令</button>
+<button data-tab="file" draggable="true"><svg aria-hidden="true"><use href="#iFileDiff"/></svg> Diff</button>
+<span class="grow"></span><button class="ic" data-tile="A" title="在工作树中并排查看当前标签与 Agent" aria-label="拆分工作树窗格"><svg aria-hidden="true"><use href="#iColumns2"/></svg></button>
+</div>
+<div class="paneBody">
+<div class="feed panel" data-view="agent">
+<div class="speaker"><b>Codex</b><time>14:21</time></div>
+<p>发现了重复解压。我会把运行时放进应用包。</p>
+<details class="tool"><summary><span class="arrow"><svg aria-hidden="true"><use href="#iChevronRight"/></svg></span> <svg aria-hidden="true"><use href="#iFileCode2"/></svg> 读取 <span class="mono">scripts/build_sidecar.py</span></summary><pre>目标平台  macOS
+构建工具  PyInstaller
+现有策略  onefile</pre></details>
+<div class="patch"><a href="#git"><svg aria-hidden="true"><use href="#iFileDiff"/></svg> <span class="mono grow">build_sidecar.py</span><span class="green">+1</span><span class="red">−1</span><svg aria-hidden="true"><use href="#iArrowUpRight"/></svg></a><pre class="minus">−    args.append("--onefile")</pre><pre class="plus">+    args.append("--onedir")</pre></div>
+<div class="speaker"><b>Codex</b><time>14:23</time></div>
+<p>构建完成，正在独立目录里测试引擎握手。</p>
+<details open class="tool"><summary><span class="arrow"><svg aria-hidden="true"><use href="#iChevronRight"/></svg></span> <svg aria-hidden="true"><use href="#iTerminal"/></svg> 运行命令<span class="grow"></span><span class="aqua">执行中</span></summary><pre><span class="aqua">$</span> python scripts/build_sidecar.py
+<span class="dim">[build]</span> Collecting runtime files
+<span class="dim">[build]</span> Checking bundled libraries
+<span class="green">✓</span> Build complete
+<span class="dim">[test]</span> Waiting for sidecar handshake…</pre></details>
+</div>
+
+<div class="output panel" data-view="term">
+<div class="terminalInfo muted"><svg aria-hidden="true"><use href="#iTerminal"/></svg> 命令输出 <span class="divider"></span>只读<span class="grow"></span><span class="mono">Codex</span></div>
+<div class="mono cliPrompt"><b class="aqua">❯</b> python scripts/build_sidecar.py</div>
+<pre><span class="stamp">14:21:06</span>  PyInstaller · macOS / arm64
+<span class="stamp">14:21:07</span>  Collecting runtime files
+<span class="stamp">14:21:13</span>  Checking bundled libraries
+<span class="stamp">14:21:19</span>  <span class="green">✓ Build complete</span></pre>
+<div class="rule"></div>
+<div class="mono cliPrompt"><b class="aqua">❯</b> ./smoke-test --bundled</div>
+<pre><span class="stamp">14:23:04</span>  Launching from clean directory
+<span class="stamp">14:23:05</span>  <span class="green">✓ Runtime located</span>
+<span class="stamp">14:23:05</span>  <span class="green">✓ Sidecar spawned</span>
+<span class="stamp">14:23:05</span>  Waiting for handshake…</pre>
+<div class="rule"></div><div class="flex muted small"><svg aria-hidden="true"><use href="#iFileDiff"/></svg> build_sidecar.py <span class="green">+1</span><span class="red">−1</span><span class="grow"></span><button class="btn" data-local="file">查看差异 <svg aria-hidden="true"><use href="#iChevronRight"/></svg></button></div></div>
+<div class="inlineView panel" data-view="file">
+<b class="mono">scripts/build_sidecar.py</b><p class="muted small">未暂存 · 索引 → 工作目录</p>
+<div class="patch"><pre class="muted">  if sys.platform == "darwin":</pre><pre class="minus">−     args.append("--onefile")</pre><pre class="plus">+     args.append("--onedir")</pre><pre class="muted">  else:
+      args.append("--onefile")</pre></div>
+<a class="btn" href="#git" data-wt="wtA"><svg aria-hidden="true"><use href="#iGitBranch"/></svg> 在 Git 中审查 <svg aria-hidden="true"><use href="#iArrowUpRight"/></svg></a>
+</div>
+</div>
+<div class="flex paneFooter"><a class="ic" href="#mem"><svg aria-hidden="true"><use href="#iLayers"/></svg> 记忆依据</a><button class="ic" data-local="file"><svg aria-hidden="true"><use href="#iFileDiff"/></svg> 1 个文件</button><span class="grow"></span><button class="ic" data-to="A" popovertarget="sendnote"><svg aria-hidden="true"><use href="#iSquarePen"/></svg> 发消息</button></div>
+</section>
+
+<section class="pane pb" data-key="B">
+<div class="head">
+<span class="avatar violet"><svg aria-hidden="true"><use href="#iUnplug"/></svg></span>
+<div class="grow"><h2>预热引擎连接</h2><a class="mono muted" data-wt="wtB" href="#git"><svg aria-hidden="true"><use href="#iGitBranch"/></svg> perf/prewarm</a></div>
+<span class="status gold pending"><span class="dot"></span>等你确认</span><span class="status aqua after"><span class="dot"></span>运行中</span>
+<button class="ic" data-zoom="B" title="进入工作树" aria-label="进入 perf/prewarm"><svg aria-hidden="true"><use href="#iMaximize2"/></svg></button>
+</div>
+<div class="paneTabs">
+<button data-tab="agent" draggable="true"><svg aria-hidden="true"><use href="#iMessageCircleQuestion"/></svg> Claude Code</button>
+<button data-tab="term" draggable="true"><svg aria-hidden="true"><use href="#iTerminal"/></svg> 命令</button>
+<button data-tab="file" draggable="true"><svg aria-hidden="true"><use href="#iFileCode2"/></svg> lib.rs</button>
+<span class="grow"></span><button class="ic" data-tile="B" title="在工作树中并排查看当前标签与 Agent" aria-label="拆分工作树窗格"><svg aria-hidden="true"><use href="#iColumns2"/></svg></button>
+</div>
+<div class="paneBody">
+<div class="feed panel" data-view="agent">
+<div class="speaker"><b>Claude Code</b><time>14:21</time></div>
+<p>把预热移到应用初始化阶段，让引擎和窗口同时启动。</p>
+<details class="tool"><summary><span class="arrow"><svg aria-hidden="true"><use href="#iChevronRight"/></svg></span> <svg aria-hidden="true"><use href="#iFileCode2"/></svg> 读取 <span class="mono">src-tauri/src/lib.rs</span></summary><pre>setup → main window → connect → spawn sidecar</pre></details>
+<details class="tool" open><summary><span class="arrow"><svg aria-hidden="true"><use href="#iChevronRight"/></svg></span> <svg aria-hidden="true"><use href="#iWaypoints"/></svg> 引用项目记忆 <span class="grow"></span><a class="blue" href="#mem">启动链路 <svg aria-hidden="true"><use href="#iArrowUpRight"/></svg></a></summary><pre><span class="violet">约束</span>  同一窗口只能关联一个引擎实例。
+<span class="violet">来源</span>  桌面运行时 · v3</pre></details>
+<div class="speaker" style="margin-top:20px"><b>Claude Code</b><time>14:24</time></div>
+<p>预热失败时可以把重试交还给界面。</p>
+<div class="prompt pending"><b class="gold"><svg aria-hidden="true"><use href="#iMessageCircleQuestion"/></svg> 等待你的决定</b><p>预热失败后，允许用户手动重连吗？</p><div class="flex"><label class="primary choose"><input class="hide" type="radio" name="answer" id="yes">保留手动重连</label><label class="btn choose"><input class="hide" type="radio" name="answer" id="no">仅自动重试</label></div></div>
+<div class="after aqua"><svg aria-hidden="true"><use href="#iCircleCheck"/></svg> 已回复 <span class="done">保留手动重连</span><span class="denied">仅自动重试</span></div>
+<div class="after" style="margin-top:12px;width:100%">正在更新失败恢复逻辑…</div>
+</div>
+
+<div class="output panel" data-view="term">
+<div class="terminalInfo muted"><svg aria-hidden="true"><use href="#iTerminal"/></svg> 命令输出 <span class="divider"></span>只读<span class="grow"></span><span class="mono">Claude Code</span></div>
+<div class="mono cliPrompt"><b class="aqua">❯</b> rg -n 'setup|connect' src/lib.rs</div>
+<pre><span class="stamp">14:21:47</span>  65: .setup(|app| {
+<span class="stamp">14:21:47</span>  92: async fn connect()
+<span class="stamp">14:21:47</span>  <span class="green">✓ exit 0</span></pre>
+<div class="rule"></div>
+<div class="gold pending"><svg aria-hidden="true"><use href="#iMessageCircleQuestion"/></svg> 等待你确认重连策略</div><button class="btn locate pending" data-local="agent">定位问题 <svg aria-hidden="true"><use href="#iArrowRight"/></svg></button>
+<div class="aqua after">决定已送达 · 等待下一条命令</div></div>
+<div class="inlineView panel" data-view="file">
+<b class="mono">apps/desktop/src-tauri/src/lib.rs</b><p class="small muted">工作目录 · 文件节选 · 尚无改动</p>
+<pre class="sourceCode">64   tauri::Builder::default()
+65       .setup(|app| {
+66           init_window(app)?;
+67           Ok(())
+68       })</pre>
+<a class="btn" href="#git" data-wt="wtB"><svg aria-hidden="true"><use href="#iGitBranch"/></svg> 在 Git 中审查 <svg aria-hidden="true"><use href="#iArrowUpRight"/></svg></a>
+</div>
+</div>
+<div class="flex paneFooter"><a class="ic" href="#mem"><svg aria-hidden="true"><use href="#iLayers"/></svg> 记忆依据</a><button class="ic" data-local="file"><svg aria-hidden="true"><use href="#iFileCode2"/></svg> 查看文件</button><span class="grow"></span><button class="ic" data-to="B" popovertarget="sendnote"><svg aria-hidden="true"><use href="#iSquarePen"/></svg> 发消息</button></div>
+</section>
+</div>
+<div class="flex coordinator"><span class="avatar blue"><svg aria-hidden="true"><use href="#iWorkflow"/></svg></span><div class="grow"><b>协调 Agent</b><p><span class="pending">打包验证仍在进行。请先确认重连策略。</span><span class="after">两个 Agent 正在并行工作。</span>两项改动合入并验收后，再启动回归验证。</p><div id="notice" hidden role="status"></div></div><button class="btn" popovertarget="mailbox"><svg aria-hidden="true"><use href="#iInbox"/></svg> 协调收件箱</button><button class="btn" popovertarget="qa">查看依赖 <svg aria-hidden="true"><use href="#iArrowRight"/></svg></button></div>
+</main>
+<main class="repo">
+<div class="band"><a href="#desk" class="ic"><svg aria-hidden="true"><use href="#iArrowLeft"/></svg> 回到协作</a><span class="divider"></span><h1>工作树与变更</h1><span class="grow"></span><span class="small muted"><svg aria-hidden="true"><use href="#iGitBranch"/></svg> 合入目标 <b class="mono">master</b></span></div>
+<div class="wide">
+<div class="subnav">
+<div class="label">工作树</div>
+<label class="row"><input type="radio" class="hide" name="wt" id="wtA" checked><svg aria-hidden="true"><use href="#iGitBranch"/></svg> fix/sidecar <span class="grow"></span><b class="green">1</b></label>
+<label class="row"><input type="radio" class="hide" name="wt" id="wtB"><svg aria-hidden="true"><use href="#iGitBranch"/></svg> perf/prewarm <span class="grow"></span>0</label>
+<div class="sep"></div>
+<div class="flex"><label class="tab"><input type="radio" class="hide" name="tab" id="ch" checked>变更</label><label class="tab"><input type="radio" class="hide" name="tab" id="tree">文件</label></div>
+<div class="changes">
+<div class="normal"><div class="label">未暂存 · 1</div><div class="row selected"><svg aria-hidden="true"><use href="#iFileCode2"/></svg> build_sidecar.py <span class="grow"></span><b class="gold">M</b></div><div class="label">已暂存 · 0</div><div class="label">分支提交 · 0</div></div>
+<div class="alt"><div class="label">没有本地变更</div></div>
+</div>
+<div class="files"><div class="label">相关文件</div><div class="normal"><div class="row"><svg aria-hidden="true"><use href="#iFolderOpen"/></svg> scripts</div><div class="row selected"><svg aria-hidden="true"><use href="#iFileCode2"/></svg> build_sidecar.py</div></div>
+<div class="alt"><div class="row"><svg aria-hidden="true"><use href="#iFolderOpen"/></svg> src-tauri / src</div><div class="row selected"><svg aria-hidden="true"><use href="#iFileCode2"/></svg> lib.rs</div></div></div>
+</div>
+<div class="column grow">
+<div class="flex pad"><div class="normal"><span class="mono">scripts / <b>build_sidecar.py</b></span></div><div class="alt"><span class="mono">apps / desktop / src-tauri / src / <b>lib.rs</b></span></div><span class="grow"></span><a class="btn" href="#mem"><svg aria-hidden="true"><use href="#iWaypoints"/></svg> 关联模块</a></div>
+<div class="grow scroll">
+<div class="normal">
+<div class="lines delta">
+<div class="flex muted pad small"><svg aria-hidden="true"><use href="#iGitCompareArrows"/></svg> 索引 → 工作目录 <span class="grow"></span><span class="green">+1</span><span class="red">−1</span></div>
+<pre class="hunk">@@ -42,7 +42,7 @@ def build():</pre>
+<pre><i>42  42</i>    args = [<span class="green">"pyinstaller"</span>]</pre>
+<pre><i>43  43</i>    args.extend(options)</pre>
+<pre><i>44  44</i>    <span class="violet">if</span> sys.platform == <span class="green">"darwin"</span>:</pre>
+<pre class="minus"><i>45    </i>−       args.append("--onefile")</pre>
+<pre class="plus"><i>    45</i>+       args.append("--onedir")</pre>
+<pre><i>46  46</i>    <span class="violet">else</span>:</pre>
+<pre><i>47  47</i>        args.append(<span class="green">"--onefile"</span>)</pre>
+<pre><i>48  48</i>    run(args)</pre>
+</div>
+<div class="source lines"><pre class="hunk">文件节选 · 工作目录</pre><pre><i>42</i>    args = ["pyinstaller"]
+<i>43</i>    args.extend(options)
+<i>44</i>    if sys.platform == "darwin":
+<i>45</i>        args.append("--onedir")
+<i>46</i>    else:
+<i>47</i>        args.append("--onefile")
+<i>48</i>    run(args)</pre></div>
+</div>
+<div class="alt">
+<div class="delta pad"><h2>当前工作树没有差异</h2><p class="muted" style="margin:9px 0 18px">连接任务还没有写入代码。可以切换到「文件」了解启动入口。</p><label for="tree" class="btn">查看 lib.rs</label></div>
+<div class="source lines"><pre class="hunk">文件节选 · 工作目录</pre><pre><i>64</i>    tauri::Builder::default()
+<i>65</i>        .setup(|app| {
+<i>66</i>            init_window(app)?;
+<i>67</i>            Ok(())
+<i>68</i>        })</pre></div>
+</div></div>
+<div class="hint"><div class="normal"><b class="gold"><svg aria-hidden="true"><use href="#iCircleAlert"/></svg> 还有未提交的修改</b><p>由 Codex 在 fix/sidecar 上生成。等待执行结束并提交后，才能检查能否快进合入。</p></div><div class="alt"><b>Claude Code · perf/prewarm</b><p>尚无可合入的提交。</p></div>
+<div class="flex"><a href="#desk" class="btn"><svg aria-hidden="true"><use href="#iColumns2"/></svg> 查看执行流</a><button class="ic" popovertarget="merge">了解合入条件 <svg aria-hidden="true"><use href="#iChevronRight"/></svg></button></div></div>
+</div></div></main>
+<main class="memory">
+<div class="band"><a href="#desk" class="ic"><svg aria-hidden="true"><use href="#iArrowLeft"/></svg> 回到协作</a><span class="divider"></span><h1>项目记忆</h1><span class="small dim">/</span>桌面运行时<span class="grow"></span><button class="btn" popovertarget="pack"><svg aria-hidden="true"><use href="#iLayers"/></svg> 查看上下文</button></div>
+<div class="wide">
+<div class="map">
+<div class="flow">
+<div class="node"><small class="violet"><svg aria-hidden="true"><use href="#iPackageOpen"/></svg> 记忆包 · v3</small><b>桌面运行时</b><small class="muted">已采纳 · 本次任务引用</small></div><div class="stem"></div>
+<div class="node on"><small class="blue"><svg aria-hidden="true"><use href="#iBoxes"/></svg> 模块</small><b>启动链路</b><small class="muted">2 个代码入口 · 1 条约束</small></div>
+<div class="stem"></div><div class="fork"></div>
+<div class="pair"><a class="node" href="#git"><small class="gold"><svg aria-hidden="true"><use href="#iFileCode2"/></svg> 候选变更</small><b>Sidecar 打包</b><small class="mono muted">build_sidecar.py ↗</small></a><a class="node" data-pane="B" href="#desk"><small class="aqua"><svg aria-hidden="true"><use href="#iUnplug"/></svg> 执行流</small><b>引擎连接</b><small class="mono muted">lib.rs ↗</small></a></div>
+<div class="stem" style="margin-left:23%"></div><button class="node" style="display:flex;margin-right:auto;width:47%" popovertarget="evidence"><small class="gold candidate"><svg aria-hidden="true"><use href="#iClipboardList"/></svg> 待验证</small><small class="green approved"><svg aria-hidden="true"><use href="#iCheck"/></svg> 已加入待审</small><b>打包策略调整</b><small class="muted">查看证据和采纳条件</small></button>
+</div>
+</div>
+<section class="note"><span class="blue small"><svg aria-hidden="true"><use href="#iBoxes"/></svg> 模块</span><h1>启动链路</h1><p class="muted">桌面端拉起本地引擎，等待握手后建立工作区连接。</p>
+<div class="label">已采纳的约束</div><p>同一窗口只能关联一个引擎实例。重试前先确认旧实例是否存活。</p>
+<div class="label">使用这段记忆的任务</div>
+<a href="#desk" class="row" data-pane="A"><svg aria-hidden="true"><use href="#iBox"/></svg> 优化 Sidecar 打包</a><a href="#desk" class="row" data-pane="B"><svg aria-hidden="true"><use href="#iUnplug"/></svg> 预热引擎连接</a>
+<div class="label">受影响的代码</div><a class="row mono" href="#git"><svg aria-hidden="true"><use href="#iFileDiff"/></svg> build_sidecar.py</a><p class="muted small">改动仍在独立工作树中，主分支记忆保持原样。</p>
+<button class="btn" popovertarget="evidence"><svg aria-hidden="true"><use href="#iClipboardList"/></svg> 审阅候选记忆</button>
+</section>
+</div>
+</main>
+<footer class="foot"><span class="flex"><svg aria-hidden="true"><use href="#iGitBranch"/></svg> master</span><span class="divider"></span>本地工作区<span class="grow"></span>设计样稿 · 模拟数据<button popovertarget="about"><svg aria-hidden="true"><use href="#iCircleHelp"/></svg> 使用说明</button></footer>
+</div>
+<section popover id="newtask">
+<div class="flex"><h1 class="grow">新建协作任务</h1><button class="ic" popovertarget="newtask" aria-label="关闭"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M6 18 18 6"/></svg></button></div>
+<p>描述目标和验收条件。协调 Agent 会先检查项目记忆与代码入口，提出分工给你核对。</p>
+<textarea aria-label="任务目标" rows="4">缩短 macOS 启动到引擎就绪的等待。检查打包和连接两个环节，保留失败恢复能力，最后用安装包做回归验证。</textarea>
+<div class="line"><span class="muted small grow">样稿只演示上面的固定任务，编辑内容不会发送。</span><button class="primary" popovertarget="draft">预览示例分工 <svg aria-hidden="true"><use href="#iArrowRight"/></svg></button></div>
+</section>
+<section popover id="draft">
+<div class="flex"><h1 class="grow">确认分工与依赖</h1><button class="ic" popovertarget="draft" aria-label="关闭"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M6 18 18 6"/></svg></button></div>
+<p>协调 Agent 建议分成三项。前两项独立修改，回归验证等待两项合入并验收。你可以试调分工，样稿确认后展示默认方案的执行现场。</p>
+<div class="planrow small muted"><span>子任务</span><span>执行者</span><span>位置 / 权限</span><span>依赖</span></div>
+<div class="planrow"><input aria-label="打包子任务" value="优化 Sidecar 打包"><select aria-label="打包执行者"><option>Codex</option><option>Claude Code</option></select><span>独立工作树</span><span>无</span></div>
+<div class="planrow"><input aria-label="连接子任务" value="预热引擎连接"><select aria-label="连接执行者"><option>Claude Code</option><option>Codex</option></select><span>独立工作树</span><select aria-label="连接依赖"><option>无</option><option>打包</option></select></div>
+<div class="planrow"><input aria-label="回归子任务" value="回归验证"><select aria-label="回归执行者"><option>Codex</option><option>Claude Code</option></select><span>隔离验证</span><span>打包 + 连接</span></div>
+<p class="small"><svg aria-hidden="true"><use href="#iLayers"/></svg> 桌面运行时 v3　·　基于 master 已提交内容　·　并发上限 2</p>
+<div class="line"><span class="grow small muted">仅模拟确认，不会创建工作树。</span><button class="btn" popovertarget="draft">取消</button><button class="primary" popovertarget="ready">确认示例并启动 <svg aria-hidden="true"><use href="#iPlay"/></svg></button></div></section>
+<section popover id="ready"><h1>已确认示例分工</h1><p>打包和连接两个 Agent 已并行启动。回归任务会保留在依赖队列中。</p><a class="primary" href="#desk" onclick="document.querySelectorAll(':popover-open').forEach(panel=>panel.hidePopover());openDesk('board')"><svg aria-hidden="true"><use href="#iColumns2"/></svg> 查看并排执行流</a></section>
+<section popover id="plan">
+<div class="flex"><h1 class="grow">加速桌面引擎启动</h1><button class="ic" popovertarget="plan" aria-label="关闭"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M6 18 18 6"/></svg></button></div>
+<p>已确认 · 计划 v1　/　协调 Agent　/　最多并行 2 项</p>
+<div class="planrow small muted"><span>任务</span><span>执行者</span><span>依赖</span><span>当前状态</span></div>
+<div class="planrow"><b>优化 Sidecar 打包</b><span>Codex</span><span>无</span><span class="aqua">运行中</span></div>
+<div class="planrow"><b>预热引擎连接</b><span>Claude Code</span><span>无</span><span><span class="gold pending">等你确认</span><span class="after aqua">运行中</span></span></div>
+<div class="planrow"><b>回归验证</b><span>Codex</span><span>打包 + 连接</span><span class="muted">等待两项验收</span></div>
+<div class="line"><span class="grow muted">验收要求　安装包能启动、握手和失败重连。</span><button class="btn" popovertarget="draft">回看确认步骤</button><button class="primary" popovertarget="qa">查看回归依赖</button></div></section>
+<section popover id="qa"><h1>回归验证在等什么</h1><p>两项上游改动都需要合入目标分支并由你验收。验证 Agent 将收到合入提交、打包方式、重连策略和上游的测试证据。</p>
+<div class="row"><svg aria-hidden="true"><use href="#iCircleDashed"/></svg> 打包仍在验证 <span class="grow"></span>尚未合入</div><div class="row"><svg aria-hidden="true"><use href="#iCircleDashed"/></svg> 连接逻辑待完成<span class="grow"></span>尚未合入</div>
+<div class="line"><span class="grow"></span><button class="btn" popovertarget="qa">关闭</button></div></section>
+<section popover id="inbox"><h1>需要你处理</h1><p class="pending">预热引擎连接 · Claude Code 正在等待重连策略。你可以在对应的执行流里回复。</p><p class="after">已处理所有问题。</p>
+<div class="line"><button class="btn" popovertarget="inbox">关闭</button><span class="grow"></span><a class="primary pending" href="#desk" onclick="document.querySelectorAll(':popover-open').forEach(panel=>panel.hidePopover());locateQuestion()">定位到问题 <svg aria-hidden="true"><use href="#iArrowRight"/></svg></a></div></section>
+<section popover id="merge"><h1>合入前检查</h1><p>执行结束后核对来源提交和目标分支，确认两端干净、可以快进，审阅差异后再合入。若另一项工作已经推进 master，先保留原工作树，按新基线重新生成候选并复测。</p><button class="btn" popovertarget="merge">知道了</button></section>
+<section popover id="pack"><h1>本次执行带入了什么</h1><p>启动链路 · 桌面运行时 v3　/　两项执行均引用。</p><div class="row green"><svg aria-hidden="true"><use href="#iCheck"/></svg> 已带入　单实例约束和失败恢复要求</div><div class="row green"><svg aria-hidden="true"><use href="#iCheck"/></svg> 已带入　各自负责的代码入口</div><div class="row muted"><svg aria-hidden="true"><use href="#iMinus"/></svg> 未带入　未审阅的打包策略调整</div><div class="line"><button class="btn" popovertarget="pack">关闭</button></div></section>
+<section popover id="evidence"><h1>候选记忆 · 打包策略调整</h1><p>拟记录的决策　macOS 随应用分发运行时，避免每次启动解压。</p>
+<div class="row"><svg aria-hidden="true"><use href="#iGitBranch"/></svg> 来源　Codex · fix/sidecar · build_sidecar.py</div><div class="row gold"><svg aria-hidden="true"><use href="#iCircleDashed"/></svg> 缺少合入提交和安装包验证结果</div>
+<div class="line"><span class="muted small grow">加入待审后仍不会作为事实供下一次任务引用。</span><label class="btn choose candidate"><input type="checkbox" id="save" class="hide">加入待审</label><b class="green approved">已加入待审</b><button class="btn" popovertarget="evidence">关闭</button></div></section>
+<section popover id="mailbox">
+<div class="flex"><h1 class="grow">协调收件箱</h1><button class="btn" popovertarget="mailbox">关闭</button></div>
+<p>加速桌面引擎启动　·　计划 v1</p>
+<ul id="messages" aria-live="polite">
+<li><time>14:20</time><div><b>协调 Agent → Codex、Claude Code</b><p>已确认两项分工，分别派到 fix/sidecar 和 perf/prewarm。回归验证等待两项验收。</p></div></li>
+<li><time>14:23</time><div class="grow"><b>Codex → 协调 Agent</b><p>打包完成，正在验证引擎握手。还没有最终测试结果。</p></div><button class="btn" data-jump="A">查看输出</button></li>
+<li><time>14:24</time><div class="grow"><b>Claude Code → 协调 Agent</b><p>预热失败后，是否保留手动重连？</p><span class="pending gold small">等待你的决定 · 仅阻塞连接任务</span><span class="after green small">已处理 · <span class="done">保留手动重连</span><span class="denied">仅自动重试</span></span></div><button class="btn" data-jump="B"><span class="pending">去回答</span><span class="after">看回复</span></button></li>
+</ul>
+<div class="line"><span class="grow muted small">消息、决策和派工记录按本轮协作保留。</span><button class="btn" popovertarget="plan">查看分工</button><button class="primary" data-to="lead" popovertarget="sendnote"><svg aria-hidden="true"><use href="#iSquarePen"/></svg> 发消息</button></div>
+</section>
+<section popover id="sendnote">
+<h1>定向消息</h1><p>只发给选中的对象。消息不会改变任务依赖、执行权限或验收结果。</p>
+<form id="noteForm"><select id="recipient" aria-label="消息对象"><option value="lead">协调 Agent</option><option value="A">Codex · fix/sidecar</option><option value="B">Claude Code · perf/prewarm</option></select>
+<textarea id="noteText" aria-label="消息内容" rows="3" required placeholder="补充验收条件或询问进度" maxlength="1000"></textarea>
+<div class="line"><span class="grow dim small">仅在样稿中演示投递，刷新页面后清空。</span><button class="btn" type="button" popovertarget="sendnote">取消</button><button class="primary">模拟发送 <svg aria-hidden="true"><use href="#iArrowRight"/></svg></button></div></form></section>
+<section popover id="about"><h1>MemCanvas · 桌面设计样稿</h1><p>任务、命令、分支和记忆均为本地样例，不会启动进程或发送真实消息。刷新页面可重置。</p>
+<p>在「并行总览」同时看两个工作树。选择左侧分支进入独立布局。切换 Agent、命令和文件标签，点标签栏右侧的分栏按钮，或拖动标签到右侧并排查看。拖动分隔线调整宽度，切换工作树后再回来检验布局。</p>
+<p>点「协调收件箱」查看派发和回报，处理阻塞或向指定 Agent 发消息。从「新建协作」可以回看样例计划的确认过程。</p><button class="primary" popovertarget="about">开始体验</button></section>
+
+<script>
+document.querySelectorAll('[popover] [popovertarget]').forEach(trigger=>{
+ const parent=trigger.closest('[popover]');
+ if(parent.id===trigger.getAttribute('popovertarget')) return;
+ trigger.addEventListener('click',e=>{
+  e.preventDefault();
+  parent.hidePopover();
+  document.getElementById(trigger.getAttribute('popovertarget')).showPopover();
+ });
+});
+// 只改变本地样稿的展示状态。总览和工作树各自记住布局与阅读位置。
+const $=q=>document.querySelector(q), $$=q=>[...document.querySelectorAll(q)];
+const desk=$('.desk'), panes=$$('.pane'), check=id=>document.getElementById(id).checked=true;
+const views={board:{A:'term',B:'agent'},A:{A:'agent',side:'file',duo:true},B:{B:'agent',side:'term',duo:false}};
+const offsets=new Map();
+let mode='board';
+function keyFor(el){return [mode,el.closest('.pane').dataset.key,el.dataset.view].join(':')}
+function remember(){
+  for(const el of $$('.panel')) if(el.clientHeight) offsets.set(keyFor(el),el.scrollTop);
+}
+function refresh(){
+  desk.dataset.scope=mode;
+  $('#scopeLabel').textContent=({board:'2 个工作树',A:'fix/sidecar',B:'perf/prewarm'})[mode];
+  $$('[data-open]').forEach(el=>el.setAttribute('aria-pressed',String(mode===el.dataset.open)));
+  $('.split>.sash').hidden=mode!=='board';
+  for(const pane of panes){
+    const key=pane.dataset.key, view=views[mode], active=view[key];
+    pane.hidden=!active;
+    if(!active) continue;
+    const tiled=!!view.duo;
+    const body=pane.querySelector('.paneBody');
+    body.classList.toggle('duo',tiled);
+    body.querySelector('.sash').hidden=!tiled;
+    const zoom=pane.querySelector('[data-zoom]');
+    zoom.title=mode==='board'?'进入此工作树':'返回并行总览';
+    zoom.setAttribute('aria-label',zoom.title+' · '+pane.querySelector('.head .mono').textContent.trim());
+    zoom.querySelector('use').setAttribute('href',mode==='board'?'#iMaximize2':'#iMinimize2');
+    const tile=pane.querySelector('[data-tile]');
+    tile.title=tiled?'合为一个窗格':'与 Agent 并排查看';
+    tile.setAttribute('aria-label',tile.title);
+    tile.setAttribute('aria-pressed',String(tiled));
+    for(const tab of pane.querySelectorAll('[data-tab]')){
+      tab.setAttribute('aria-pressed',String(tab.dataset.tab===active));
+    }
+    for(const panel of body.querySelectorAll('.panel')){
+      const kind=panel.dataset.view;
+      panel.hidden=tiled?kind!=='agent'&&kind!==view.side:kind!==active;
+      if(!panel.hidden&&panel.clientHeight) panel.scrollTop=offsets.get(keyFor(panel))??(kind==='agent'?panel.scrollHeight:0);
+    }
+  }
+}
+function openDesk(scope){
+  remember();mode=scope;
+  if(location.hash!=='#desk') location.hash='desk';
+  refresh();
+}
+function tabFor(k,id){
+  remember();const v=views[mode];v[k]=id;
+  if(v.duo&&id!=='agent')v.side=id;
+  refresh();
+}
+function splitTab(k,id){
+  remember();
+  const view=views[k];
+  view.duo=true;
+  if(id!=='agent')view.side=id;
+  view[k]=id;mode=k;refresh();
+}
+function jump(k,kind){
+  openDesk(k);tabFor(k,kind);
+  const panel=$('.pane[data-key="'+k+'"] [data-view="'+kind+'"]');
+  if(kind==='agent'){
+    panel.scrollTop=panel.scrollHeight;
+    if(k==='B'&&!$('#yes').checked&&!$('#no').checked)$('#yes').focus({preventScroll:true});
+  }
+}
+function locateQuestion(){jump('B','agent')}
+function addSash(host,caption){
+  const sash=document.createElement('div');
+  sash.tabIndex=0;sash.className='sash';sash.role='separator';
+  sash.setAttribute('aria-label',caption);sash.setAttribute('aria-orientation','vertical');
+  host.append(sash);host.style.setProperty('--cut','50%');
+  let pct=50;
+  function resize(requested){
+    const min=Math.min(50,Math.ceil(35000/Math.max(1,host.clientWidth)));
+    pct=Math.min(100-min,Math.max(min,requested));
+    host.style.setProperty('--cut',pct+'%');
+    sash.setAttribute('aria-valuenow',String(pct));
+  }
+  sash.addEventListener('pointerdown',e=>{sash.setPointerCapture(e.pointerId);sash.classList.add('moving')});
+  sash.addEventListener('pointermove',e=>{
+    if(!sash.hasPointerCapture(e.pointerId))return;
+    const box=host.getBoundingClientRect();resize(Math.round((e.clientX-box.x)/box.width*100));
+  });
+  sash.addEventListener('lostpointercapture',()=>sash.classList.remove('moving'));
+  sash.ondblclick=()=>resize(50);
+  sash.onkeydown=e=>{if(['ArrowRight','ArrowLeft'].includes(e.key)){e.preventDefault();resize(pct+(e.key==='ArrowRight'?4:-4))}};
+  new ResizeObserver(()=>{if(host.clientWidth)resize(pct)}).observe(host);
+}
+addSash($('.split'),'总览宽度');
+for(const pane of panes){
+  const k=pane.dataset.key, host=pane.querySelector('.paneBody');
+  addSash(host,'工作树内分栏宽度');
+  pane.querySelector('[data-zoom]').onclick=()=>openDesk(mode==='board'?k:'board');
+  pane.querySelector('[data-tile]').onclick=()=>{
+    if(views[mode].duo){remember();views[mode].duo=false;refresh()}
+    else splitTab(k,views[mode][k]);
+  };
+  for(const button of pane.querySelectorAll('[data-tab],[data-local]')){
+    const view=button.dataset.tab||button.dataset.local;
+    button.onclick=()=>tabFor(k,view);
+    if(button.dataset.tab){
+      button.ondragstart=e=>{e.dataTransfer.setData('text/plain',k+':'+view);host.classList.add('dragging')};
+      button.ondragend=()=>host.classList.remove('dragging');
+    }
+  }
+  host.ondragover=e=>{if(host.classList.contains('dragging'))e.preventDefault()};
+  host.ondrop=e=>{
+    e.preventDefault();const [key,kind]=e.dataTransfer.getData('text/plain').split(':');
+    if(key!==k||!host.classList.contains('dragging')||!['file','term','agent'].includes(kind))return;
+    host.classList.remove('dragging');
+    const box=host.getBoundingClientRect();
+    if(e.clientX>=box.left+box.width/2)splitTab(k,kind);
+    else tabFor(k,kind);
+  };
+}
+$$('[data-open]').forEach(b=>b.onclick=()=>openDesk(b.dataset.open));
+$$('[data-jump]').forEach(b=>b.onclick=()=>{
+  $('#mailbox').hidePopover();
+  if(b.dataset.jump==='A')jump('A','term');else locateQuestion();
+});
+$$('[data-pane]').forEach(a=>a.addEventListener('click',()=>jump(a.dataset.pane,'agent')));
+$('.repo .hint a').addEventListener('click',()=>jump($('#wtB').checked?'B':'A','agent'));
+document.addEventListener('change',e=>{
+  if(['wtA','wtB'].includes(e.target.id))check('ch');
+});
+$$('a[href="#git"]').forEach(a=>a.addEventListener('click',()=>{
+  if(a.closest('.pa,.memory')||a.dataset.wt){check(a.dataset.wt||'wtA');check('ch')}
+  else if(mode!=='board'){check('wt'+mode);check('ch')}
+}));
+$$('a[href="#mem"],a[href="#git"]').forEach(a=>a.addEventListener('click',remember));
+window.addEventListener('hashchange',refresh);
+const recipient=$('#recipient'),note=$('#noteText'),drafts={};
+function loadDraft(k){recipient.value=k;note.value=drafts[k]||'';note.setCustomValidity('')}
+$$('[data-to]').forEach(btn=>btn.addEventListener('click',()=>loadDraft(btn.dataset.to)));
+note.oninput=()=>{drafts[recipient.value]=note.value;note.setCustomValidity('')};
+recipient.onchange=()=>loadDraft(recipient.value);
+$('#noteForm').onsubmit=e=>{
+  e.preventDefault();
+  const text=note.value.trim();if(!text){note.setCustomValidity('请输入消息');note.reportValidity();return}
+  const k=recipient.value, target=recipient.selectedOptions[0].textContent;
+  const li=document.createElement('li');
+  li.innerHTML='<time>模拟</time><div class="grow"><b></b><p></p></div>';
+  li.querySelector('b').textContent='你 → '+target;
+  li.querySelector('p').textContent=text;
+  $('#messages').append(li);
+  if(k!=='lead'){
+    const box=$('.pane[data-key="'+k+'"] .feed');
+    const msg=document.createElement('div');msg.className='sent';msg.textContent='你 · '+text;box.append(msg);
+    box.scrollTop=box.scrollHeight;
+  }
+  $('#notice').textContent='已模拟发送给 '+target+'，可在协调收件箱查看。';
+  $('#notice').hidden=false;
+  drafts[k]='';note.value='';$('#sendnote').hidePopover();
+};
+refresh();
+
+</script>
+</body></html>

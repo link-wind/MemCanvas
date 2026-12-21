@@ -1,0 +1,34 @@
+## 1. Step 0 — Concurrent Sessions, Resumable Streaming & SQLite Hygiene
+
+- [x] 1.1 Add idempotent schema migrations in `packages/memcanvas-core/src/memcanvas/storage/schema.py` and `sqlite_store.py` extending `agent_sessions` (`executor`, `model`, `bound_node_ids_json`, `archived`, `external_session_json`) and `agent_runs` (`idempotency_key`, `checkout_id`, `artifacts_json`, `proposal_id`, `owner_instance_id`) plus repository CRUD in `run_repo.py`
+- [x] 1.2 Move `embedder.embed(...)` outside `SQLiteStore.transaction()` in `packages/memcanvas-core/src/memcanvas/engine/consolidation.py` and add active-run / managed-checkout deletion guards on `delete_canvas`
+- [x] 1.3 Upgrade `packages/memcanvas-server/src/memcanvas_server/run_manager.py` and `app.py` to add explicit session endpoints (`GET/POST /api/canvases/{canvas_id}/sessions`, `PATCH /api/agent/sessions/{session_id}`), reject missing/cross-canvas `session_id`, enforce single active run per session, and deduplicate launches by `(session_id, idempotency_key)`
+- [x] 1.4 Add decoupled reconnect-safe SSE endpoint `GET /api/agent/runs/{run_id}/events?after_seq=...` with bounded per-run event buffers, include `pending_questions` in `GET /api/agent/runs/{run_id}`, and expose unified `GET /api/agent/inbox` aggregating pending HITL approvals and `ask_user` questions across active runs
+- [x] 1.5 Extract `apps/desktop/src/stores/useAgentThreadsStore.ts` keyed by `sessionId` and `runId` (with external runtime stream controllers and `${runId}:${interactionId}` inbox keys), wire central single-WS event dispatch in `App.tsx`, slim `useInspectorStore.ts`, and preserve existing UI behavior
+- [x] 1.6 Add backend integration tests and desktop Vitest suites verifying concurrent multi-session isolation, `after_seq` SSE replay without duplicate execution, `idempotency_key` deduplication, inbox reload recovery for approvals and `ask_user`, and restart orphan handling
+
+## 2. Step 1 — Three-Page Workbench Shell (`Canvas` → `Agents` → `Files & Git`)
+
+- [x] 2.1 Implement strictly root-scoped repository inspection helpers in `packages/memcanvas-core/src/memcanvas/engine/repo_sync.py` and expose `GET /api/repo/files`, `GET /api/repo/file`, `GET /api/repo/git/status`, and `GET /api/repo/git/diff` in `packages/memcanvas-server/src/memcanvas_server/app.py` with symlink/traversal rejection, binary/size limits, and Canvas node backlinks
+- [x] 2.2 Add `activePage: "canvas" | "agents" | "files"` and cross-page navigation helpers to `useWorkspaceStore.ts`, add non-destructive `focusCanvasNode()` to `useCanvasStore.ts`, and create `apps/desktop/src/stores/useRepoStore.ts` guarded against stale workspace/client async responses
+- [x] 2.3 Build `apps/desktop/src/components/ActivityRail.tsx` (`Canvas` default → `Agents` → `Files & Git`, attention badges, Settings at bottom), preserve `CanvasBoard` viewport across page switches, and scope `Cmd/Ctrl+Z`, redo, and `Escape` shortcuts in `App.tsx` to `activePage === "canvas"`
+- [x] 2.4 Build wide-stage `apps/desktop/src/features/agents/` (`AgentsSidebar`, `ApprovalInbox`, `AgentsStage`, `ThreadContextDrawer`) with explicit multi-session management, bound Canvas node chips, honest per-adapter permission capability labels, and single-node dispatch from Canvas cards/context menu
+- [x] 2.5 Build `apps/desktop/src/features/repo/` (`RepoSidebar`, `CodeViewer` with line-range selection to mount `code_ref` attachments, `GitDiffViewer`, and linked Canvas node + AST/`trace_impact` drawer), cleanly degrading Git controls in non-Git/research workspaces
+- [x] 2.6 Add backend security/API tests for `/api/repo/*`, desktop Vitest suites for cross-page state preservation and scoped shortcuts, and Playwright E2E coverage for the Canvas → Agents → Files & Git → Canvas loop and non-Git workspace behavior
+
+## 3. Step 2 — Orthogonal Execution Location & Controlled Parallel Worktrees
+
+- [x] 3.1 Add `execution_checkouts` table migration and CRUD helpers in `packages/memcanvas-core/src/memcanvas/storage/schema.py` and `run_repo.py`
+- [x] 3.2 Implement `packages/memcanvas-server/src/memcanvas_server/coding/worktree.py` and update `checkout.py`, `packet.py`, and `runner.py` to separate `execution_location` (`direct` | `worktree`) from `permission_mode`, retain `lock_repository` single-writer exclusivity on `direct` writes and short Git lifecycle locks, and scope diff/candidate-drift strictly to the run's checkout without mutating main-canvas `code_ref` hashes
+- [x] 3.3 Expose managed checkout endpoints (`GET /api/checkouts`, `GET /api/checkouts/{id}/diff`, `POST /api/checkouts/{id}/merge` with `git merge-tree` preflight and strict committed `--ff-only` validation, and `POST /api/checkouts/{id}/discard` with uncommitted-edit guard) and extend `/api/repo/file` and `/api/repo/git/diff` with `checkout_id`
+- [x] 3.4 Wire `execution_location` selector into Agents dispatch controls and add managed worktree list, diff preview, guarded discard, and fast-forward merge actions to the Files & Git page
+- [x] 3.5 Add backend and frontend tests covering parallel overlapping edits across two worktrees, `direct` lock rejection, dirty target / uncommitted worktree merge guards, forced vs guarded discard, Windows-safe managed path validation, and updated wave 3 route assertions
+
+## 4. Step 3 — Human-Gated Batch Canvas Orchestration & Decoupled Writeback
+
+- [x] 4.1 Add `orchestration_plans` and `plan_node_runs` tables in `packages/memcanvas-core/src/memcanvas/storage/schema.py` and persistence methods in `run_repo.py`
+- [x] 4.2 Implement `packages/memcanvas-server/src/memcanvas_server/orchestration/` with frozen plan builder (reversing `depends_on` edges for prerequisite-first ordering while keeping `implements` as context only), concurrency-limited scheduler with explicit human verification gates before unlocking dependents, mid-plan Canvas staleness flagging, and restart recovery
+- [x] 4.3 Persist parallel run takeaways in `agent_runs.artifacts_json` and add `POST /api/agent/runs/{run_id}/promote-proposal` so users explicitly promote run artifacts into `MemoryProposal` changesets independently of Git merge state
+- [x] 4.4 Expose plan lifecycle REST endpoints (`POST/GET /api/canvases/{canvas_id}/plans`, `POST /api/plans/{plan_id}/start|pause|cancel`, `POST /api/plans/{plan_id}/nodes/{node_id}/verify|retry`) and wire an interactive `trace_impact` affected-node checklist to build a re-dispatch plan or session
+- [x] 4.5 Build Canvas multi-node plan creation modal, node execution/verification badges, plan progress bar, run-artifact-to-proposal writeback drawer, and interactive `trace_impact` re-dispatch picker in `apps/desktop`
+- [x] 4.6 Add end-to-end backend and desktop tests covering reversed `depends_on` diamond plans, independent branch failure isolation, human verification gating across dependent worktrees, decoupled code-merge vs proposal-acceptance state, and interactive impact re-dispatch

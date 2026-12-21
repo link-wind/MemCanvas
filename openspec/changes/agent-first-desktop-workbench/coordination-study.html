@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MemCanvas · 协调会话与执行分屏</title>
+<style>
+:root{color-scheme:dark;--bg:#191a1c;--side:#212225;--base:#141517;--line:#323336;--edge:#403f43;--raised:#292a2d;--title:#f0f0f2;--mid:#c4c5cb;--muted:#a0a2ac;--green:#80d7ad;--yellow:#f4c270;--red:#ffa39f;--blue:#a0c9ff;--mono:"SFMono-Regular",Menlo,Consolas,monospace}
+*{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:var(--edge) transparent}
+body{margin:0;background:var(--bg);color:var(--title);font:13px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;display:grid;height:100dvh;min-height:600px;min-width:900px;grid-template-columns:clamp(202px,18.7vw,296px) 1fr 1fr;grid-template-rows:minmax(0,1fr) minmax(0,1fr) 27px}
+[hidden]{display:none!important}svg{width:15px;height:15px;flex:none;vertical-align:-3px}
+p,h1,h2,pre{margin:0}h1,h2{font-size:14px;font-weight:600}small{font-size:12px}b,strong{font-weight:560}
+button,a,input,textarea{border:none;border-radius:6px;font:inherit;color:inherit;background:none;text-decoration:none}
+button,a,.row,header,footer,.tab,.flex{display:flex;align-items:center;gap:8px;min-width:0}
+button,a{padding:5px 8px;cursor:pointer;text-align:left}
+a:hover,button:hover{background:var(--edge);color:var(--title)}.fill{flex:1;min-width:0}
+:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
+code,.mono,pre,time{font:12px/1.65 var(--mono);overflow-wrap:anywhere}code{padding:2px 4px;background:var(--raised);border-radius:4px}
+.green{color:var(--green)}.yellow{color:var(--yellow)}.blue{color:var(--blue)}.muted,time{color:var(--muted)}.mid{color:var(--mid)}
+aside{grid-row:1/3;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;overflow:auto;padding:0 11px 9px}
+.brand{height:48px;flex:none;padding-inline:7px;letter-spacing:-.2px;font-size:14px}.brand img{width:21px;height:21px}
+input[type=search]{padding:7px 10px;background:#ffffff0b;border:1px solid #ffffff08;width:100%;margin-bottom:7px}
+input::placeholder,textarea::placeholder{color:var(--muted)}aside button,aside a{width:100%;color:var(--mid);padding:7px 8px}
+aside .label{font-size:12px;color:var(--muted);margin:23px 8px 8px}
+.repo{padding:5px 7px 10px}.group{padding:5px 0;margin-bottom:7px}.work{display:flex;align-items:center;gap:7px;padding:3px 7px}.work b{font-size:13px}
+.work+small{display:block;margin:0 0 5px 29px;font:11px/1.8 var(--mono);color:var(--muted)}
+.group button{gap:6px;padding:7px 7px 7px 18px;font-size:12px}
+.group button.active{background:#ffffff12;color:var(--title)}.group button small{font-size:11px}
+.count{font:12px var(--mono);color:var(--yellow)}.tiny{width:7px;height:7px;background:currentColor;border-radius:100%}
+.pane{min-height:0;min-width:0;display:flex;flex-direction:column;position:relative}
+#lead{grid-column:2;grid-row:1/3}#pack,#link{grid-column:3;border-left:1px solid var(--edge)}#link{border-top:1px solid var(--edge)}
+header{height:38px;flex:none;background:var(--base);border-bottom:1px solid var(--line);gap:4px;padding-right:7px}
+.tab{align-self:stretch;padding:0 14px;background:var(--bg);border-right:1px solid var(--line);font-weight:520;white-space:nowrap;overflow:hidden}
+.active>header .tab{box-shadow:inset 0 2px var(--blue)}
+header button{color:var(--muted);font-size:12px;padding:3px 7px}
+.feed{overflow:auto;flex:1;min-height:0;padding:15px 18px 8px;line-height:1.75;font-size:14px}
+.feed>*{max-width:730px;margin-inline:auto}
+#lead .feed{padding:24px 23px 12px}
+.request{margin-left:auto!important;margin-right:0!important;width:fit-content;max-width:86%;background:var(--raised);border:1px solid var(--line);border-radius:13px 13px 3px 13px;padding:10px 14px;overflow-wrap:anywhere}
+.request+.request{margin-top:12px}
+.event{margin:22px 0 12px;color:var(--muted);font-size:12px;display:flex;gap:10px;align-items:center}
+.event:after{content:"";flex:1;height:1px;background:var(--line)}
+.trace,.assign{border:1px solid var(--line);width:100%;padding:9px 11px;margin-top:10px;gap:8px;font-size:13px;color:var(--mid);border-radius:8px}
+.assign{padding:5px 10px;margin:0 0 10px;line-height:1.45;font-size:12px;color:var(--muted)}
+.trace .mono,.assign .mono{font-size:11px}.quiet,.action{font-size:12px;color:var(--muted);padding:4px 0;gap:8px;width:100%}
+.action{margin:4px 0}.action:hover,.quiet:hover{background:var(--raised)}
+.running{display:inline-block;width:12px;height:12px;border:2px solid var(--yellow);border-left-color:transparent;border-radius:50%}
+.group .running{width:11px;height:11px}
+@media(prefers-reduced-motion:no-preference){.running{animation:run 2s linear infinite}@keyframes run{to{transform:rotate(360deg)}}}
+.question{margin:8px 0 2px;gap:10px;flex-wrap:wrap}
+.btn{border:1px solid var(--edge);background:var(--raised);font-size:12px;padding:5px 10px}
+.pri{background:#bcd6ff;color:#13263e;font-weight:560;border-color:transparent}.pri:hover{background:#d4e6ff;color:#10253d}
+form{margin:8px 16px 13px;border-radius:11px;background:#232426;border:1px solid #3a3b3f;padding:8px 11px 6px;flex:none}
+form:focus-within{border-color:#7188a7}form textarea{resize:none;padding:1px 2px;width:100%;height:30px;display:block;font-size:13px}
+form textarea:focus{outline:none}#lead form textarea{height:58px}
+form .row{font-size:12px;color:var(--muted);gap:7px}
+form button{padding:4px}form button[type=submit]{border-radius:50%;background:var(--mid);color:var(--base);padding:6px}form button[type=submit] svg{transform:rotate(-90deg)}
+form button[type=submit]:disabled{background:var(--edge);color:var(--muted);cursor:default}
+.output{margin:9px 0 0;background:var(--base);padding:10px 12px;border-radius:6px;white-space:pre-wrap}
+.add{color:var(--green)}.minus{color:var(--red)}.file{border:1px solid var(--edge);border-radius:8px;padding:12px;margin-top:8px}
+#decision{padding:10px 0 0}.feedback{margin-top:12px}#toQuestion{margin-inline:0}.attach{padding:2px 5px;color:var(--blue);font-size:12px}
+footer{grid-column:1/4;border-top:1px solid var(--line);padding:0 12px;color:var(--muted);font-size:11px;gap:14px;background:var(--base)}
+footer button{padding-block:2px}footer svg{width:13px;height:13px}
+[popover]{background:var(--side);color:var(--title);border:1px solid var(--edge);width:min(605px,80vw);padding:24px;border-radius:13px;max-height:85vh}
+[popover]::backdrop{background:#0007}[popover] h2{font-size:17px}[popover] p{margin:12px 0;color:var(--mid)}
+[popover] .line{border-top:1px solid var(--edge);margin-top:18px;padding-top:14px}
+[popover] a{width:fit-content;color:var(--blue);display:inline-flex;padding:0 4px}
+@media(max-width:1150px){.feed,#lead .feed{padding:13px 14px}.feed{font-size:13px}aside{padding-inline:8px}.tab{padding-inline:9px}.trace{gap:5px;padding:7px 6px;font-size:12px}.trace .mono{display:none}.group button{padding-left:12px}form{margin-inline:10px}.assign .mono{font-size:12px}}
+@media(max-height:790px){.feed{padding-block:10px 6px}.event{margin:14px 0 8px}header{height:33px}form{margin-block:4px 8px;padding:6px 9px 4px}form textarea{height:24px}#lead form textarea{height:32px}.assign{margin-bottom:5px;padding-block:4px}.quiet,.action{padding-block:2px}.question{margin-top:5px}.feed{font-size:13px}.brand{height:40px}aside .label{margin-top:13px}}
+</style></head>
+<body>
+<!-- ISC License
+
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2022.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ -->
+<svg style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true"><symbol id="iColumns2" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-columns2 lucide-columns-2" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M12 3v18"></path></symbol>
+<symbol id="iWaypoints" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-waypoints" aria-hidden="true"><circle cx="12" cy="4.5" r="2.5"></circle><path d="m10.2 6.3-3.9 3.9"></path><circle cx="4.5" cy="12" r="2.5"></circle><path d="M7 12h10"></path><circle cx="19.5" cy="12" r="2.5"></circle><path d="m13.8 17.7 3.9-3.9"></path><circle cx="12" cy="19.5" r="2.5"></circle></symbol>
+<symbol id="iGitBranch" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-git-branch" aria-hidden="true"><line x1="6" x2="6" y1="3" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></symbol>
+<symbol id="iInbox" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-inbox" aria-hidden="true"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"></polyline><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path></symbol>
+<symbol id="iSun" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-sun" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path></symbol>
+<symbol id="iMoon" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-moon" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path></symbol>
+<symbol id="iCircleHelp" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-circle-help" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><path d="M12 17h.01"></path></symbol>
+<symbol id="iFolderGit2" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-folder-git2 lucide-folder-git-2" aria-hidden="true"><path d="M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5"></path><circle cx="13" cy="12" r="2"></circle><path d="M18 19c-2.8 0-5-2.2-5-5v8"></path><circle cx="20" cy="19" r="2"></circle></symbol>
+<symbol id="iSquarePen" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-square-pen" aria-hidden="true"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"></path></symbol>
+<symbol id="iChevronDown" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-down" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></symbol>
+<symbol id="iWorkflow" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-workflow" aria-hidden="true"><rect width="8" height="8" x="3" y="3" rx="2"></rect><path d="M7 11v4a2 2 0 0 0 2 2h4"></path><rect width="8" height="8" x="13" y="13" rx="2"></rect></symbol>
+<symbol id="iBox" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-box" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path><path d="m3.3 7 8.7 5 8.7-5"></path><path d="M12 22V12"></path></symbol>
+<symbol id="iUnplug" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-unplug" aria-hidden="true"><path d="m19 5 3-3"></path><path d="m2 22 3-3"></path><path d="M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z"></path><path d="M7.5 13.5 10 11"></path><path d="M10.5 16.5 13 14"></path><path d="m12 6 6 6 2.3-2.3a2.4 2.4 0 0 0 0-3.4l-2.6-2.6a2.4 2.4 0 0 0-3.4 0Z"></path></symbol>
+<symbol id="iFlaskConical" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-flask-conical" aria-hidden="true"><path d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2"></path><path d="M6.453 15h11.094"></path><path d="M8.5 2h7"></path></symbol>
+<symbol id="iNetwork" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-network" aria-hidden="true"><rect x="16" y="16" width="6" height="6" rx="1"></rect><rect x="2" y="16" width="6" height="6" rx="1"></rect><rect x="9" y="2" width="6" height="6" rx="1"></rect><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"></path><path d="M12 12V8"></path></symbol>
+<symbol id="iGitPullRequest" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-git-pull-request" aria-hidden="true"><circle cx="18" cy="18" r="3"></circle><circle cx="6" cy="6" r="3"></circle><path d="M13 6h3a2 2 0 0 1 2 2v7"></path><line x1="6" x2="6" y1="9" y2="21"></line></symbol>
+<symbol id="iListTree" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-list-tree" aria-hidden="true"><path d="M21 12h-8"></path><path d="M21 6H8"></path><path d="M21 18h-8"></path><path d="M3 6v4c0 1.1.9 2 2 2h3"></path><path d="M3 10v6c0 1.1.9 2 2 2h3"></path></symbol>
+<symbol id="iMousePointer2" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-mouse-pointer2 lucide-mouse-pointer-2" aria-hidden="true"><path d="M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435l-1.579 6.126a.5.5 0 0 1-.947.063z"></path></symbol>
+<symbol id="iMaximize2" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-maximize2 lucide-maximize-2" aria-hidden="true"><path d="M15 3h6v6"></path><path d="m21 3-7 7"></path><path d="m3 21 7-7"></path><path d="M9 21H3v-6"></path></symbol>
+<symbol id="iMinimize2" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-minimize2 lucide-minimize-2" aria-hidden="true"><path d="m14 10 7-7"></path><path d="M20 10h-6V4"></path><path d="m3 21 7-7"></path><path d="M4 14h6v6"></path></symbol>
+<symbol id="iChevronRight" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-right" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></symbol>
+<symbol id="iFileCode2" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-file-code2 lucide-file-code-2" aria-hidden="true"><path d="M4 22h14a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v4"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="m5 12-3 3 3 3"></path><path d="m9 18 3-3-3-3"></path></symbol>
+<symbol id="iFileDiff" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-file-diff" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M9 10h6"></path><path d="M12 13V7"></path><path d="M9 17h6"></path></symbol>
+<symbol id="iArrowUpRight" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-up-right" aria-hidden="true"><path d="M7 7h10v10"></path><path d="M7 17 17 7"></path></symbol>
+<symbol id="iTerminal" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-terminal" aria-hidden="true"><path d="M12 19h8"></path><path d="m4 17 6-6-6-6"></path></symbol>
+<symbol id="iLayers" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-layers" aria-hidden="true"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"></path><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"></path><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"></path></symbol>
+<symbol id="iMessageCircleQuestion" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-message-circle-question" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"></path><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><path d="M12 17h.01"></path></symbol>
+<symbol id="iCircleCheck" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-circle-check" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="m9 12 2 2 4-4"></path></symbol>
+<symbol id="iArrowRight" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-right" aria-hidden="true"><path d="M5 12h14"></path><path d="m12 5 7 7-7 7"></path></symbol>
+<symbol id="iArrowLeft" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-left" aria-hidden="true"><path d="m12 19-7-7 7-7"></path><path d="M19 12H5"></path></symbol>
+<symbol id="iFolderOpen" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-folder-open" aria-hidden="true"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"></path></symbol>
+<symbol id="iGitCompareArrows" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-git-compare-arrows" aria-hidden="true"><circle cx="5" cy="6" r="3"></circle><path d="M12 6h5a2 2 0 0 1 2 2v7"></path><path d="m15 9-3-3 3-3"></path><circle cx="19" cy="18" r="3"></circle><path d="M12 18H7a2 2 0 0 1-2-2V9"></path><path d="m9 15 3 3-3 3"></path></symbol>
+<symbol id="iCircleAlert" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-circle-alert" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="12" x2="12" y1="8" y2="12"></line><line x1="12" x2="12.01" y1="16" y2="16"></line></symbol>
+<symbol id="iPackageOpen" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-package-open" aria-hidden="true"><path d="M12 22v-9"></path><path d="M15.17 2.21a1.67 1.67 0 0 1 1.63 0L21 4.57a1.93 1.93 0 0 1 0 3.36L8.82 14.79a1.655 1.655 0 0 1-1.64 0L3 12.43a1.93 1.93 0 0 1 0-3.36z"></path><path d="M20 13v3.87a2.06 2.06 0 0 1-1.11 1.83l-6 3.08a1.93 1.93 0 0 1-1.78 0l-6-3.08A2.06 2.06 0 0 1 4 16.87V13"></path><path d="M21 12.43a1.93 1.93 0 0 0 0-3.36L8.83 2.2a1.64 1.64 0 0 0-1.63 0L3 4.57a1.93 1.93 0 0 0 0 3.36l12.18 6.86a1.636 1.636 0 0 0 1.63 0z"></path></symbol>
+<symbol id="iBoxes" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-boxes" aria-hidden="true"><path d="M2.97 12.92A2 2 0 0 0 2 14.63v3.24a2 2 0 0 0 .97 1.71l3 1.8a2 2 0 0 0 2.06 0L12 19v-5.5l-5-3-4.03 2.42Z"></path><path d="m7 16.5-4.74-2.85"></path><path d="m7 16.5 5-3"></path><path d="M7 16.5v5.17"></path><path d="M12 13.5V19l3.97 2.38a2 2 0 0 0 2.06 0l3-1.8a2 2 0 0 0 .97-1.71v-3.24a2 2 0 0 0-.97-1.71L17 10.5l-5 3Z"></path><path d="m17 16.5-5-3"></path><path d="m17 16.5 4.74-2.85"></path><path d="M17 16.5v5.17"></path><path d="M7.97 4.42A2 2 0 0 0 7 6.13v4.37l5 3 5-3V6.13a2 2 0 0 0-.97-1.71l-3-1.8a2 2 0 0 0-2.06 0l-3 1.8Z"></path><path d="M12 8 7.26 5.15"></path><path d="m12 8 4.74-2.85"></path><path d="M12 13.5V8"></path></symbol>
+<symbol id="iClipboardList" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-clipboard-list" aria-hidden="true"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"></rect><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path><path d="M12 11h4"></path><path d="M12 16h4"></path><path d="M8 11h.01"></path><path d="M8 16h.01"></path></symbol>
+<symbol id="iCheck" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-check" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></symbol>
+<symbol id="iPlay" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-play" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"></polygon></symbol>
+<symbol id="iCircleDashed" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-circle-dashed" aria-hidden="true"><path d="M10.1 2.182a10 10 0 0 1 3.8 0"></path><path d="M13.9 21.818a10 10 0 0 1-3.8 0"></path><path d="M17.609 3.721a10 10 0 0 1 2.69 2.7"></path><path d="M2.182 13.9a10 10 0 0 1 0-3.8"></path><path d="M20.279 17.609a10 10 0 0 1-2.7 2.69"></path><path d="M21.818 10.1a10 10 0 0 1 0 3.8"></path><path d="M3.721 6.391a10 10 0 0 1 2.7-2.69"></path><path d="M6.391 20.279a10 10 0 0 1-2.69-2.7"></path></symbol>
+<symbol id="iMinus" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-minus" aria-hidden="true"><path d="M5 12h14"></path></symbol></svg>
+
+<aside>
+<div class="row brand"><img alt="" src="data:image/png;base64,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"><b class="fill">MemCanvas</b><button style="width:auto" aria-label="设计说明" popovertarget="study"><svg aria-hidden="true"><use href="#iCircleHelp"/></svg></button></div>
+<input type="search" id="search" aria-label="搜索工作树或会话" placeholder="搜索工作树或会话">
+<button data-go="link" id="attention"><svg aria-hidden="true"><use href="#iInbox"/></svg> 需要你处理 <span class="fill"></span><span class="count">1</span></button>
+<button popovertarget="plan"><svg aria-hidden="true"><use href="#iListTree"/></svg> 分工与依赖</button>
+<div class="label">项目</div>
+<div class="row repo"><span class="blue"><svg aria-hidden="true"><use href="#iFolderGit2"/></svg></span><b class="fill">MemCanvas</b><small class="muted">本机</small></div>
+<div class="group">
+<div class="work"><svg aria-hidden="true"><use href="#iGitBranch"/></svg> <b>桌面启动优化</b></div><small>master · 主工作区</small>
+<button data-go="lead" class="active"><span class="blue"><svg aria-hidden="true"><use href="#iWorkflow"/></svg></span>协调会话<span class="fill"></span><small>主控</small></button>
+</div>
+<div class="group">
+<div class="work"><svg aria-hidden="true"><use href="#iGitBranch"/></svg> <b>打包优化</b></div><small>fix/sidecar</small>
+<button data-go="pack"><span class="running"></span>构建与握手<span class="fill"></span><small>Codex</small></button>
+</div>
+<div class="group">
+<div class="work"><svg aria-hidden="true"><use href="#iGitBranch"/></svg> <b>连接预热</b></div><small>perf/prewarm</small>
+<button data-go="link"><span class="yellow" data-question><svg aria-hidden="true"><use href="#iMessageCircleQuestion"/></svg></span>失败恢复<span class="fill"></span><small>Claude</small></button>
+</div>
+<small class="muted" id="empty" hidden>没有匹配的会话</small>
+<span class="fill"></span>
+<button popovertarget="memory"><svg aria-hidden="true"><use href="#iLayers"/></svg> 本轮项目记忆</button>
+<a href="workbench.html#git"><svg aria-hidden="true"><use href="#iGitPullRequest"/></svg> Git 审查 <svg aria-hidden="true"><use href="#iArrowUpRight"/></svg></a>
+</aside>
+<main class="pane active" id="lead">
+<header><div class="tab"><span class="blue"><svg aria-hidden="true"><use href="#iWorkflow"/></svg></span>加速桌面引擎启动</div><span class="fill"></span><button popovertarget="plan"><svg aria-hidden="true"><use href="#iListTree"/></svg> 计划 v1</button></header>
+<div class="feed">
+<p class="request">缩短 macOS 从启动到引擎就绪的时间。把打包和连接拆开并行做，最后用安装包回归。</p>
+<div class="event">已确认分工 · 14:20</div>
+<p>我把两项修改分到了独立工作树。等它们合入并通过验收，再让验证 Agent 测试同一份安装包。</p>
+<button class="trace" data-go="pack"><span class="running"></span>已派发 <strong>构建与握手</strong> <svg aria-hidden="true"><use href="#iArrowUpRight"/></svg><span class="fill"></span><span class="mono">Codex</span></button>
+<button class="trace" data-go="link"><span class="yellow" data-question><svg aria-hidden="true"><use href="#iMessageCircleQuestion"/></svg></span><span id="state">待决定</span> <strong>失败恢复</strong> <svg aria-hidden="true"><use href="#iArrowUpRight"/></svg><span class="fill"></span><span class="mono">Claude Code</span></button>
+<button class="quiet" style="margin-top:8px" popovertarget="plan"><svg aria-hidden="true"><use href="#iFlaskConical"/></svg> 回归验证 · 等待两项验收 <svg aria-hidden="true"><use href="#iChevronRight"/></svg></button>
+<div class="event">核对项目约束</div>
+<button class="quiet" popovertarget="memory"><svg aria-hidden="true"><use href="#iLayers"/></svg> 桌面运行时 v3 · 单实例约束 <svg aria-hidden="true"><use href="#iArrowUpRight"/></svg></button>
+<p id="decision">Claude Code 想确认预热失败后的处理方式。项目要求同一窗口只保留一个引擎实例，建议保留手动重连，重试前先检查旧进程。</p>
+<button id="toQuestion" class="btn feedback" data-go="link">处理重连问题 <svg aria-hidden="true"><use href="#iArrowRight"/></svg></button>
+</div>
+</main>
+<section class="pane" id="pack">
+<header><div class="tab"><span class="running"></span>构建与握手</div><span class="fill"></span>
+<button data-panel="thread">会话</button><button data-panel="logs"><svg aria-hidden="true"><use href="#iTerminal"/></svg> 输出</button><button data-panel="diff"><svg aria-hidden="true"><use href="#iFileDiff"/></svg> Diff</button></header>
+<div class="feed">
+<button class="assign" data-go="lead"><svg aria-hidden="true"><use href="#iWorkflow"/></svg> 来自协调会话 <svg aria-hidden="true"><use href="#iArrowUpRight"/></svg><span class="fill"></span><span class="mono">fix/sidecar</span></button>
+<div id="thread">
+<p>已把运行时放进应用包，正在验证从独立目录启动时能否握手。</p>
+<button class="action" data-panel="diff"><svg aria-hidden="true"><use href="#iFileCode2"/></svg> 已修改 <span class="mono">build_sidecar.py</span><span class="fill"></span><span class="green">+1</span><span class="minus">−1</span></button>
+<button class="action" data-panel="logs"><span class="running"></span>进行中 <span class="mono">smoke-test --bundled</span></button>
+</div>
+<div id="logs" hidden><small class="muted">命令输出 · 只读</small><pre class="output">$ ./smoke-test --bundled
+<span class="green">✓ Runtime located
+✓ Sidecar spawned</span>
+Waiting for handshake…</pre></div>
+<div id="diff" hidden><small class="mono">scripts/build_sidecar.py · L45</small><pre class="output"><span class="minus">− args.append("--onefile")</span>
+<span class="add">+ args.append("--onedir")</span></pre>
+<button class="action" id="annotate"><svg aria-hidden="true"><use href="#iSquarePen"/></svg> 对第 45 行提出修改意见</button></div>
+</div></section>
+<section class="pane" id="link">
+<header><div class="tab"><span class="yellow" data-question><svg aria-hidden="true"><use href="#iMessageCircleQuestion"/></svg></span>失败恢复</div><span class="fill"></span><span class="yellow" style="margin-right:9px" id="waiting">等你确认</span></header>
+<div class="feed">
+<button class="assign" data-go="lead"><svg aria-hidden="true"><use href="#iWorkflow"/></svg> 来自协调会话 <svg aria-hidden="true"><use href="#iArrowUpRight"/></svg><span class="fill"></span><span class="mono">perf/prewarm</span></button>
+<p>我会让窗口加载和引擎预热同时开始。预热失败时，是否保留手动重连入口？</p>
+<div class="row question"><button class="btn pri" data-answer="保留手动重连">保留手动重连</button><button class="btn" data-answer="仅自动重试">仅自动重试</button></div>
+<p id="resolved" hidden class="green"></p>
+</div></section>
+<footer><span><svg aria-hidden="true"><use href="#iGitBranch"/></svg> master</span><span>2 个独立工作树</span><span class="fill"></span>离线交互样稿 · 模拟数据<button popovertarget="study"><svg aria-hidden="true"><use href="#iCircleHelp"/></svg> 设计说明</button></footer>
+<section id="study" popover>
+<h2>设计观察 · 三个会话共用一个工作区</h2>
+<p>在 <a href="https://orca.dev/" target="_blank" rel="noopener">Orca 首页演示 <svg aria-hidden="true"><use href="#iArrowUpRight"/></svg></a> 中，协调者在主会话派工，执行者在旁边持续回报。每个会话都有自己的输入区。在审查演示中，用户可以直接在被审阅的界面元素上提问或提出修改。</p>
+<p>这里保留了 MemCanvas 的人工确认和项目记忆。两个代码任务分别使用独立工作树。选择主会话的派工记录可以聚焦对应执行者，点击「来自协调会话」回到任务来源。</p>
+<p>样稿使用固定的已批准案例。可以试试在 Diff 中选中反馈行、向指定会话输入消息、回答重连问题。只有页面内的演示状态会变化，不访问仓库或模型。刷新即可重置。</p>
+<div class="line row"><a href="workbench.html">查看另一版工作树布局 <svg aria-hidden="true"><use href="#iArrowUpRight"/></svg></a><span class="fill"></span><button class="btn" popovertarget="study">关闭</button></div>
+</section>
+<section id="plan" popover><h2>计划 v1 · 已由你确认</h2>
+<p>Codex 在 fix/sidecar 验证运行时打包，Claude Code 在 perf/prewarm 处理连接预热。两项修改可以并行。</p><p>回归任务等待两项合入并验收。届时验证者会拿到合入提交、打包步骤和已确定的重连策略。</p>
+<div class="line row"><a href="workbench.html">前往工作树样稿，从新建协作查看确认流程 <svg aria-hidden="true"><use href="#iArrowUpRight"/></svg></a><span class="fill"></span><button class="btn" popovertarget="plan">关闭</button></div></section>
+<section id="memory" popover><h2>桌面运行时 · v3</h2><p>已采纳的约束　同一窗口只能关联一个引擎实例，重试前检查是否存在存活的旧进程。</p><p>本次任务引用了约束和两个代码入口。本轮的重连选择只记入本次协作记录，尚未成为长期记忆。</p>
+<div class="line row"><a href="workbench.html#mem">查看项目结构 <svg aria-hidden="true"><use href="#iArrowUpRight"/></svg></a><span class="fill"></span><button class="btn" popovertarget="memory">关闭</button></div></section>
+<script>
+const $=s=>document.querySelector(s), all=s=>Array.from(document.querySelectorAll(s));
+const info={lead:['协调 Agent','只读规划','向协调 Agent 补充目标或约束'],pack:['Codex','独立工作树','给 Codex 补充要求'],link:['Claude Code','独立工作树','给 Claude Code 补充要求']};
+function highlight(id){
+  all('.pane').forEach(p=>p.classList.toggle('active',p.id===id));
+  all('.group button').forEach(el=>el.classList.toggle('active',el.dataset.go===id));
+}
+function focusPane(id){
+  highlight(id);
+  const task=$('#'+id);
+  const button=task.querySelector('[data-answer]');
+  if(button&&!$('.question').hidden){button.focus();return}
+  task.querySelector('textarea').focus();
+}
+for(const pane of all('.pane')){
+  const [agent,rights,label]=info[pane.id];
+  const form=document.createElement('form');
+  form.innerHTML=`<button class="attach" type="button" hidden title="移除代码引用">build_sidecar.py · L45 ×</button>
+  <textarea aria-label="${label}" placeholder="${label}" rows="1" maxlength="600" required></textarea>
+  <div class="row"><button type="button" popovertarget="memory" aria-label="查看本轮记忆"><svg aria-hidden="true"><use href="#iLayers"/></svg></button>
+  <span>${rights}</span><span class="fill"></span><span>${agent}</span><button type="submit" disabled aria-label="模拟发送给${agent}" title="模拟发送 · ⌘ Enter"><svg aria-hidden="true"><use href="#iArrowRight"/></svg></button></div>`;
+  pane.append(form);
+  const area=form.querySelector('textarea'),submit=form.querySelector('[type=submit]'),attach=form.querySelector('.attach');
+  area.oninput=()=>submit.disabled=!area.value.trim();
+  area.onkeydown=e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'&&!e.isComposing&&area.value.trim()){e.preventDefault();form.requestSubmit()}};
+  attach.onclick=()=>{attach.hidden=true;area.focus()};
+  form.onsubmit=e=>{
+    e.preventDefault();if(!area.value.trim())return;
+    const msg=document.createElement('p');msg.className='request feedback';msg.textContent=(attach.hidden?'':'build_sidecar.py · L45　')+area.value.trim();
+    const log=pane.querySelector('.feed');log.append(msg);area.value='';attach.hidden=true;submit.disabled=true;log.scrollTop=log.scrollHeight;area.focus();
+  };
+  pane.addEventListener('focusin',()=>highlight(pane.id));
+  pane.addEventListener('pointerdown',()=>highlight(pane.id));
+}
+all('[data-go]').forEach(b=>b.onclick=()=>focusPane(b.dataset.go));
+all('[data-answer]').forEach(b=>b.onclick=()=>{
+  const answer=b.dataset.answer;
+  $('.question').hidden=true;$('#resolved').hidden=false;
+  $('#resolved').textContent='已回复 · '+answer;
+  $('#waiting').textContent='执行中';$('#state').textContent='已回复';$('#attention').hidden=true;$('#toQuestion').hidden=true;
+  all('[data-question]').forEach(el=>{el.className='running';el.replaceChildren()});
+  $('#decision').textContent='你已决定「'+answer+'」。我已把回复交给 Claude Code，并将单实例检查列入回归要求。两项任务继续执行。';
+  $('#lead .feed').scrollTop=$('#lead .feed').scrollHeight;
+  $('#link textarea').focus();
+});
+function showTab(id){
+  for(const key of ['diff','thread','logs'])$('#'+key).hidden=key!==id;
+  all('#pack header button').forEach(b=>b.classList.toggle('blue',b.dataset.panel===id));
+  $('#pack .feed').scrollTop=0;
+}
+showTab('thread');
+all('[data-panel]').forEach(b=>b.onclick=()=>showTab(b.dataset.panel));
+$('#annotate').onclick=()=>{$('#pack .attach').hidden=false;focusPane('pack')};
+$('#search').oninput=e=>{
+ const q=e.target.value.toLowerCase().trim();let found=false;
+ for(const g of all('.group')){g.hidden=!g.textContent.toLowerCase().includes(q);found||=!g.hidden}
+ $('#empty').hidden=found;
+};
+</script>
+</body></html>

@@ -1,0 +1,585 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>MemCanvas · 从画布引用到项目写回</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--bg:#171717;--left:#262626;--right:#1b1b1b;--soft:#222;--hover:#ffffff0e;--active:#ffffff14;--sel:#ffffff20;--edge:#ffffff1a;--line:#ffffff26;--text:#eee;--sub:#c8c8c8;--muted:#a1a1a1;--ink:#191919;--hot:#ffc167;--ok:#69d8aa;--blue:#9acef2;--plum:#d1b1fa;--add:#a4e6bf;--del:#ffb8b8;--gap:clamp(16px,2vw,36px);--l:clamp(224px,20vw,308px);--r:clamp(265px,24.7vw,390px)}
+:root.light{color-scheme:light;--bg:#fff;--left:#f2f2f3;--right:#fafafa;--soft:#f6f6f6;--hover:#00000009;--active:#0000000c;--sel:#00000013;--edge:#00000018;--line:#00000027;--text:#202020;--sub:#393939;--muted:#656565;--ink:#fff;--hot:#975500;--ok:#11734c;--blue:#226490;--plum:#7542a0;--add:#0f6538;--del:#a22a2c}
+body{margin:0;font:14px/1.6 "Inter Variable",Inter,-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--text);background:var(--bg);font-variant-numeric:tabular-nums}
+#app{height:100vh;height:100dvh;display:grid;grid-template-columns:var(--l) minmax(0,1fr) var(--r);grid-template-rows:minmax(0,1fr) 27px;overflow:hidden}
+#app.foldL{--l:0px}#app.foldR{--r:0px}.foldL .left,.foldR .right{display:none}
+:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
+::selection{background:var(--text);color:var(--ink)}
+*{scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+button,textarea,input{font:inherit;color:inherit;background:none;border:0;outline-offset:2px}
+button{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:30px;padding:4px 9px;cursor:pointer;border-radius:6px;line-height:1.4;flex:none;text-align:left}
+button:hover:not(:disabled){background:var(--hover);color:var(--text)}
+button:disabled{opacity:.5;cursor:default}
+button[aria-pressed=true],button.chosen{background:var(--active);color:var(--text)}
+button.primary{background:var(--text);color:var(--ink);font-weight:600;padding:7px 14px;min-height:33px;font-size:13px}
+button.primary:hover:not(:disabled){background:var(--sub);color:var(--ink)}
+button.outline{border:1px solid var(--line);background:var(--soft);font-size:13px;padding:6px 11px}
+.i{width:16px;height:16px;flex:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;fill:none;vertical-align:-3px}
+.dot .i,.small .i,footer .i,.meta .i{width:14px;height:14px}
+h1,h2,h3,b,strong{font-weight:580}h1,h2,h3,p{margin:0}h1{font-size:18px;letter-spacing:-.25px}h2{font-size:15px}h3{font-size:14px}
+p{line-height:1.78;overflow-wrap:anywhere}
+input,textarea{min-width:0;caret-color:var(--text);resize:vertical}input::placeholder,textarea::placeholder{color:var(--muted)}
+small,.small,.meta,summary{font-size:12px;color:var(--muted)}.meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+code,kbd,pre{font:12px/1.7 'JetBrains Mono',ui-monospace,SFMono-Regular,monospace;overflow-wrap:anywhere;white-space:pre-wrap}code,kbd{padding:1px 5px;border-radius:4px;background:var(--active);color:var(--sub)}
+kbd{font-family:inherit;font-size:11px;border:1px solid var(--edge);background:transparent}
+.dim{color:var(--muted)}.sub{color:var(--sub)}.ok{color:var(--ok)}.hot{color:var(--hot)}.blue{color:var(--blue)}.plum{color:var(--plum)}
+.fill{flex:1;min-width:0}.one{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}.row,.bar,footer,.actions,.person,.pick,.entry{display:flex;align-items:center;gap:9px}
+.actions{gap:7px;flex-wrap:wrap;margin-top:15px}.col,aside,main{display:flex;flex-direction:column;min-height:0;min-width:0}
+.left{grid-column:1;grid-row:1;background:var(--left);border-right:1px solid var(--line)}
+main{grid-column:2;grid-row:1;container-type:inline-size}
+.right{grid-column:3;grid-row:1;background:var(--right);border-left:1px solid var(--edge)}
+.bar{height:44px;flex:none;border-bottom:1px solid var(--edge);padding:0 12px;gap:4px}
+.bar button{color:var(--muted)}.bar .sq,.sq{width:30px;padding:4px;justify-content:center}
+.scroller{min-height:0;overflow:auto;flex:1;overscroll-behavior:contain}
+.left .scroller{padding:9px 10px}.left .bar{border:0;padding:0 14px}
+.brand{font-size:15px;letter-spacing:-.35px}.brand .i{width:20px;height:20px}
+.nav{font-size:13px;justify-content:flex-start;min-height:34px;width:100%;gap:10px;color:var(--sub);margin:1px 0}.nav .i{color:var(--muted)}
+.nav .hot .i{color:var(--hot)}.nav .ok .i{color:var(--ok)}.nav b{font-weight:500}
+.search{margin-bottom:10px;color:var(--muted);background:var(--active)}
+.heading{margin:24px 9px 8px;color:var(--muted);font-weight:550;font-size:12px}
+.avatar{width:36px;height:36px;flex:none;border-radius:9px;display:inline-block;overflow:hidden}.avatar svg{display:block;width:100%}.avatar.tiny{width:19px;height:19px;border-radius:5px}.avatar.mid{width:26px;height:26px;border-radius:6px}
+.bot{padding:10px;background:var(--active);border-radius:9px;border:1px solid var(--edge);margin-bottom:6px}.bot b{font-weight:600;font-size:14px}.bot small{display:block;margin-top:3px}
+.child{padding-left:22px}.child .i{width:15px}.push{margin-top:auto}.footbox{border-top:1px solid var(--edge);padding:9px 10px}.footbox .row{padding:4px 8px}
+.tagline{display:flex;gap:5px;align-items:center;margin:14px 4px 0;font-size:12px;color:var(--muted)}
+.tabs{padding:0;gap:0}.tabstrip{display:flex;flex:1;min-width:0;overflow:auto;height:100%;scrollbar-width:none}
+.tabwrap{height:100%;display:flex;position:relative;align-items:center;flex:none;min-width:112px;padding:0 5px;border-right:1px solid var(--edge);gap:4px}
+.tabwrap.active{background:var(--hover);box-shadow:inset 0 -2px var(--text)}
+.tabwrap .tab{flex:1;height:100%;border-radius:0;justify-content:flex-start;min-height:30px;font-size:13px}
+.tabwrap.active .tab{color:var(--text)}.tabwrap .close{min-height:21px;width:21px;padding:0}.close .i{width:13px;height:13px}
+.tabwrap .tab:hover:not(:disabled){background:transparent}.tabs>.sq{margin-inline:5px}
+.backline{height:44px;padding:0 calc(var(--gap) - 5px);border-bottom:1px solid var(--edge);font-size:12px;flex:none;gap:6px;color:var(--muted)}
+.backline button{padding:4px 6px;color:var(--sub)}.backline .i{width:14px}
+.right .bar{padding:0 10px;gap:3px}.right .bar button{font-size:13px;padding:6px 8px}.right .scroller{padding:20px clamp(13px,1.4vw,24px)}
+.right .who{font-size:16px;line-height:1.35}.right .who small{display:block;margin-top:2px}
+.right h2{font-size:15px;line-height:1.55;margin:6px 0 3px}
+.right section{border-bottom:1px solid var(--edge);padding-bottom:17px;margin:20px 0 0}
+.right section:last-child{border:none}
+.right .heading{margin:0 0 9px}.right .nav{margin:2px 0;width:100%;padding:9px 6px;font-size:13px;gap:8px}
+.right .nav small{font-size:12px;flex:none}
+.notice{border-radius:8px;background:var(--hover);padding:12px 13px;margin-top:15px}
+.notice p{font-size:13px;color:var(--sub);margin:6px 0}.notice button{padding:3px 0;min-height:24px;font-size:13px;font-weight:550}
+.notice button:hover:not(:disabled){background:none;text-decoration:underline;text-underline-offset:4px}
+.link{padding:3px 5px;color:var(--sub);font-size:13px}
+footer{grid-column:1/-1;grid-row:2;border-top:1px solid var(--edge);padding:0 12px;gap:14px;background:var(--right);font-size:11.5px;color:var(--muted)}
+footer button{font-size:11.5px;padding:0 4px;min-height:23px}
+.pad{padding:23px var(--gap) 30px;margin-inline:auto;width:100%;max-width:870px}
+.me{max-width:84%;align-self:flex-end;padding:12px 16px;border-radius:15px;background:var(--active);font-size:14px;margin:0 0 23px auto;white-space:pre-wrap;overflow-wrap:anywhere;width:fit-content}
+.person{margin:19px 0 10px}.person small{margin-left:3px}
+.story p,.desc{font-size:14px;color:var(--sub);line-height:1.82}
+.story .desc{color:var(--muted);font-size:13px}.story{padding-bottom:24px}
+.ref{display:inline-flex;gap:6px;align-items:center;padding:4px 8px;border-radius:6px;background:var(--active);font-size:12px;min-height:25px}.ref .i{width:14px;height:14px}
+.msg{margin:14px 0 0;border-top:1px solid var(--edge);padding:14px 0 0}.entry{padding:13px 0;align-items:flex-start;border-bottom:1px solid var(--edge);gap:12px}.entry .meta{margin-top:3px}.entry b{font-size:14px}
+.entry>.i,.entry>.dot{margin-top:4px}.entry .link{align-self:center}
+.dock{border-top:1px solid var(--edge);padding:13px var(--gap);background:var(--bg);flex:none;gap:9px;flex-wrap:wrap}
+.compose{margin:0 calc(var(--gap) - 5px) 13px;border:1px solid var(--line);background:var(--soft);border-radius:15px;padding:10px 13px;flex:none}.compose:focus-within{border-color:var(--muted)}
+.compose textarea{width:100%;height:47px;padding:1px 3px;resize:none;outline:none}.compose .sq{border-radius:50%}.compose .send{background:var(--text);color:var(--ink)}.compose .send:hover:not(:disabled){color:var(--ink);background:var(--sub)}
+.bubble{font-size:13px;background:var(--soft);padding:9px 12px;overflow-wrap:anywhere;border-radius:10px;margin:10px 0}
+summary{cursor:pointer;padding:5px 0}
+.graph{position:relative;height:280px;margin:18px 0;isolation:isolate;background:radial-gradient(var(--line) .8px,transparent 1px) center/19px 19px;border-block:1px solid var(--edge)}
+.graph>svg{position:absolute;inset:0;width:100%;height:100%;z-index:-1;stroke:var(--muted);opacity:.66;fill:none}
+.node{position:absolute;transform:translate(-50%,-50%);top:72%;width:43%;max-width:242px;display:flex;flex-direction:column;align-items:stretch;gap:7px;background:var(--soft);padding:12px 14px;border:1px solid var(--line);border-radius:10px;box-shadow:0 3px 8px #00000012}.node:hover:not(:disabled){background:var(--bg);border-color:var(--muted)}
+.node[aria-pressed=true]{background:var(--soft);border-color:var(--text)}.node b{font-size:14px;font-weight:550}
+.node .meta{font-size:12px}.node .meta .i{width:15px;height:15px}.node.top{top:22%;left:50%}.node.n0{left:25%}.node.n1{left:75%}
+.extract{display:flex;gap:12px;padding:11px 0 14px;align-items:flex-start}.extract+.extract{border-top:1px solid var(--edge)}
+.extract p{font-size:13px;color:var(--sub);margin-top:4px}.extract>.i{margin-top:4px}
+.check{width:17px;height:17px;display:flex;align-items:center;justify-content:center;border:1px solid var(--line);border-radius:5px}
+.check.on{color:var(--ink);background:var(--text)}
+.check .i{stroke-width:2.4}.plate{border:1px solid var(--line);border-radius:10px;margin:15px 0 8px;padding:15px 17px;background:var(--right)}
+.field{display:block;width:100%;background:var(--soft);border:1px solid var(--line);border-radius:7px;padding:9px 11px;margin:6px 0 12px;line-height:1.7;font-size:14px}
+input[type=checkbox]{accent-color:var(--text)}.pick{font-size:13px;margin:10px 0}
+.duo{display:grid;grid-template-columns:1fr 1fr;min-height:100%}.duo>div{padding:18px;min-width:0}.duo>div+div{border-left:1px solid var(--line)}.duo p{font-size:13px}
+pre{border-radius:7px;background:var(--soft);padding:12px 14px}
+.diff{margin:16px 0;border:1px solid var(--edge);border-radius:8px;overflow:hidden}.diff>div{padding:6px 10px;font-size:12px}.diff .ln{width:32px;display:inline-block;text-align:right;margin-right:14px;color:var(--muted)}
+.diff code{background:transparent;padding:0;color:inherit}.file{background:var(--soft);color:var(--sub)}
+del,ins{text-decoration:none;display:block;border-radius:6px;padding:9px 12px;margin:8px 0;overflow-wrap:anywhere}
+.del,del{background:#d349491c;color:var(--del)}.add,ins{background:#3fbd7919;color:var(--add)}
+dialog{background:var(--soft);color:var(--text);border:1px solid var(--line);border-radius:13px;box-shadow:0 15px 56px #0003;width:min(480px,93vw);padding:18px}dialog::backdrop{background:#0007}
+dialog .nav{min-height:38px}#toast{position:fixed;left:50%;bottom:45px;transform:translateX(-50%);background:var(--text);color:var(--ink);padding:8px 15px;border-radius:8px;font-size:13px;pointer-events:none;box-shadow:0 4px 16px #0002;z-index:5}#toast:empty{display:none}
+@keyframes reveal{from{opacity:.65;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+@media(prefers-reduced-motion:no-preference){.enter{animation:reveal .16s cubic-bezier(.16,1,.3,1)}}
+@container(max-width:650px){.duo>div{padding:14px 12px}.duo .msg{margin-top:9px;padding-top:9px}.duo .tagline{margin-top:7px}.duo .actions{margin-top:8px}.duo pre{margin:7px 0}.duo p{line-height:1.55}.duo .ref{font-size:11px}.duo .row{gap:5px;flex-wrap:wrap}.duo pre{font-size:11px;padding:10px}.duo h2{font-size:14px}.duo .primary{padding-inline:10px}.tabwrap{min-width:0;padding:0 2px;gap:0}.tabwrap .tab{padding-inline:6px;font-size:12px;gap:4px}.tabwrap .close{width:19px}.tabwrap .i{width:14px}.tabs>.sq{margin-inline:2px}.node{padding:10px;gap:5px;width:46%}.entry .link{padding:3px}.graph{height:248px}.dock{gap:6px}.pad{padding-top:16px}.entry{gap:8px}}
+@media(max-width:1150px){:root{--l:202px;--r:249px;--gap:16px}.right .bar{gap:1px;padding:0 6px}.right .bar button{padding-inline:5px;gap:5px}.right .nav{font-size:12px}.left .bar{padding:0 7px}.right .nav small{font-size:11px}.left .nav{min-height:30px}.left .bot{min-height:54px}.footbox{padding-block:3px}.child{padding-left:13px}.bar .sq{width:26px}.nav{gap:7px}.heading{margin-top:15px}}
+@media(max-width:940px){:root{--l:200px;--r:0px}.right{display:none}.showR .right{display:flex;position:fixed;right:0;top:0;bottom:27px;width:min(305px,90vw);z-index:3;box-shadow:-5px 0 24px #0003}}
+@media(max-width:660px){:root{--l:0px;--gap:13px}.left{display:none}.showL .left{display:flex;position:fixed;left:0;top:0;bottom:27px;width:min(260px,86vw);z-index:3;box-shadow:4px 0 17px #0004}.node b{font-size:12px}footer .optional{display:none}.graph{height:218px}.me{max-width:96%}.dock .fill{flex-basis:100%}.tabwrap{min-width:90px}.backline{gap:2px}}
+@container(max-width:510px){.duo{display:block}.duo>div+div{border-left:none;border-top:1px solid var(--edge)}}
+.tabwrap:first-child{position:sticky;left:0;z-index:1;background:var(--bg)}
+.node.revised{border-color:var(--ok)}
+.node.revised b{color:var(--ok)}
+.graph.linked{height:338px}.graph.linked .node.top{top:17%}.graph.linked .node.n0,.graph.linked .node.n1{top:57%}.graph .evidence{top:87%;left:50%;border-color:var(--ok);width:55%;max-width:280px;flex-direction:row;align-items:center;gap:8px;padding:10px}
+@container(max-width:650px){.graph.linked{height:316px}}
+@container(max-width:425px){.graph .node b{font-size:12px}.graph.linked .evidence{width:74%}}
+</style>
+<body>
+<div id="app"></div><dialog id="pop"></dialog><div id="toast" role="status"></div>
+
+<!--
+ISC License
+
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2022.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+-->
+<svg aria-hidden="true" style="position:absolute;width:0;height:0" xmlns="http://www.w3.org/2000/svg"><symbol id="iPanelLeft" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M9 3v18"></path></symbol>
+<symbol id="iPanelRight" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M15 3v18"></path></symbol>
+<symbol id="iArrowLeft" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7"></path><path d="M19 12H5"></path></symbol>
+<symbol id="iArrowRight" viewBox="0 0 24 24"><path d="M5 12h14"></path><path d="m12 5 7 7-7 7"></path></symbol>
+<symbol id="iSearch" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"></path><circle cx="11" cy="11" r="8"></circle></symbol>
+<symbol id="iX" viewBox="0 0 24 24"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></symbol>
+<symbol id="iPlus" viewBox="0 0 24 24"><path d="M5 12h14"></path><path d="M12 5v14"></path></symbol>
+<symbol id="iCheck" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"></path></symbol>
+<symbol id="iCheckCheck" viewBox="0 0 24 24"><path d="M18 6 7 17l-5-5"></path><path d="m22 10-7.5 7.5L13 16"></path></symbol>
+<symbol id="iClock3" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16.5 12"></polyline></symbol>
+<symbol id="iHistory" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path><path d="M12 7v5l4 2"></path></symbol>
+<symbol id="iFileCode2" viewBox="0 0 24 24"><path d="M4 22h14a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v4"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="m5 12-3 3 3 3"></path><path d="m9 18 3-3-3-3"></path></symbol>
+<symbol id="iLayers" viewBox="0 0 24 24"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"></path><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"></path><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"></path></symbol>
+<symbol id="iNetwork" viewBox="0 0 24 24"><rect x="16" y="16" width="6" height="6" rx="1"></rect><rect x="2" y="16" width="6" height="6" rx="1"></rect><rect x="9" y="2" width="6" height="6" rx="1"></rect><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"></path><path d="M12 12V8"></path></symbol>
+<symbol id="iMessagesSquare" viewBox="0 0 24 24"><path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"></path><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"></path></symbol>
+<symbol id="iMessageSquare" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></symbol>
+<symbol id="iGitFork" viewBox="0 0 24 24"><circle cx="12" cy="18" r="3"></circle><circle cx="6" cy="6" r="3"></circle><circle cx="18" cy="6" r="3"></circle><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"></path><path d="M12 12v3"></path></symbol>
+<symbol id="iGitBranch" viewBox="0 0 24 24"><line x1="6" x2="6" y1="3" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></symbol>
+<symbol id="iGitCommitHorizontal" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"></circle><line x1="3" x2="9" y1="12" y2="12"></line><line x1="15" x2="21" y1="12" y2="12"></line></symbol>
+<symbol id="iGitPullRequest" viewBox="0 0 24 24"><circle cx="18" cy="18" r="3"></circle><circle cx="6" cy="6" r="3"></circle><path d="M13 6h3a2 2 0 0 1 2 2v7"></path><line x1="6" x2="6" y1="9" y2="21"></line></symbol>
+<symbol id="iGitMerge" viewBox="0 0 24 24"><circle cx="18" cy="18" r="3"></circle><circle cx="6" cy="6" r="3"></circle><path d="M6 21V9a9 9 0 0 0 9 9"></path></symbol>
+<symbol id="iChevronDown" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"></path></symbol>
+<symbol id="iChevronRight" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"></path></symbol>
+<symbol id="iChevronLeft" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"></path></symbol>
+<symbol id="iArrowUpRight" viewBox="0 0 24 24"><path d="M7 7h10v10"></path><path d="M7 17 17 7"></path></symbol>
+<symbol id="iClipboardCheck" viewBox="0 0 24 24"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"></rect><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path><path d="m9 14 2 2 4-4"></path></symbol>
+<symbol id="iCircleCheck" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="m9 12 2 2 4-4"></path></symbol>
+<symbol id="iCircleDashed" viewBox="0 0 24 24"><path d="M10.1 2.182a10 10 0 0 1 3.8 0"></path><path d="M13.9 21.818a10 10 0 0 1-3.8 0"></path><path d="M17.609 3.721a10 10 0 0 1 2.69 2.7"></path><path d="M2.182 13.9a10 10 0 0 1 0-3.8"></path><path d="M20.279 17.609a10 10 0 0 1-2.7 2.69"></path><path d="M21.818 10.1a10 10 0 0 1 0 3.8"></path><path d="M3.721 6.391a10 10 0 0 1 2.7-2.69"></path><path d="M6.391 20.279a10 10 0 0 1-2.69-2.7"></path></symbol>
+<symbol id="iCircleDot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><circle cx="12" cy="12" r="1"></circle></symbol>
+<symbol id="iSettings2" viewBox="0 0 24 24"><path d="M20 7h-9"></path><path d="M14 17H5"></path><circle cx="17" cy="17" r="3"></circle><circle cx="7" cy="7" r="3"></circle></symbol>
+<symbol id="iPencil" viewBox="0 0 24 24"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"></path><path d="m15 5 4 4"></path></symbol>
+<symbol id="iFileText" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="M10 9H8"></path><path d="M16 13H8"></path><path d="M16 17H8"></path></symbol>
+<symbol id="iBookOpen" viewBox="0 0 24 24"><path d="M12 7v14"></path><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"></path></symbol>
+<symbol id="iSun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path></symbol>
+<symbol id="iMoon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path></symbol>
+<symbol id="iRefreshCw" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path><path d="M21 3v5h-5"></path><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path><path d="M8 16H3v5"></path></symbol>
+<symbol id="iCornerDownLeft" viewBox="0 0 24 24"><path d="M20 4v7a4 4 0 0 1-4 4H4"></path><path d="m9 10-5 5 5 5"></path></symbol>
+<symbol id="iArrowUp" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7"></path><path d="M12 19V5"></path></symbol>
+<symbol id="iColumns2" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M12 3v18"></path></symbol>
+<symbol id="iShieldCheck" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"></path><path d="m9 12 2 2 4-4"></path></symbol>
+<symbol id="iCircleAlert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><line x1="12" x2="12" y1="8" y2="12"></line><line x1="12" x2="12.01" y1="16" y2="16"></line></symbol>
+<symbol id="iSquareTerminal" viewBox="0 0 24 24"><path d="m7 11 2-2-2-2"></path><path d="M11 13h4"></path><rect width="18" height="18" x="3" y="3" rx="2" ry="2"></rect></symbol>
+<symbol id="iEye" viewBox="0 0 24 24"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"></path><circle cx="12" cy="12" r="3"></circle></symbol>
+<symbol id="iScanText" viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h2"></path><path d="M17 3h2a2 2 0 0 1 2 2v2"></path><path d="M21 17v2a2 2 0 0 1-2 2h-2"></path><path d="M7 21H5a2 2 0 0 1-2-2v-2"></path><path d="M7 8h8"></path><path d="M7 12h10"></path><path d="M7 16h6"></path></symbol>
+<symbol id="iBox" viewBox="0 0 24 24"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path><path d="m3.3 7 8.7 5 8.7-5"></path><path d="M12 22V12"></path></symbol>
+<symbol id="iBraces" viewBox="0 0 24 24"><path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1"></path><path d="M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1"></path></symbol>
+<symbol id="iLibrary" viewBox="0 0 24 24"><path d="m16 6 4 14"></path><path d="M12 6v14"></path><path d="M8 8v12"></path><path d="M4 4v16"></path></symbol>
+<symbol id="iRows3" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M21 9H3"></path><path d="M21 15H3"></path></symbol>
+<symbol id="iInbox" viewBox="0 0 24 24"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"></polyline><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path></symbol>
+<symbol id="iWorkflow" viewBox="0 0 24 24"><rect width="8" height="8" x="3" y="3" rx="2"></rect><path d="M7 11v4a2 2 0 0 0 2 2h4"></path><rect width="8" height="8" x="13" y="13" rx="2"></rect></symbol>
+<symbol id="iArchive" viewBox="0 0 24 24"><rect width="20" height="5" x="2" y="3" rx="1"></rect><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"></path><path d="M10 12h4"></path></symbol>
+<symbol id="iCircle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle></symbol>
+<symbol id="iPlay" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3"></polygon></symbol>
+<symbol id="iRotateCcw" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path></symbol>
+<symbol id="iPanelTop" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M3 9h18"></path></symbol>
+<symbol id="iArrowDownToLine" viewBox="0 0 24 24"><path d="M12 17V3"></path><path d="m6 11 6 6 6-6"></path><path d="M19 21H5"></path></symbol>
+<symbol id="iUndo2" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"></path><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"></path></symbol>
+<symbol id="iGitCompareArrows" viewBox="0 0 24 24"><circle cx="5" cy="6" r="3"></circle><path d="M12 6h5a2 2 0 0 1 2 2v7"></path><path d="m15 9-3-3 3-3"></path><circle cx="19" cy="18" r="3"></circle><path d="M12 18H7a2 2 0 0 1-2-2V9"></path><path d="m9 15 3 3-3 3"></path></symbol>
+<symbol id="iLink2" viewBox="0 0 24 24"><path d="M9 17H7A5 5 0 0 1 7 7h2"></path><path d="M15 7h2a5 5 0 1 1 0 10h-2"></path><line x1="8" x2="16" y1="12" y2="12"></line></symbol>
+<symbol id="iSparkles" viewBox="0 0 24 24"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"></path><path d="M20 3v4"></path><path d="M22 5h-4"></path><path d="M4 17v2"></path><path d="M5 18H3"></path></symbol>
+<symbol id="iCirclePause" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><line x1="10" x2="10" y1="15" y2="9"></line><line x1="14" x2="14" y1="15" y2="9"></line></symbol>
+<symbol id="iListChecks" viewBox="0 0 24 24"><path d="m3 17 2 2 4-4"></path><path d="m3 7 2 2 4-4"></path><path d="M13 6h8"></path><path d="M13 12h8"></path><path d="M13 18h8"></path></symbol>
+<symbol id="iListTree" viewBox="0 0 24 24"><path d="M21 12h-8"></path><path d="M21 6H8"></path><path d="M21 18h-8"></path><path d="M3 6v4c0 1.1.9 2 2 2h3"></path><path d="M3 10v6c0 1.1.9 2 2 2h3"></path></symbol>
+<symbol id="iEllipsis" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle></symbol>
+<symbol id="iTriangleAlert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"></path><path d="M12 9v4"></path><path d="M12 17h.01"></path></symbol>
+<symbol id="iDatabase" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M3 5V19A9 3 0 0 0 21 19V5"></path><path d="M3 12A9 3 0 0 0 21 12"></path></symbol>
+<symbol id="iMaximize2" viewBox="0 0 24 24"><path d="M15 3h6v6"></path><path d="m21 3-7 7"></path><path d="m3 21 7-7"></path><path d="M9 21H3v-6"></path></symbol>
+<symbol id="iMinimize2" viewBox="0 0 24 24"><path d="m14 10 7-7"></path><path d="M20 10h-6V4"></path><path d="m3 21 7-7"></path><path d="M4 14h6v6"></path></symbol>
+<symbol id="iBookmark" viewBox="0 0 24 24"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"></path></symbol>
+<symbol id="iFolderGit2" viewBox="0 0 24 24"><path d="M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5"></path><circle cx="13" cy="12" r="2"></circle><path d="M18 19c-2.8 0-5-2.2-5-5v8"></path><circle cx="20" cy="19" r="2"></circle></symbol>
+<symbol id="iUnlink" viewBox="0 0 24 24"><path d="m18.84 12.25 1.72-1.71h-.02a5.004 5.004 0 0 0-.12-7.07 5.006 5.006 0 0 0-6.95 0l-1.72 1.71"></path><path d="m5.17 11.75-1.71 1.71a5.004 5.004 0 0 0 .12 7.07 5.006 5.006 0 0 0 6.95 0l1.71-1.71"></path><line x1="8" x2="8" y1="2" y2="5"></line><line x1="2" x2="5" y1="8" y2="8"></line><line x1="16" x2="16" y1="19" y2="22"></line><line x1="19" x2="22" y1="16" y2="16"></line></symbol>
+<symbol id="iCircleHelp" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><path d="M12 17h.01"></path></symbol>
+<symbol id="iChevronUp" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"></path></symbol>
+<symbol id="iTextQuote" viewBox="0 0 24 24"><path d="M17 6H3"></path><path d="M21 12H8"></path><path d="M21 18H8"></path><path d="M3 12v6"></path></symbol>
+<symbol id="iCompass" viewBox="0 0 24 24"><path d="m16.24 7.76-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z"></path><circle cx="12" cy="12" r="10"></circle></symbol>
+<symbol id="iArrowDownRight" viewBox="0 0 24 24"><path d="m7 7 10 10"></path><path d="M17 7v10H7"></path></symbol>
+<symbol id="iFolderClosed" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path><path d="M2 10h20"></path></symbol>
+<symbol id="iCpu" viewBox="0 0 24 24"><path d="M12 20v2"></path><path d="M12 2v2"></path><path d="M17 20v2"></path><path d="M17 2v2"></path><path d="M2 12h2"></path><path d="M2 17h2"></path><path d="M2 7h2"></path><path d="M20 12h2"></path><path d="M20 17h2"></path><path d="M20 7h2"></path><path d="M7 20v2"></path><path d="M7 2v2"></path><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="8" y="8" width="8" height="8" rx="1"></rect></symbol>
+<symbol id="iMoveUpRight" viewBox="0 0 24 24"><path d="M13 5H19V11"></path><path d="M19 5L5 19"></path></symbol>
+<symbol id="iHash" viewBox="0 0 24 24"><line x1="4" x2="20" y1="9" y2="9"></line><line x1="4" x2="20" y1="15" y2="15"></line><line x1="10" x2="8" y1="3" y2="21"></line><line x1="16" x2="14" y1="3" y2="21"></line></symbol></svg>
+<script>
+const $=sel=>document.querySelector(sel)
+const root=$('#app'), pop=$('#pop')
+const ico=n=>`<svg class="i" aria-hidden="true"><use href="#i${n}"/></svg>`
+const escapeText=x=>String(x).replace(/[&<>"']/g,v=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[v])
+const avatar=(size="")=>`<span class="avatar ${size}"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+<rect width="48" height="48" fill="#b9dff8"/><path fill="#15324a" d="M-1 48Q0 37 7 28C5 15 11 8 20 7Q38 4 40 23L41 30Q47 35 49 49Z"/>
+<path fill="#fff7df" d="M9 49Q8 41 16 34C8 30 9 15 18 15Q22 15 26 20Q30 13 35 16C42 19 41 29 36 33Q43 42 41 49Z"/>
+<g fill="#183853"><ellipse cx="18" cy="24" rx="1.65" ry="2.2"/><ellipse cx="34" cy="24" rx="1.65" ry="2.2"/></g>
+<path fill="#ffb02a" d="M22 28Q26 24 30 28Q26 33 22 28"/><path fill="#15324a" d="M5 34Q21 32 14 44L11 49H2"/>
+</svg></span>`
+const button=(key,html,cls='',off=false)=>`<button data-do="${key}" class="${cls}" ${off?'disabled':''}>${html}</button>`
+const icon=(key,g,label,cls="sq")=>`<button title="${label}" aria-label="${label}" data-do="${key}" class="${cls}">${ico(g)}</button>`
+const nav=(key,g,title,suffix='',active=false,cls='')=>button(key,ico(g)+`<span class="fill one">${title}</span>${suffix?`<small>${suffix}</small>`:''}`,`nav ${active?'chosen':''} ${cls}`)
+const dot=(state)=>`<span class="dot ${state===2?'ok':state===1?'hot':'dim'}">${ico(['CircleDashed','CircleDot','CircleCheck'][state])}</span>`
+const names={chat:"Scout",map:"项目画布",split:"并排执行",git:"Git 差异",write:"写回审查"}
+const symbols={map:"Network",split:"Columns2",git:"GitBranch",write:"BookOpen"}
+const goal="让 Bot 主页先接受输入，再加载 Git 状态。用慢仓库验证，保留失败提示。"
+const previous="进入 Bot 主页时，等待 Git 状态返回，再开放输入框。"
+const fresh="Bot 主页可先输入。Git 状态在后台刷新，失败时保留重试入口，不阻塞对话。"
+const nodeNames=["输入框就绪条件","Git 失败处理","桌面启动"]
+const people=["调整首屏加载","模拟慢仓库","复核合入结果"]
+const stateName=["引用项目记忆","核对起草范围","确认分工","处理执行请求","审查代码","验收改动","复核结果","审查记忆","已完成"]
+const start=(phase=0)=>({
+ page:phase===0?'map':phase===4?'git':phase===7?'write':'chat',phase,selected:[0,1],refs:phase>0?[0,1]:[],
+ right:'task',history:[],tabs:['chat','map',...(phase>=3?['split']:[]),...(phase>=4?['git']:[]),...(phase>=7?['write']:[])],
+ chat:'',sent:[],goal,commit:'perf: 首屏不再等待 Git 状态',proposed:fresh,extra:'保留 Git 状态失败时的重试入口。',
+ next:'',mode:'evidence',step:phase>=5?3:0,acceptedB:phase>=6,granted:phase>=4,refused:false,ver:12,
+ conflict:false,settled:'',draft:'',proof:false,taskNote:'',picked:0,foldedL:false,foldedR:false,
+ overlayL:false,overlayR:false,more:false,positions:{},snooze:false,didUpdate:false
+})
+let t=start(), origin, last, light=false, timer
+const txt=x=>escapeText(x)
+function toast(line){$('#toast').innerText=line;clearTimeout(timer);timer=setTimeout(()=>$('#toast').innerText='',2300)}
+function state(){return t.phase===7&&t.snooze?"记忆已延后":stateName[t.phase]}
+function save(){const area=$('#scroll');if(area)t.positions[area.dataset.view]=area.scrollTop}
+function jump(page,back=false,anchor){
+ if(page!==t.page){
+   if(!back)t.history.push({page:t.page,key:anchor||last})
+   if(!t.tabs.includes(page))t.tabs.push(page)
+   t.page=page
+ }
+ t.overlayL=t.overlayR=false
+ paint()
+}
+function back(){
+ const dest=t.history.pop()||{page:'chat',key:'chat'}
+ jump(dest.page,true)
+ if(dest.key)root.querySelector(`[data-do="${dest.key}"]`)?.focus({preventScroll:true})
+}
+function closeTab(page){
+ t.tabs=t.tabs.filter(k=>k!==page);t.history=t.history.filter(d=>d.page!==page)
+ if(page===t.page)back();else paint()
+}
+function phase(n,where='chat'){
+ t.phase=n;t.positions[where]=0
+ if(t.page!==where)jump(where);else paint()
+ $('#scroll').scrollTop=0
+}
+const ver=()=>t.didUpdate?t.ver-1:t.ver
+function ref(index,old=false){
+ return button('map',`<span class="${index===0?'plum':index===1?'blue':'ok'}">${ico(['Bookmark','ShieldCheck','Box'][index])}</span>${nodeNames[index]} <span class="dim">v${old?12:t.ver}</span>`,'ref')
+}
+function label(i){
+ const p=t.phase
+ if(p<3)return ['确认后启动','确认后启动','依赖 A、B'][i]
+ if(i===0)return p===3?(t.refused?'已拒绝':'待批准'):p===4?'待审查':p===5&&!t.didA?'待验收':'已验收'
+ if(i===1)return t.acceptedB?'已验收':'待验收'
+ return p<6?'排队中':p===6?'待验收':'已验收'
+}
+function signal(i){return label(i)==='已验收'?2:label(i).startsWith("待")?1:0}
+function status(i){return `<span class="${signal(i)===1?'hot':signal(i)===2?'ok':'dim'} small">${label(i)}</span>`}
+function rail(){
+ return `<aside class="left" aria-label="项目导航"><div class="bar"><div class="brand row fill">${ico('Layers')}<strong>MemCanvas</strong></div>${icon('left','PanelLeft','收起项目栏')}${icon('back','ArrowLeft','返回上一位置')}</div>
+ <div class="scroller">${button("find",ico("Search")+'<span class="fill">搜索任务和记忆</span><kbd>⌘ K</kbd>',"nav search")}
+ ${nav("focus","ListChecks","我的任务","1")}${nav("pending","Inbox","待处理",t.phase===8||t.snooze?'0':(t.phase>=3&&t.phase<=5&&!t.refused&&!t.acceptedB&&!t.didA?'2':'1'))}
+ <div class="heading row">${ico('ChevronDown')} Bots</div>
+ ${button("chat",avatar()+`<div class="fill"><b>Scout</b><small>项目协调者</small></div>${dot(t.phase===8?2:1)}`,'nav bot')}
+ ${nav("chat","MessagesSquare","主对话","",t.page==='chat','child')}
+ ${t.phase>=3?people.map((n,i)=>button('item'+i,`${dot(signal(i))}<span class="one fill">${n}</span><small>${i===2?"复核":"Codex"}</small>`,'nav child '+(t.page==='split'&&t.picked===i?'chosen':''))).join(''):''}
+ <div class="heading row">${ico('ChevronDown')} 项目资源</div>
+ ${nav("map","Network","记忆画布",'v'+t.ver,t.page==='map')}
+ ${nav("git","FolderGit2","文件与 Git",t.phase>=4&&t.phase<5?"1":"",t.page==='git')}
+ ${t.phase>=7?nav("write","BookOpen","记忆审查",t.phase===7?"1":"",t.page==='write'):''}
+ </div><div class="footbox">${button("project",ico("FolderClosed")+'<b class="fill">MemCanvas</b>'+ico("ChevronDown"),'nav')}
+ <div class="row"><span class="fill meta">${ico('GitBranch')} main</span>${icon("settings","Settings2","原型场景")}${icon("theme",light?"Moon":"Sun","切换明暗主题")}</div></div></aside>`
+}
+function heading(){
+ return `<div class="bar tabs">${t.foldedL||innerWidth<=660?icon("left","PanelLeft","展开项目栏"):""}<div class="tabstrip" role="navigation" aria-label="任务标签">${t.tabs.map(k=>
+ `<div class="tabwrap ${k===t.page?'active':''}"><button class="tab" data-do="${k}" ${k===t.page?'aria-current="page"':''}>${k==='chat'?avatar("tiny"):ico(symbols[k])}${names[k]}</button>${k==='chat'?'':icon('close-'+k,'X','关闭'+names[k],'close')}</div>`).join('')}</div>
+ ${t.phase>=3&&!t.tabs.includes('split')?icon('split','Columns2','并排查看'):""}${t.foldedR||innerWidth<=940?icon("right","PanelRight","展开任务栏"):""}</div>
+ <div class="row backline">${t.page!=='chat'?button("chat",ico("ArrowLeft")+"原对话")+'<span>／</span>':""}<span class="one fill">#41　优化桌面启动</span><span class="row ${t.phase===8?'ok':'hot'}">${dot(t.phase===8?2:1)}${state()}</span></div>`
+}
+const hints=[
+ ["从画布选取项目记忆","只会带入选中的内容，引用后仍可调整。","查看画布","map"],
+ ["确认发送范围","检查 Scout 可以读取哪些记忆。","核对引用","chat"],
+ ["确认后才会开始","A、B 并行，C 等待两项完成。","审阅分工","chat"],
+ ["文件改动需要批准","A 请求修改 1 个文件。B 已交付基线。","查看请求","chat"],
+ ["检查 A 的改动","审查工作树差异，合入后单独验收。","打开差异","git"],
+ ["合入完成","需要验收 A 和 B 才能交给 C。","回到验收","chat"],
+ ["C 已完成复核","检查慢仓库中的验证结果。","查看结果","chat"],
+ ["1 条记忆待审查","核对写入位置，保留原记录及依据。","审查写回","write"],
+ ["任务已验收","可在画布回查来源或引用到下次任务。","回到画布","map"]]
+function right(){
+ let [title,body,link,dest]=hints[t.phase]
+ if(t.phase===3&&t.acceptedB)body="A 请求修改 1 个文件，B 已验收。"
+ if(t.phase===3&&t.refused){title="本次请求已拒绝";body="A 已停在原处。你可以要求它调整方案。"}
+ if(t.phase===4&&t.step>0)body=["","已检查所选文件，待本地提交。","已本地提交，需核对源和目标版本。"][t.step]
+ if(t.phase===7&&t.conflict&&!t.proof){title="写回暂停";body="原记录已更新，请先对照新版本。"}
+ if(t.phase===5&&t.didA)body="A 已验收，C 在等待 B 的结果。"
+ if(t.phase===5&&t.acceptedB)body="B 已验收，C 在等待 A 的结果。"
+ if(t.phase===7&&t.snooze)title="已延后记忆审查"
+ if(t.phase===8)body=t.settled
+ const navs=[['task','ListChecks','任务'],['memory','BookOpen','记忆'],['files','FileText','文件']]
+ return `<aside class="right" aria-label="关联任务"><div class="bar">${navs.map(([k,g,n])=>button('right-'+k,ico(g)+n,t.right===k?'chosen':'')).join('')}<div class="fill"></div>${icon('right','PanelRight','收起任务栏')}</div>
+ <div class="scroller" id="rightScroll"><div class="row who">${avatar()}<div class="fill"><b>Scout</b><small>协调者 · DeepSeek</small></div>${icon('info','Ellipsis','查看任务信息')}</div>
+ <section><div class="meta">${ico("Link2")} 当前任务　#41</div><h2>优化桌面启动</h2><div class="meta">MemCanvas　/　main</div>
+ <div class="notice"><strong class="row">${dot(t.phase===8?2:1)}${title}</strong><p>${body}</p>${button(dest,link+ico("ArrowUpRight"))}</div></section>
+ ${t.right==='task'?`
+ ${t.phase>=2?`<section><div class="heading row">分工与依赖<span class="fill"></span>${t.phase>=3?button("split",ico("Columns2")+"并排","link"):""}</div>${people.map((n,i)=>button('item'+i,dot(signal(i))+`<span class="fill one">${'ABC'[i]}　${n}</span>${status(i)}`,'nav')).join('')}</section>`:''}
+ <section><div class="heading row">${t.phase===0?'画布中已选':'任务引用'}<span class="fill"></span>${(t.phase===0?t.selected:t.refs).length}</div>
+ ${(t.phase===0?t.selected:t.refs).map(i=>nav('map',['Bookmark','ShieldCheck','Box'][i],nodeNames[i],'v12')).join('')||'<div class="meta">还没有选择记忆</div>'}
+ </section><section><div class="heading">相关记录</div>${nav("map","Network","桌面启动","画布")}${nav("git","GitBranch",t.phase>=4?'启动路径改动':'main','Git')}${t.phase>=7?nav("write","BookOpen","记忆建议",t.phase===7?'待审':'已处理'):''}</section>`:
+ t.right==='memory'?`<section><div class="heading">项目记忆 · v${t.ver}</div>${nodeNames.map((n,i)=>nav('map',['Bookmark','ShieldCheck','Box'][i],n,['决策','约束','模块'][i])).join('')}${t.phase>=7?nav('write','GitCompareArrows','写回前后对照'):''}</section>`:
+ `<section><div class="heading">工作树</div>${nav('git','GitBranch','main',t.phase>=5?'a130b4e':'824dc1f')}${t.phase>=3?nav('git','GitFork','A · desktop-startup',t.phase>=5?'已合入':'独立'):''}${t.phase>=4?nav('git','FileCode2','useWorkspaceStore.ts','diff'):''}</section>`}
+ </div></aside>`
+}
+function mapView(){
+ const choices=t.phase<2, hasEvidence=t.phase===8&&t.settled.startsWith('已关联')
+ const desc=[t.didUpdate?t.proposed:previous+(t.conflict?' 离线项目允许跳过。':''),"刷新失败要显示重试入口，并保留当前会话草稿。","负责连接本地引擎、恢复项目并显示 Bot 输入框。"]
+ const graphNode=i=>`<button data-do="node${i}" aria-pressed="${(choices?t.selected:t.refs).includes(i)}" class="node ${i===2?'top':'n'+i} ${t.didUpdate&&i===0?'revised':''}">
+ <span class="meta"><span class="${['plum','blue','ok'][i]}">${ico(['Bookmark','ShieldCheck','Box'][i])}</span>${['决策','约束','模块'][i]}<span class="fill"></span> v${t.ver}
+ ${choices?`<span class="check ${t.selected.includes(i)?'on':''}">${t.selected.includes(i)?ico('Check'):''}</span>`:''}</span><b>${nodeNames[i]}</b></button>`
+ return `<div class="row"><h1 class="fill">桌面启动</h1>${button("info",ico("History")+" 快照 v"+t.ver,'link')}</div>
+ <div class="desc small">${choices?'选择要带给 Scout 的记录，可点节点调整。':'点击节点查看内容。任务引用固定在起草时的版本。'}</div>
+ <div class="graph ${hasEvidence?'linked':''}"><svg viewBox="0 0 600 280" preserveAspectRatio="none" aria-hidden="true"><path d="M300 52 V107 Q300 125 280 125 H170 Q150 125 150 145 V${hasEvidence?160:185} M300 52 V107 Q300 125 320 125 H430 Q450 125 450 145 V${hasEvidence?160:185}" stroke-width="1.25"/><circle cx="300" cy="125" r="3" fill="currentColor"/>${hasEvidence?'<path d="M300 75 V230" stroke-dasharray="4 5"/>':''}</svg>${[2,0,1].map(graphNode).join('')}${hasEvidence?button("write",ico("FileText")+" 启动回归证据 · #41 "+ico('ArrowUpRight'),'node evidence ok'):''}</div>
+ ${t.phase===8&&(t.didUpdate||hasEvidence)?`<div class="plate"><div class="meta ok">${ico('CircleCheck')}${t.settled}　·　快照 v${t.ver}</div><p>${txt(t.proposed)}</p>${button('write',ico('GitCommitHorizontal')+' 来自 #41 · a130b4e','link')}</div>`:""}
+ <div class="row"><h2 class="fill">${choices?'选中内容':'本任务使用的依据'}</h2><small>${choices?'尚未发送':'任务快照 v12'}</small></div>
+ ${(choices?t.selected:t.refs).map(i=>`<div class="extract"><span class="${['plum','blue','ok'][i]}">${ico(['Bookmark','ShieldCheck','Box'][i])}</span><div class="fill"><strong>${nodeNames[i]}</strong><p>${txt(!choices&&i===0?previous:desc[i])}</p></div>${choices?icon('node'+i,'X','移除'+nodeNames[i]):''}</div>`).join('')||'<p class="dim">未选择记忆。点击上方节点添加。</p>'}
+ ${t.phase>=2?button("chat",ico("MessagesSquare")+" #41　优化桌面启动　"+ico("ArrowUpRight"),"link"):''}`
+}
+function actions(...items){return `<div class="actions">${items.join('')}</div>`}
+function primary(k,title,disabled){return button(k,title,'primary',disabled)}
+const file='useWorkspaceStore.ts'
+function assignment(i){
+ const copy=[
+ ['Codex · 独立工作树','仅改 '+file+'，改动需批准。'],
+ ['Codex · 只读','记录慢仓库的输入时机，不修改项目。'],
+ ['DeepSeek · 只读','A 合入且 A、B 验收后，对照两次结果。']][i]
+ return `<div class="entry">${dot(signal(i))}<div class="fill"><b>${"ABC"[i]}　${people[i]}</b><div class="meta">${copy[0]}</div><p class="desc">${copy[1]}</p></div>${t.phase===2?button('item'+i,'范围 '+ico('ChevronRight'),'link'):button('item'+i,status(i)+ico("ChevronRight"),'link')}</div>`
+}
+function requestA(){
+ return t.refused?`<p>已拒绝这次修改。当前工作树没有新增改动。</p>${actions(primary("askAgain","请求重新提交方案"))}`:
+ `<b class="row hot">${ico("ShieldCheck")} A 请求修改 1 个文件</b><p>输入框先就绪，将 Git 状态刷新放到后台。</p><div class="meta">独立工作树　<code>desktop-startup</code></div>
+ <pre>apps/desktop/src/stores/${file}\n− await get().refreshRepoStatus(canvasId)\n+ void get().refreshRepoStatus(canvasId)</pre>
+ ${actions(primary("approve","仅批准这次修改"),button("deny","拒绝","outline"))}`
+}
+function revealB(){return `<p>延迟 Git 响应时，旧版需要等状态返回才能输入。已保留基线记录。</p><div class="meta">只读 · 无文件改动</div>${!t.acceptedB?actions(button("b","验收 B 的基线结果","outline")):'<div class="meta ok">B 已验收</div>'}`}
+function afterA(){return t.phase===3?requestA():`<div class="meta">${ico('FileCode2')}${file}</div><p>${t.phase>=5?'提交 a130b4e 已合入 main。':'已修改 1 个文件。回归检查通过，等待你审查差异。'}</p>${actions(button("git",ico("GitBranch")+" 查看差异","outline"),t.phase===5&&!t.didA?primary("a","验收 A"):t.didA?'<span class="ok">A 已验收</span>':'')}`}
+function summaryC(){
+ return `<p>复核已通过。将 Git 响应延迟 1.2 秒，输入框仍能提前接受中文。失败时保留重试入口，未重复请求 Git 状态。</p><div class="meta">${ico("GitCommitHorizontal")} a130b4e　·　基线记录 B　·　复核 C</div>`+
+ (t.phase===6?actions(primary("verifyC","验收复核结果"),button("git","回看改动","link")):"")
+}
+function chat(){
+ const p=t.phase
+ const assistant=(text,tag)=>`<div class="person">${avatar('mid')} <b>Scout</b><small>${tag||'项目协调者'}</small></div>${text}`
+ const records=t.refs.map(i=>ref(i,true)).join('')
+ const source=`<div class="actions">${records}</div>`
+ const old=`<details id="story-log" class="msg" ${t.more?'open':''}><summary>查看任务历史与起草依据</summary>
+ <div class="meta">起草时引用 · 项目快照 v12</div>${source}
+ <div class="msg"><p>已确认 A、B 并行，C 等待两项验收。</p>${people.map((_,i)=>assignment(i)).join('')}</div>
+ ${p>=4?'<p class="desc">已批准 A 修改 1 个文件。</p>':''}
+ ${p>=5?button('git',ico('GitCommitHorizontal')+' a130b4e 已合入 main','link'):''}
+ ${p>=6?'<p class="desc">A、B 已验收，C 开始复核。</p>':''}
+ ${p>=7?'<p class="desc">复核通过。已提出 1 条记忆建议。</p>':''}
+ </details>`
+ const lead=[
+ `<p>先确认哪些启动约定需要保留。打开画布，选好要交给我的项目记忆，再回来核对发送范围。</p>${actions(primary("map",ico('Network')+' 从画布引用'))}`,
+ `<p>我会用选中的 ${t.refs.length} 条记忆起草分工。请确认下面的内容可以交给协调模型。</p>${source}<div class="plate"><strong>只读起草 · DeepSeek</strong><div class="meta">通过本机 Magpie 网关 · 上游模型可能在远端</div><p class="desc">发送上方目标和选中记录的标题、正文与版本。排除未选文件、会话历史和其余画布内容。确认分工前不会创建工作树。</p><details><summary>查看将发送的 ${t.refs.length} 条记录</summary>${t.refs.map(i=>'<p class="desc">'+nodeNames[i]+' · v12　'+[previous,"刷新失败要显示重试入口，并保留当前会话草稿。","负责连接本地引擎、恢复项目并显示 Bot 输入框。"][i]+'</p>').join('')}</details>${actions(primary('plan','发送并起草分工'),button("map","调整引用","outline"))}</div>`,
+ `<p>建议让 A 调整首屏，B 同时复现慢仓库的表现。两项都验收后，C 再复核合入结果。</p>${source}<div class="msg"><div class="row"><b class="fill">分工草案</b><small>并发 2　·　尚未派工</small></div>${people.map((_,i)=>assignment(i)).join('')}</div><div class="meta" style="margin-top:10px">三项都会收到以上任务引用。仅 A 可以请求改动文件。</div><p class="desc">${txt(t.extra)}</p>${actions(primary("start","确认并启动 A、B"),button("edit",ico("Pencil")+"调整验收要求","outline"))}`,
+ `<p>A 和 B 已并行启动。${t.refused?'A 的文件修改被拒绝。':'A 在等你批准文件改动。'} B 已提交只读基线。</p><div class="plate">${requestA()}</div><div class="msg"><h3>B　模拟慢仓库</h3>${revealB()}</div>${old}`,
+ `<p>A 已完成改动。请先检查差异，在本地提交并合入，再单独验收这项结果。</p><div class="plate">${afterA()}</div><div class="msg"><h3>B　模拟慢仓库</h3>${revealB()}</div>${old}`,
+ `<p>代码已合入，C 仍在等待前置验收。</p><div class="plate">${afterA()}</div><div class="msg"><h3>B　模拟慢仓库</h3>${revealB()}</div>${old}`,
+ `${summaryC()}${old}`,
+ `<p>三项都已验收。输入框的就绪条件发生了变化，我整理了 1 条建议。${t.snooze?'已延后处理。':'请核对写入位置和原文。'}</p>${source}<div class="plate"><div class="meta">${ico('BookOpen')} 桌面启动　/　输入框就绪条件</div><p>${txt(t.proposed)}</p>${actions(primary("write","审查写回"),button("map","查看原文","link"))}</div>${old}`,
+ `<p>分工和复核均已验收。${txt(t.settled)}</p>${t.didUpdate||t.settled.startsWith('已关联')?`<div class="plate"><div class="meta ok">${ico("CircleCheck")} 桌面启动 · v${t.ver}　/　来自 #41</div><p>${txt(t.proposed)}</p>${actions(primary("map","在画布定位"),button("next","下次引用","link"))}</div>`:button("map","查看画布","outline")}${old}`
+ ][p]
+ return `<div class="story"><div class="me">${txt(t.goal)}</div>${assistant(lead,p<3?'项目协调者':'任务 #41')}${t.sent.map(line=>`<div class="me">${txt(line)}</div>`).join('')}</div>`
+}
+function split(){
+ if(t.phase<3)return '<p>确认分工后可以查看执行记录。</p>'
+ return `<div class="duo">${[0,1].map(i=>`<div><div class="row">${dot(signal(i))}<h2 class="fill">${people[i]}</h2>${status(i)}</div><div class="tagline">Codex　·　${i?'只读':'独立工作树'}</div>
+ <div class="msg"><div class="meta">任务引用</div>${actions(...t.refs.map(k=>ref(k,true)))}</div>
+ <div class="msg"><div class="meta">${ico("SquareTerminal")} 执行记录</div><p>${i?'重现首屏阻塞。':'找到阻塞输入的 Git 请求。'}</p>
+ <pre>${i?"Git 延迟 +1.2 s\\ninput > git.response":"bootstrap()\\n  await refreshRepoStatus()"}</pre></div>
+ <div class="msg">${i?revealB():afterA()}</div>
+ </div>`).join('')}</div>`.replaceAll('\\n','\n')
+}
+function git(){
+ if(t.phase<4)return `<h1>文件与 Git</h1><div class="msg"><h3 class="row">${ico("GitBranch")} main</h3><p class="desc">当前分支没有待审查的改动。${t.phase===3?'A 尚未获得修改批准。':'确认分工后，A 将在独立工作树中提出改动。'}</p>${actions(button("chat","返回对话","outline"))}</div>`
+ const desc=["只提交当前预览的文件。编辑说明后可随时切回画布。","已选择 1 个文件。此操作只创建本地提交。","提交 a130b4e 已创建。合入前会检查来源和目标提交。","可快进合入。此操作只更新本地 main。"][t.step]
+ return `<h1>首屏加载 · A</h1><div class="meta" style="margin:6px 0">${ico("GitBranch")} desktop-startup ${ico('ArrowRight')} main　${t.phase>=5?'已合入 a130b4e':'独立工作树'}</div>
+ <div class="diff"><div class="row file">${ico('FileCode2')}<b class="fill one">${file}</b><span class="ok">+1</span> <span class="hot">−1</span></div>
+ ${['  if (canvasId) {','-   await get().refreshRepoStatus(canvasId);','+   void get().refreshRepoStatus(canvasId);','  }'].map((l,i)=>`<div class="${i===1?'del':i===2?'add':''}"><span class="ln">${[462,463,463,464][i]}</span><code>${l}</code></div>`).join('')}</div>
+ <div class="row">${ico('Link2')}<span class="sub">关联记忆</span>${ref(0,true)}</div>
+ <div class="msg"><h3 class="row">${dot(2)} 首屏回归检查通过</h3><p class="desc">延迟 Git 状态请求时可以输入，失败后可重试。</p></div>
+ <div class="msg">${t.phase>=5?`<p>已合入到本地 main。${t.phase===5?'A 和 B 均验收后才会开始复核。':'A 已验收。'}</p>${actions(primary('chat',t.phase===5?'回到对话验收':'回到对话'))}`:
+ `${t.step<2?`<label>本地提交说明<input class="field" data-bind="commit" value="${txt(t.commit)}"></label>`:`<div class="row">${ico('GitCommitHorizontal')}<code>824dc1f → a130b4e</code></div>`}
+ <p class="desc">${desc}</p>${actions(primary("gitNext",['预览选中文件','提交到工作树','检查能否合入','快进合入 main'][t.step]),t.step===1?button("unpreview","返回修改","link"):"")}`}</div>`
+}
+function writeback(){
+ const done=t.phase===8, update=t.mode==='decision'
+ const conflict=t.conflict&&!t.proof&&!done
+ return `<div class="row"><h1 class="fill">审查写回</h1><small>桌面启动 · v${t.ver}</small></div>
+ <div class="meta" style="margin:6px 0 20px">${ico("GitCommitHorizontal")} 来源 #41 / A　·　a130b4e　·　C 已复核 ${button('git','查看差异 '+ico('ArrowUpRight'),'link')}</div>
+ ${done?`<div class="msg"><p>${txt(t.settled)}</p></div>`:`<h3>写入位置</h3>
+ ${button('mode-evidence',dot(!update?2:0)+'<span class="fill">新增为「桌面启动」的证据</span><small>保留原决策</small>','nav '+(!update?"chosen":""))}
+ ${button('mode-decision',dot(update?2:0)+'<span class="fill">更新「输入框就绪条件」</span><small>保留历史版本</small>','nav '+(update?"chosen":""))}`}
+ <div class="msg"><div class="row"><b class="fill">输入框就绪条件</b>${button("map",ico("Network")+" 定位画布","link")}</div>
+ <div class="meta">${done?'写回前':'当前内容'} · v${ver()}</div>
+ <${update?'del':'p'}>${previous}${t.conflict?' 离线项目允许跳过。':''}</${update?'del':'p'}></div>
+ <div class="msg"><div class="meta">${t.didUpdate?'采纳内容':update?'拟更新为':'新增证据'}　·　可追溯到原任务与提交</div>
+ ${done?`<ins>${txt(t.proposed)}</ins>`:`<textarea class="field" rows="3" aria-label="写回内容" data-bind="proposed">${txt(t.proposed)}</textarea>`}</div>
+ ${conflict?`<div class="plate"><strong class="hot">原记录已更新至 v13，写回暂停</strong><p class="desc">新增了离线项目例外。请检查上方原文，修改建议或改为追加证据。</p>${actions(primary("reread",update?"保留离线例外并重新审查":"按当前版本重新审查"))}</div>`:''}
+ ${done?actions(primary("map","在画布查看"),button('chat','返回原对话','link')):actions(primary("accept",update?"确认更新原决策":"采纳为关联证据",conflict),button('defer','延后','outline'),button('reject','拒绝','link'))}
+ ${!t.conflict&&!done?`<div class="tagline">${button('conflict',ico('History')+' 模拟其他人修改原记录','small')}</div>`:''}`
+}
+function paint(){
+ if($('#story-log'))t.more=$('#story-log').open
+ save()
+ const p=t.page, scrollRight=$('#rightScroll')?.scrollTop||0
+ root.className=[t.foldedL?'foldL':'',t.foldedR?'foldR':'',t.overlayL?'showL':'',t.overlayR?'showR':''].join(' ')
+ const body=({map:mapView,split,git,write:writeback,chat})[p]()
+ const dock=p==='map'?
+ `<div class="row dock"><div class="fill meta">${t.phase<2?`${t.selected.length} 条已选　·　画布 v${t.ver}`:t.phase===8?t.settled:'引用自 v12　·　任务 #41'}</div>${
+ t.phase<2?primary('cite',`引用 ${t.selected.length} 条并返回对话`,!t.selected.length):
+ t.phase===7?primary("write","审查写回"):t.phase===8&&(t.didUpdate||t.settled.startsWith('已关联'))?primary('next','引用到下一次分工'):primary("chat","回到原对话")}</div>`:
+ p==='chat'?`<div class="compose"><textarea aria-label="给 Scout 的草稿" data-bind="chat" placeholder="给 Scout 补充说明…">${txt(t.chat)}</textarea>
+ <div class="row">${icon('map','Network','打开记忆画布')}<span class="fill meta">Scout　·　${t.refs.length} 条引用</span><small>仅作任务备注</small>${icon('send','ArrowUp','添加备注','sq send')}</div></div>`:''
+ root.innerHTML=`${rail()}<main>${heading()}<div id="scroll" data-view="${p}" class="scroller" tabindex="-1">${p==='split'?body:`<div class="pad enter">${body}</div>`}</div>${dock}</main>${right()}
+ <footer><span class="row">${ico("Layers")}交互原型 · 模拟数据</span>${button('settings',ico('Compass')+' 场景切换')}<span class="fill"></span><span class="optional">⌘ K　搜索</span>${button("reset",ico("RotateCcw")+" 重新体验")}</footer>`
+ $('#scroll').scrollTop=t.positions[p]||0
+ $('#rightScroll').scrollTop=scrollRight
+ $('.tabwrap.active')?.scrollIntoView({inline:'nearest',block:'nearest'})
+}
+function dialog(title,body){
+ origin=document.activeElement
+ pop.innerHTML=`<div class="row"><h2 class="fill">${title}</h2>${icon('dismiss','X','关闭')}</div>${body}`
+ if(!pop.open)pop.showModal()
+ pop.querySelector('input,textarea')?.focus()
+}
+function dismiss(){if(pop.open)pop.close()}
+function progress(){
+ if(t.phase!==5)return
+ if(t.didA&&t.acceptedB)phase(6);else paint()
+}
+function inspect(i){
+ t.picked=i
+ const notes=['Codex 仅可请求修改 useWorkspaceStore.ts，独立工作树，逐次批准。','Codex 在基线环境模拟 Git 延迟，只读，无需合入。','DeepSeek 只读取验收记录和合入结果，不执行写操作。']
+ dialog(people[i],`<p>${notes[i]}</p><div class="meta" style="margin-top:14px">任务引用　·　${t.refs.length} 条</div>${actions(...t.refs.map(x=>ref(x,true)))}${t.phase>=3?actions(primary(i===2?'chat':'split',i===2?'查看复核':'并排查看'),i===0&&t.phase>=4?button("git","查看差异","outline"):''):''}`)
+}
+function search(){
+ dialog("搜索此项目",`<input class="field" id="query" placeholder="按名称查找任务、画布和文件" aria-label="搜索"><div id="matches"></div>`)
+ function results(){
+ const query=$('#query').value.trim().toLowerCase()
+ $('#matches').innerHTML=[['chat','MessagesSquare','#41 优化桌面启动'],...nodeNames.map((n,i)=>['map','Network',n+' · 画布']),['git','FileCode2',file],...(t.phase>=3?[['split','Columns2','并排执行']]:[]),...(t.phase>=7?[['write','BookOpen','审查写回']]:[])].filter(row=>row[2].toLowerCase().includes(query)).map(([k,g,n])=>nav(k,g,n)).join('')||'<p class="dim">没有匹配的记录。</p>'
+ }
+ $('#query').oninput=results
+ $('#query').onkeydown=e=>{if(e.key==="Enter"&&!e.isComposing)$('#matches button')?.click()}
+ results()
+}
+function act(k){
+ last=k
+ if(k==='dismiss'){dismiss();return}
+ if(k==='saveEdit'){
+   const value=$('#extra').value.trim()
+   if(!value){$('#extra').focus();return}
+   t.extra=value;dismiss();paint();return
+ }
+ if(k==='nextDraft'){
+   if(!t.next.trim()){pop.querySelector('textarea').focus();return}
+   t.draft=t.next;dismiss();toast('已保留本次模拟草稿，没有派工');return
+ }
+ dismiss()
+ if(k.startsWith("close-"))return closeTab(k.slice(6))
+ if(k.startsWith('right-')){t.right=k.slice(6);paint();$('#rightScroll').scrollTop=0;return}
+ if(k==='write'&&t.snooze)t.snooze=false
+ if(k.startsWith('scene')){$('#toast').innerText='';t=start(+k.slice(5));paint();$('#scroll').scrollTop=0;return}
+ if(k.startsWith('mode-')){t.mode=k.slice(5);paint();return}
+ if(k.startsWith('item'))return inspect(+k.slice(4))
+ if(k.startsWith('node')){
+   const i=+k.slice(4)
+   if(t.phase>=2)return dialog(nodeNames[i],`<p class="meta">当前快照 v${t.ver} · 任务 #41 使用 v12</p><p>${txt([t.didUpdate?t.proposed:previous+(t.conflict?' 离线项目允许跳过。':''),'刷新失败要显示重试入口，并保留当前会话草稿。','负责连接本地引擎、恢复项目并显示 Bot 输入框。'][i])}</p>${actions(button('chat','查看关联任务','outline'),t.phase>=7?button('write','写回审查','link'):'')}`)
+   t.selected=t.selected.includes(i)?t.selected.filter(x=>x!==i):[...t.selected,i].sort();paint();root.querySelector(`[data-do="node${i}"]`)?.focus({preventScroll:true});return
+ }
+ if(names[k])return jump(k)
+ switch(k){
+ case "back":if(t.history.length)back();else if(t.page!=='chat')jump('chat');else toast('已在原对话');return
+ case 'settings':dialog("选择演示起点",`<p class="desc">切换场景会重置演示进度。以下操作均为本地模拟。</p>${nav("scene0","Network","从画布选择记忆")}${nav("scene2","Workflow","协调者已拟好分工")}${nav("scene3","Columns2","等待文件修改授权")}${nav("scene4","GitBranch","本地审查和合入")}${nav("scene7","BookOpen","将结果写回项目")}`);return
+ case 'project':case 'info':dialog("MemCanvas · #41",`<p class="desc">桌面启动 · 项目画布 v${t.ver} · main</p><p>${t.goal}</p>${actions(button("map","查看画布","outline"),button('chat','回到原对话','link'))}<div class="msg small">设计原型使用本地模拟数据。不会调用模型、修改仓库或写入项目。刷新页面会重置示例。</div>`);return
+ case 'theme':light=!light;document.documentElement.classList.toggle('light',light);break
+ case 'find':search();return
+ case 'left':if(innerWidth<=660){t.foldedL=false;t.overlayL=!t.overlayL;t.overlayR=false}else t.foldedL=!t.foldedL;break
+ case 'right':if(innerWidth<=940){t.foldedR=false;t.overlayR=!t.overlayR;t.overlayL=false}else t.foldedR=!t.foldedR;break
+ case 'reset':$('#toast').innerText='';t=start();paint();$('#scroll').scrollTop=0;return
+ case 'focus':return jump('chat')
+ case 'pending':if(t.phase===8)return toast("没有待办");return jump(hints[t.phase][3])
+ case 'cite':t.refs=[...t.selected];return phase(1)
+ case 'plan':return phase(2)
+ case 'edit':return dialog('调整验收要求',`<label>交付前需要满足<textarea id="extra" rows="3" class="field">${txt(t.extra)}</textarea></label>${primary("saveEdit","保存要求")}`)
+ case 'start':if(!t.tabs.includes('split'))t.tabs.push('split');return phase(3)
+ case 'approve':t.granted=true;if(!t.tabs.includes("git"))t.tabs.push("git");return phase(4,t.page)
+ case 'deny':t.refused=true;break
+ case 'askAgain':t.refused=false;toast("模拟收到新的文件修改请求");break
+ case 'b':t.acceptedB=true;if(t.phase===5)return progress();break
+ case 'a':t.didA=true;return progress()
+ case 'gitNext':if(!t.commit.trim()){toast('请填写本地提交说明');return}
+   if(t.step===3)return phase(5,'git')
+   t.step++;break
+ case 'unpreview':t.step=0;break
+ case 'verifyC':if(!t.tabs.includes("write"))t.tabs.push('write');return phase(7)
+ case 'conflict':t.conflict=true;t.ver=13;break
+ case 'reread':if(t.mode==='decision'&&!t.proposed.includes("离线项目允许跳过。"))t.proposed+=" 离线项目允许跳过。";t.proof=true;toast("已按 v13 重新载入，核对后再确认");break
+ case 'accept':
+   if(t.conflict&&t.mode==='decision'&&!t.proposed.includes("离线项目允许跳过。")){t.proof=false;paint();return}
+   if(!t.proposed.trim())return toast('写回内容不能为空')
+   if(t.conflict&&!t.proof)return
+   t.ver++;t.didUpdate=t.mode==='decision'
+   t.settled=t.didUpdate?'已更新原决策，历史版本可查。':'已关联新证据，原决策保留。'
+   return phase(8,'map')
+ case 'defer':t.snooze=true;return jump('chat')
+ case 'reject':t.settled='已拒绝建议，项目记忆未改变。';return phase(8)
+ case 'next':dialog("引用到下一次分工",`<div class="meta">桌面启动 · v${t.ver} · 来源 #41</div><p>${txt(t.proposed)}</p><textarea class="field" rows="3" data-bind="next" placeholder="输入下一次任务目标…">${txt(t.next)}</textarea>${primary("nextDraft","保留为模拟草稿")}`);return
+ case 'send':if(!t.chat.trim())return toast("请先输入任务备注")
+   t.sent.push(t.chat);t.chat='';paint();$('#scroll').scrollTop=$('#scroll').scrollHeight;return
+ }
+ paint()
+}
+document.addEventListener('input',e=>{const k=e.target.dataset.bind;if(k)t[k]=e.target.value})
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button[data-do]')
+ if(!b)return
+ const key=b.dataset.do
+ const wasFocus=document.activeElement===b
+ act(key)
+ if(wasFocus&&!pop.open&&document.activeElement===document.body){
+ const dest=root.querySelector(`button[data-do="${key}"]`)||$('#scroll')
+ dest?.focus({preventScroll:true})
+ }
+})
+document.addEventListener('keydown',e=>{
+ if(e.isComposing||e.defaultPrevented)return
+ if(pop.open)return
+ if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();search();return}
+ if(e.target.matches("textarea,input,[contenteditable]"))return
+ if(e.key==='Escape'){
+   if(t.overlayL||t.overlayR){t.overlayL=t.overlayR=false;paint()}
+   else if(t.page!=='chat'||t.history.length)back()
+ }
+})
+window.addEventListener('resize',()=>{const small=innerWidth<=660,narrow=innerWidth<=940;if(small!==wasSmall||narrow!==wasNarrow){wasSmall=small;wasNarrow=narrow;t.overlayL=t.overlayR=false;paint()}})
+let wasSmall=innerWidth<=660,wasNarrow=innerWidth<=940
+paint()
+</script>
+</body></html>

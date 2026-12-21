@@ -19,11 +19,10 @@ from memcanvas.engine.repo_sync import (
     read_workspace_meta,
     scan_repository,
 )
-from memcanvas.runtime.toolsets import run_epistemic_lint
+from memcanvas.engine.lint import run_epistemic_lint
 from memcanvas.workspace import MemCanvasWorkspace
 from memcanvas_mcp.server import MemCanvasMCPServer
 from memcanvas_server.app import create_app
-from memcanvas_server.toolsets import build_desktop_acquisition_tools
 
 
 def _git(repo: Path, *args: str, input_text: str | None = None) -> str:
@@ -420,13 +419,6 @@ def test_sync_drift_analysis_git_and_optimistic_refresh(git_repo: Path) -> None:
         status = client.get("/api/workspace/repo-status").json()
         assert (status["stale_code_ref_count"], status["missing_code_ref_count"]) == (1, 1)
 
-        tool = next(
-            t
-            for t in build_desktop_acquisition_tools(app.state.memcanvas)
-            if t.spec.name == "sync_drift"
-        )
-        assert tool.mutating is False
-        assert tool.handler("human", {"canvas_id": canvas_id}) == result
 
         wrong_rev = client.post(
             sync_url,
@@ -564,3 +556,86 @@ def test_mcp_sync_drift_selects_nodes_and_hydrates_untracked_refs(git_repo: Path
         assert result["stale_items"][0]["uri"] == "packages/api/main.py"
     finally:
         ws.close()
+
+
+def test_workbench_repo_files_and_diff(git_repo: Path) -> None:
+    with TestClient(create_app(git_repo.parent / "workspace")) as client:
+        _bind(client, git_repo, ignored_globs=["private/**"])
+        cid = _initialize(client)["canvas_id"]
+        url = "/api/repo/"
+        path = "packages/api/main.py"
+
+        def files():
+            rows = client.get(url + "files", params={"canvas_id": cid}).json()["files"]
+            return {row["path"]: row for row in rows}
+
+        assert files()[path]["drift_status"] == "ok"
+        _write(git_repo, ".gitignore", "ignored\n")
+        _write(git_repo, "private/file", "skip")
+        _write(git_repo, "ignored", "skip")
+        _write(git_repo, "new.txt", "new")
+        _write(git_repo, path, "staged\n")
+        _git(git_repo, "add", path)
+        _write(git_repo, path, "later\n")
+        rows = files()
+        assert not {"ignored", "private/file"} & rows.keys()
+        assert rows[path]["drift_status"] == "stale"
+        file = client.get(url + "file", params={"path": path}).json()
+        assert file["content"] == "later\n"
+        assert file["node_ids"] == rows[path]["node_ids"]
+        assert file["nodes"][0]["canvas_id"] == cid
+        status = client.get(url + "git/status").json()
+        assert status["branch"] == "main" and not status["clean"]
+        assert status["staged"][0]["path"] == status["unstaged"][0]["path"] == path
+        assert "new.txt" in [item["path"] for item in status["untracked"]]
+        diff = url + "git/diff"
+        assert "+later" in client.get(diff).json()["diff"]
+        assert "+staged" in client.get(diff, params={"path": path, "staged": True}).json()["diff"]
+        assert "+new" in client.get(diff, params={"path": "new.txt"}).json()["diff"]
+        (git_repo / path).unlink()
+        assert files()[path]["drift_status"] == "missing"
+        _write(git_repo, path, "x" * 300_000)
+        large = client.get(diff, params={"path": path}).json()
+        assert large["truncated"] and len(large["diff"]) == 256 * 1024
+        assert not client.get(diff, params={"path": "*.py"}).json()["diff"]
+
+
+def test_workbench_repo_scope(git_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    outside = _write(git_repo.parent, "secret", "do not return")
+    monkeypatch.setenv("MEMCANVAS_ALLOWED_CODE_ROOTS", str(git_repo.parent))
+    (git_repo / "escape").symlink_to(outside)
+    (git_repo / "private-alias").symlink_to(git_repo / ".git" / "config")
+    (git_repo / "binary").write_bytes(b"a\0b")
+    _write(git_repo, "large", "x" * (1024 * 1024 + 1))
+    with TestClient(create_app(git_repo.parent / "workspace")) as client:
+        _bind(client, git_repo)
+        tree = client.get("/api/repo/files").json()
+        assert "escape" not in {row["path"] for row in tree["files"]}
+        for path in [
+            "../secret",
+            "a/../README.md",
+            str(outside),
+            "escape",
+            ".git/config",
+            "private-alias",
+            "C:\\foo",
+            "..\\secret",
+        ]:
+            for endpoint in ["files", "file", "git/diff"]:
+                response = client.get("/api/repo/" + endpoint, params={"path": path})
+                assert response.status_code == 403
+                assert "do not return" not in response.text
+        for path in ["large", "binary"]:
+            assert client.get("/api/repo/file", params={"path": path}).status_code in (400, 422)
+
+
+def test_workbench_without_git(tmp_path: Path) -> None:
+    with TestClient(create_app(tmp_path / "workspace")) as client:
+        assert not client.get("/api/repo/git/status").json()["bound"]
+        assert not client.get("/api/repo/files").json()["files"]
+        _write(tmp_path, "plain/paper.md", "research")
+        _bind(client, tmp_path / "plain")
+        status = client.get("/api/repo/git/status").json()
+        assert status["bound"] and not status["is_git_repo"]
+        assert not client.get("/api/repo/git/diff").json()["is_git_repo"]
+        assert client.get("/api/repo/files").json()["files"][0]["path"] == "paper.md"

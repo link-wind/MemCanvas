@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import sqlite3
 import subprocess
 import sys
@@ -10,78 +9,12 @@ from contextlib import closing
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-from memcanvas.domain.models import DocChunk, Document
-from memcanvas.runtime import ChatMessage, LLMResponse, ToolSpec
-from memcanvas_mcp.server import MemCanvasMCPServer
 from memcanvas_server.app import create_app
 from memcanvas_server.state import ServerState
 
 
-class _RecordingProvider:
-    model = "recording"
-
-    def __init__(self) -> None:
-        self.tools: dict[str, ToolSpec] = {}
-
-    def generate(
-        self, messages: list[ChatMessage], tools: list[ToolSpec], *, temperature: float = 0.0
-    ) -> LLMResponse:
-        self.tools = {tool.name: tool for tool in tools}
-        return LLMResponse(content="Done.")
-
-
 def _git_init(repo: Path) -> None:
     subprocess.run(["git", "init", str(repo)], check=True, capture_output=True)
-
-
-def test_architect_toolset_follows_binding_and_corpus(tmp_path: Path) -> None:
-    state = ServerState(tmp_path / "workspace")
-    ws = state.workspace
-    canvas = ws.canvas.create_canvas("creator", "Main canvas")
-    sibling = ws.canvas.create_canvas("creator", "Sibling canvas")
-    folder = tmp_path / "project"
-    folder.mkdir()
-
-    async def advertised_tools() -> dict[str, ToolSpec]:
-        provider = _RecordingProvider()
-        run_id = state.run_manager.start_run(
-            canvas_id=canvas.id, actor_id="human", prompt="Inspect", model=provider.model,
-            provider_override=provider,
-        )
-        async for _ in state.run_manager.subscribe(run_id):
-            pass
-        assert ws.runs.get_run(run_id).status == "completed"
-        return provider.tools
-
-    try:
-        unbound = asyncio.run(advertised_tools())
-        assert set(unbound) == {
-            "inspect", "pack_canvas", "import_capsule", "get_canvas_overview", "create_canvas",
-            "mutate_graph", "trace_impact", "search_github", "fetch_webpage",
-            "remember_preference", "ask_user",
-        }
-        # A metadata row without indexed chunks cannot be searched.
-        doc = Document(id="notes", title="Project notes")
-        ws.store.save_document(doc, [])
-        assert "search_corpus" not in asyncio.run(advertised_tools())
-        state.bind_repo(folder)
-        folder_tools = asyncio.run(advertised_tools())
-        assert folder_tools.keys() - unbound.keys() == {
-            "list_repo_files", "read_repo_file", "search_repo_code",
-        }
-        _git_init(folder)
-        repo_tools = asyncio.run(advertised_tools())
-        assert repo_tools.keys() - folder_tools.keys() == {"sync_drift"}
-        ws.store.save_document(doc, [DocChunk(doc_id=doc.id, chunk_id="c1", text="Indexed note")])
-        assert asyncio.run(advertised_tools()).keys() - repo_tools.keys() == {"search_corpus"}
-
-        overview = MemCanvasMCPServer(ws).call_tool("memcanvas_overview", {"canvas_id": canvas.id})
-        assert {entry["id"] for entry in overview["canvases"]} == {canvas.id, sibling.id}
-        assert ws.store.list_accessible_canvas_ids("human") == []
-        assert ws.store.list_accessible_canvas_ids("mcp_agent") == []
-        assert not ws.scope.has_role("mcp_agent", canvas.id, "admin")
-    finally:
-        state.close()
 
 
 def test_same_basename_central_workspaces_are_reopened_by_repo_path(tmp_path: Path) -> None:
@@ -112,29 +45,17 @@ def test_same_basename_central_workspaces_are_reopened_by_repo_path(tmp_path: Pa
 def test_product_imports_do_not_load_research_backends_or_sync_runtime() -> None:
     script = """
 import sys
-from memcanvas.backends import MemCanvasBackend
+from importlib.util import find_spec
 from memcanvas.compiler.context_compiler import ContextCompiler
 from memcanvas_server.app import create_app
+from memcanvas_mcp.server import MemCanvasMCPServer
 
-baseline_modules = {
-    f"memcanvas.backends.{module}"
-    for module in (
-        "amem_backend", "dense_rag_backend", "filesystem_backend", "flat_graph_backend",
-        "long_context_backend", "raptor_backend", "retrieval",
-    )
-}
-assert not baseline_modules.intersection(sys.modules)
-assert "memcanvas.runtime.agent_runtime" not in sys.modules
+assert not {"memcanvas_eval", "fastembed", "numpy", "sklearn", "umap"}.intersection(sys.modules)
+assert find_spec("memcanvas.backends") is None
+for module in ("llm", "gateway", "async_runtime", "agent_runtime", "toolsets"):
+    assert find_spec("memcanvas.runtime." + module) is None
+assert find_spec("memcanvas_server.toolsets") is None
 
-from memcanvas.backends import (
-    AMemBackend, DenseRAGBackend, FilesystemBackend, FlatGraphBackend, LongContextBackend,
-    RAPTORBackend,
-)
-from memcanvas.runtime import AgentRuntime
-from memcanvas.runtime.agent_runtime import AgentRuntime as LegacyAgentRuntime
-assert FlatGraphBackend.__module__ == "memcanvas.backends.flat_graph_backend"
-assert baseline_modules <= sys.modules.keys()
-assert AgentRuntime is LegacyAgentRuntime
 """
     result = subprocess.run(
         [sys.executable, "-c", script], capture_output=True, text=True, check=False
@@ -162,10 +83,11 @@ def test_retired_routes_and_legacy_table_are_absent(tmp_path: Path) -> None:
         for method, path in legacy_paths:
             assert client.request(method, path).status_code == 404
         assert client.get("/api/corpus/documents").json() == []
+        assert client.get("/api/checkouts").json() == []
     with closing(sqlite3.connect(tmp_path / "workspace" / "memcanvas.db")) as db, db:
         rows = db.execute("SELECT name FROM sqlite_master WHERE type='table'")
         tables = {name for (name,) in rows}
-        assert {"agent_runs", "agent_spans"} <= tables
+        assert {"agent_runs", "agent_spans", "execution_checkouts"} <= tables
         assert "runs" not in tables
         db.execute("CREATE TABLE runs (id INTEGER PRIMARY KEY)")
         db.execute("INSERT INTO runs VALUES (1)")

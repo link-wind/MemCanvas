@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from memcanvas.domain.errors import InvalidReferenceError
 from memcanvas.engine.repo_sync import _infer_blueprint_zone
-from memcanvas.runtime.toolsets import run_epistemic_lint
+from memcanvas.engine.lint import run_epistemic_lint
 from memcanvas.workspace import MemCanvasWorkspace
 from memcanvas_mcp import MemCanvasMCPServer
 from memcanvas_server.demo import seed_scientific_demo
