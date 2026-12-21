@@ -1,3 +1,4 @@
+import { reduceRun } from "./reduceRun";
 import { replaceRecordEntries } from "./keyed";
 import { runtimeSync } from "../runtime/runtimeSync";
 import type { DiffNote } from "../features/chat/diffNotes";
@@ -6,7 +7,7 @@ import { create } from "zustand";
 import type { MemCanvasApiClient } from "../api/client";
 import type {
   AgentInboxItem, PendingDecisionItem, AgentQuestionItem, AgentRunResult, AgentSession,
-  AgentStreamEvent, AgentTraceToolCall, CodexTurn, CodingRunRequest, CodingTransport, CodingPermissionMode, PersistedAgentRun, ServerEvent,
+  AgentStreamEvent, AgentTraceToolCall, CodexTurn, QueuedTurnItem, CodingRunRequest, CodingTransport, CodingPermissionMode, PersistedAgentRun, ServerEvent,
 } from "../api/types";
 import { useWorkspaceStore } from "./useWorkspaceStore";
 
@@ -21,6 +22,7 @@ export interface LiveStep {
 export interface ThreadRun {
   memoryHits?: PersistedAgentRun["memory_hits"];
   codexTurn?: CodexTurn;
+  context?: { context_tokens: number; context_window: number };
   error?: string;
   startedAt?: string;
   finishedAt?: string;
@@ -48,6 +50,7 @@ interface ComposerOptions {
   transport?: CodingTransport;
   permission?: CodingPermissionMode;
   model?: string;
+  reasoning_effort?: string | null;
 }
 
 type ReplyState = "sending" | "checking" | "unknown" | "closed" | "resolved" | "rejected";
@@ -58,6 +61,9 @@ export function decisionKey(item: PendingDecisionItem) {
 }
 
 interface Threads {
+  queueBySession: Record<string, QueuedTurnItem[]>;
+  refreshQueue(sessionId: string): Promise<void>;
+  lastRunBySession: Record<string, string>;
   notesBySession: Record<string, DiffNote[]>;
   editNotes(id: string, update: (notes: DiffNote[]) => DiffNote[]): void;
   replies: Record<string, ReplyState>;
@@ -88,68 +94,16 @@ interface Threads {
 
 const launching = new Set<ReturnType<MemCanvasApiClient["launchRun"]>>();
 let inboxRevision = 0;
+const queueRevisions = new Map<string, number>();
 const sessionRevisions = new Map<string, number>();
 
 function empty() {
-  return { notesBySession: {}, replies: {}, composerBySession: {}, sessionsById: {}, runsById: {}, activeRunBySession: {}, draftsBySession: {}, inboxById: {} };
+  return { lastRunBySession: {}, queueBySession: {}, notesBySession: {}, replies: {}, composerBySession: {}, sessionsById: {}, runsById: {}, activeRunBySession: {}, draftsBySession: {}, inboxById: {} };
 }
 
 export function inboxKey(item: AgentInboxItem) {
   if (item.kind === "decision") return `decision:${item.interaction_id || item.decision_id}`;
   return `${item.run_id}:${item.kind === "approval" ? item.approval_id : item.question_id}`;
-}
-
-function reduceRun(run: ThreadRun, ev: AgentStreamEvent): ThreadRun {
-  const p = ev.payload;
-  const next = { ...run, lastSeq: ev.seq ?? run.lastSeq, disconnected: false };
-  if (ev.event_type === "coding.turn_ready") {
-    next.codexTurn = {
-      turn_id: String(p.turn_id), model: String(p.model), can_steer: p.can_steer === true,
-      permission_mode: p.permission_mode === "auto" || p.permission_mode === "ask" ? p.permission_mode : "read-only",
-      execution_location: p.execution_location === "worktree" ? "worktree" : "direct",
-      accepted_inputs: [],
-    };
-  } else if (ev.event_type === "coding.input_accepted" && run.codexTurn && p.turn_id === run.codexTurn.turn_id) {
-    next.codexTurn = { ...run.codexTurn, accepted_inputs: [...run.codexTurn.accepted_inputs, String(p.text)] };
-  } else if (ev.event_type === "step.started") {
-    next.streamingText = "";
-    next.liveSteps = [...run.liveSteps, {
-      step: ev.step, compiled_tokens: Number(p.compiled_tokens ?? 0),
-      expansion_hint_count: Number(p.expansion_hint_count ?? 0), assistant_content: "", tool_calls: [],
-    }];
-  } else if (ev.event_type === "llm.delta") {
-    const delta = String(p.content ?? "");
-    next.streamingText = (next.streamingText + delta).slice(-128_000);
-    if (run.streamingText.length + delta.length > 128_000) next.gap = true;
-    next.streamingReasoning = (next.streamingReasoning + String(p.reasoning ?? "")).slice(-128_000);
-    if (delta) next.liveSteps = run.liveSteps.map(s => s.step === ev.step
-      ? { ...s, assistant_content: (s.assistant_content + delta).slice(-128_000) } : s);
-  } else if (ev.event_type === "tool.called" || ev.event_type === "tool.completed") {
-    const running = ev.event_type === "tool.called";
-    const ok = running || Boolean(p.ok);
-    const call: AgentTraceToolCall = {
-      call_id: String(p.call_id ?? ""), name: String(p.name ?? ""), ok,
-      args: (p.args as Record<string, unknown>) ?? {}, status: running ? "running" : ok ? "ok" : "error",
-      token_cost: Number(p.token_cost ?? 0),
-      duration_ms: typeof p.duration_ms === "number" ? p.duration_ms : undefined,
-      error: typeof p.error === "string" ? p.error : undefined,
-      summary: p.summary as Record<string, unknown> | undefined,
-    };
-    next.liveSteps = run.liveSteps.map(s => {
-      if (s.step !== ev.step) return s;
-      const calls = [...s.tool_calls];
-      const index = call.call_id ? calls.findIndex(c => c.call_id === call.call_id) : -1;
-      if (index === -1) calls.push(call);
-      else calls[index] = call;
-      return { ...s, tool_calls: calls };
-    });
-  } else if (["run.completed", "run.failed", "run.cancelled"].includes(ev.event_type)) {
-    next.finishedAt = ev.timestamp;
-    next.status = ev.event_type.slice(4);
-    next.result = p.result as AgentRunResult | undefined;
-    if (p.error) next.error = String(p.error);
-  }
-  return next;
 }
 
 export const useAgentThreadsStore = create<Threads>((set, get) => {
@@ -166,7 +120,12 @@ export const useAgentThreadsStore = create<Threads>((set, get) => {
         controller.abort();
       }
     }
-    set({ runsById: { ...get().runsById, [run.id]: run }, activeRunBySession: replaceRecordEntries(get().activeRunBySession, activeRunBySession) });
+    const { lastRunBySession, runsById } = get();
+    const last = runsById[lastRunBySession[run.sessionId]];
+    const latest = run.status !== "running" && (!last || (run.startedAt ?? "") >= (last.startedAt ?? ""));
+    set({
+      lastRunBySession: latest ? { ...lastRunBySession, [run.sessionId]: run.id } : lastRunBySession,
+      runsById: { ...get().runsById, [run.id]: run }, activeRunBySession: replaceRecordEntries(get().activeRunBySession, activeRunBySession) });
   }
 
   function receive(ev: AgentStreamEvent, listener?: EventListener) {
@@ -294,6 +253,7 @@ export const useAgentThreadsStore = create<Threads>((set, get) => {
       resetRegistry();
       inboxRevision++;
       sessionRevisions.clear();
+      queueRevisions.clear();
       launching.clear();
       set(empty());
     },
@@ -482,7 +442,21 @@ export const useAgentThreadsStore = create<Threads>((set, get) => {
     answer(id, data) {
       return resolve(`${id}:${data.question_id}`, client => client.answerAgentQuestion(id, data));
     },
+    async refreshQueue(id) {
+      const { client, current } = scope();
+      if (!client?.listQueuedTurns) return;
+      const revision = (queueRevisions.get(id) ?? 0) + 1;
+      queueRevisions.set(id, revision);
+      const items = await client.listQueuedTurns(id);
+      if (!current() || queueRevisions.get(id) !== revision) return;
+      set(state => ({ queueBySession: { ...state.queueBySession, [id]: items } }));
+    },
     handleServerEvent(event) {
+      if (event.event_type === "session.queue.updated") {
+        const sid = event.payload?.session_id;
+        if (typeof sid === "string") void get().refreshQueue(sid).catch(() => {});
+        return;
+      }
       if (!event.event_type.startsWith("agent.")) return;
       const id = event.payload?.run_id;
       if (typeof id !== "string") return;

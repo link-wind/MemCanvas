@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowDownRight, ChevronDown } from "lucide-react";
 import { ApiError } from "../../api/client";
 import type {
-  AccountAgent, CoordinatorBrief, FollowUpItem, ReviewPreview,
+  CoordinatorBrief, FollowUpItem, ReviewPreview,
 } from "../../api/types";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import { statusName } from "../bots/Status";
@@ -26,7 +26,7 @@ function reviewIssue(error: unknown, zh: boolean) {
 type Props = {
   taskId: string;
   brief: CoordinatorBrief;
-  defaultAgent: AccountAgent;
+  defaultAgent: keyof typeof agents;
   zh: boolean;
   onLocate: (key: string) => void;
   onRefresh: () => Promise<void>;
@@ -89,7 +89,7 @@ function ReviewControls({ taskId, brief, zh, defaultAgent, onRefresh }: Props) {
     <summary><ChevronDown size={13} aria-hidden />{t("Agent 复盘", "Agent review")}</summary>
     <div className="coord-row-actions">
       <select className="coord-select" aria-label={t("复盘工具", "Review agent")} value={agent} disabled={!!busy}
-        onChange={e => { selectAgent(e.target.value as AccountAgent); setPreview(undefined); setError(""); }}>
+        onChange={e => { selectAgent(e.target.value as keyof typeof agents); setPreview(undefined); setError(""); }}>
         <option value="codex">Codex</option><option value="claude">Claude Code</option>
       </select>
       {prior ? <span>{t("当前进度已有复盘。", "This progress has been reviewed.")}</span> :

@@ -1,5 +1,5 @@
 import type {
-  Project, BindRepoRequest, CanvasMarkdownExport, AccountAgent, AgentAccount, CodingAgentsResponse,
+  AgentModelCatalogEntry, CodingAgentId, Project, BindRepoRequest, CanvasMarkdownExport, AccountAgent, AgentAccount, CodingAgentsResponse,
   CodingPreferences, ImportRepoRequest, ImportRepoResponse, RestoreWorkspaceOptions,
   RestoreWorkspaceResponse, WorkspaceInfo, WorkspaceMemory, WorkspaceTreeResponse,
 } from "./types";
@@ -78,6 +78,15 @@ export function workspaceApi(http: Transport) {
     return http.request("/api/coding-agents");
   }
 
+  function getCodingCatalog() {
+    return http.request<AgentModelCatalogEntry[]>("/api/coding-agents/catalog", { cache: "no-store" });
+  }
+
+  function refreshCodingCatalog(agent?: CodingAgentId) {
+    const query = agent ? "?agent=" + encodeURIComponent(agent) : "";
+    return http.request<AgentModelCatalogEntry[]>("/api/coding-agents/catalog/refresh" + query, { method: "POST" });
+  }
+
   function getWorkspaceMemory(): Promise<WorkspaceMemory> {
     return http.request("/api/workspace/memory");
   }
@@ -114,7 +123,7 @@ export function workspaceApi(http: Transport) {
 
   return {
     listProjects, registerProject, switchProject, getWorkspace, checkConnection, getWorkspaceTree, workspaceActivity, openWorkspace, bindRepo,
-    importRepo, getAgentAccount, listCodingAgents, getWorkspaceMemory, updateWorkspaceMemory,
+    importRepo, getAgentAccount, listCodingAgents, getCodingCatalog, refreshCodingCatalog, getWorkspaceMemory, updateWorkspaceMemory,
     getCodingPreferences, updateCodingPreferences, exportCanvas, downloadWorkspaceBackup,
     restoreWorkspaceBackup,
   };

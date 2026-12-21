@@ -1040,7 +1040,7 @@ test("chat rail, message chrome and run details preserve the current draft", asy
   await turn.locator(".desk-user").hover();
   await expect(turn.locator(".chat-actions").first()).toHaveCSS("opacity","1");
   expect(await top()).toBe(before);
-  await turn.getByRole("button",{name:"已工作 18 秒"}).click();
+  await turn.getByRole("button",{name:"已用时 18s"}).click();
   await expect(turn.locator(".chat-preview")).toContainText("read-7");
   await turn.getByText("显示更多").click();
   await expect(turn.locator(".chat-preview")).toHaveCount(0);
@@ -1052,7 +1052,7 @@ test("chat rail, message chrome and run details preserve the current draft", asy
     await page.setViewportSize({width,height});
     for (const colorScheme of ["light","dark"] as const) {
       await page.emulateMedia({colorScheme});
-      await expect(page.locator(".chat-picker svg:last-child")).toBeVisible({visible:width===1024});
+      await expect(page.locator(".desk-main .chat-bar")).toHaveAttribute("data-compact", String(width === 1024));
       const sizes = await page.evaluate(() =>
         [document.documentElement,...document.querySelectorAll(".desk-scroll,.chat-bar")].map(el=>el.scrollWidth-el.clientWidth));
       expect(sizes).toEqual([0,0,0]);
@@ -1449,7 +1449,7 @@ test("P3 verified rule adoption, new session, drift and lossless canvas round tr
   await button("运行").click();
   const turn = page.locator(".desk-story article").filter({ hasText: "P2 delivery" });
   const hits = turn.getByRole("button", { name: /已参考 2 条项目决策/ });
-  const status = turn.getByRole("button", { name: /已工作/ });
+  const status = turn.getByRole("button", { name: /已用时/ });
   const diff = turn.locator(".chat-stat");
   await hits.click();
   await expect(turn.locator(".chat-drift")).toContainText(/代码漂移 · v1 · .*boot.py/);

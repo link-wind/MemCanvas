@@ -102,7 +102,7 @@ function MemoryTab({ api, t }: TabProps) {
   );
 }
 
-const cliNames: Record<CodingAgentId, string> = { codex: "Codex", claude: "Claude Code", agy: "Antigravity (agy)", dsh: "DSH", custom: "Custom" };
+const cliNames: Record<CodingAgentId, string> = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI", agy: "Antigravity (agy)", dsh: "DSH", custom: "Custom" };
 const cliIds = Object.keys(cliNames) as CodingAgentId[];
 
 function CodingTab({ api, t }: TabProps) {
@@ -208,9 +208,9 @@ function CodingTab({ api, t }: TabProps) {
                     value={draft.cli_overrides[id] ?? ""}
                     placeholder={agent?.executable ?? t("自动发现", "Auto-discover")}
                     onChange={e => setDraft({ ...draft, cli_overrides: { ...draft.cli_overrides, [id]: e.target.value } })} />
-                  {(id === "codex" || id === "claude") && <p className={hint}>
-                    {t("终端登录命令", "Sign in from a terminal")} <code>{id === "codex" ? "codex login" : "claude auth login"}</code>
-                    {id === "codex" && t(" · 对话默认使用 App Server", " · Chats use App Server by default")}
+                  {(id === "codex" || id === "claude" || id === "gemini") && <p className={hint}>
+                    {t("终端登录命令", "Sign in from a terminal")} <code>{id === "codex" ? "codex login" : id === "claude" ? "claude auth login" : "gemini"}</code>
+                    {id === "codex" ? t(" · 对话默认使用 App Server", " · Chats use App Server by default") : id === "gemini" ? t(" · 对话使用 ACP 协议", " · Chats use ACP") : ""}
                   </p>}
                 </div>
               </details>

@@ -29,9 +29,9 @@ it("times live work, collapses on completion and remembers each run across remou
   );
   const { rerender, unmount } = render(<TurnStatusLine zh runId="first" running startedAt={startedAt} />);
   act(() => vi.advanceTimersByTime(3000));
-  expect(screen.getByRole("status")).toHaveTextContent("正在处理 · 3 秒");
+  expect(screen.getByRole("status")).toHaveTextContent("处理中 3s");
   rerender(done);
-  const button = screen.getByRole("button", { name: "已工作 18 秒" });
+  const button = screen.getByRole("button", { name: "已用时 18s" });
   expect(button).toHaveAttribute("aria-expanded", "false");
   fireEvent.click(button);
   expect(screen.getByText("暂无步骤记录")).toBeVisible();
@@ -141,6 +141,6 @@ it("uses the wall time of overlapping spans when run timestamps are absent", asy
   useWorkspaceStore.setState({ client: { getAgentRun } as unknown as MemCanvasApiClient });
   render(<TurnStatusLine runId="overlap" running={false} zh />);
   fireEvent.click(screen.getByText("工作记录"));
-  expect(await screen.findByText("已工作 5 秒")).toBeVisible();
+  expect(await screen.findByText("已用时 5s")).toBeVisible();
   expect(screen.queryByText("显示更多")).toBeNull();
 });

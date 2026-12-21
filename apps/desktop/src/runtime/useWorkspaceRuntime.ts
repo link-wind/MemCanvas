@@ -30,6 +30,8 @@ export function useWorkspaceRuntime() {
         void useWorkspaceStore.getState().refreshWorkspaceLists().catch(() => {});
         void refreshActiveCanvas().catch(() => {});
         if (id) void threads.loadHistory(id).catch(() => {});
+        for (const sid of Object.keys(threads.queueBySession))
+          void threads.refreshQueue(sid).catch(() => {});
         for (const run of Object.values(threads.activeRunBySession))
           void threads.recoverRun(run).catch(() => {});
       }

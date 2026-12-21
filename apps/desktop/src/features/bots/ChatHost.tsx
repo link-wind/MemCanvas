@@ -1,12 +1,13 @@
 import { NoteSender, type SendFileNotes } from "../chat/diffNotes";
 import { ComposerDock } from "../chat/ComposerDock";
+import { DockedPromptCard } from "../chat/DockedPromptCard";
 import { WorkerPeekPane } from "./WorkerPeekPane";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import { Columns2, Laptop } from "lucide-react";
 import { isEditableTarget } from "../../components/ui";
 import { useAgentThreadsStore } from "../../stores/useAgentThreadsStore";
 import { useCanvasStore } from "../../stores/useCanvasStore";
-import { AgentsStage } from "../agents/AgentsStage";
+import { AgentsStage, InboxPrompt } from "../agents/AgentsStage";
 import { ThreadComposer } from "../agents/ThreadComposer";
 import { lazy, Suspense, useRef, useState } from "react";
 import { InlineGoal } from "../chat/InlineGoal";
@@ -32,12 +33,18 @@ export function ChatHost({ desk }: { desk: DeskNavigation }) {
     home,
     reading,
     dual,
-    show,
     archived,
   } = desk;
   const sender = useRef<SendFileNotes>(null);
   const [peek, setPeek] = useState<string>();
   const { questions, tasks } = desk.model;
+  const dockHomePrompts = !archived && !!home && view.writable;
+  const homePrompts = dockHomePrompts
+    ? questions.filter(([, item]) => item.session_id === bot.home_session_id)
+    : [];
+  const otherPrompts = dockHomePrompts
+    ? questions.filter(([, item]) => item.session_id !== bot.home_session_id)
+    : questions;
   const { workspace } = useWorkspaceStore();
   const {
     setTaskSnapshot,
@@ -132,7 +139,7 @@ export function ChatHost({ desk }: { desk: DeskNavigation }) {
               jump(task);
               if (attempt) setFocusRequest({ task: task.source_id, attempt });
             }}
-            inbox={questions}
+            inbox={otherPrompts}
             drawerTask={activeTaskId}
             inlineGoal={
               inlineGoal && view.writable && !archived ? (
@@ -165,8 +172,13 @@ export function ChatHost({ desk }: { desk: DeskNavigation }) {
                   setSeedGoal(goal);
                 }}
               />
-              <ComposerDock tasks={tasks} inbox={questions} zh={zh} peek={setPeek} />
-              <ThreadComposer session={home} key={home.id} compact onCommands={() => show("commands")} />
+              <ComposerDock tasks={tasks} inbox={otherPrompts} zh={zh} peek={setPeek} />
+              <DockedPromptCard
+                items={homePrompts}
+                zh={zh}
+                renderItem={(item) => <InboxPrompt item={item} inline />}
+              />
+              <ThreadComposer session={home} key={home.id} compact />
             </>
           )}
           {archived && <p className="desk-note">{t("已归档，仅供查阅", "Archived · read only")}</p>}

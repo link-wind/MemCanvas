@@ -253,8 +253,8 @@ for (const width of [1440, 1024])
       await recovered.getByRole("button", { name: /检查界面/ }).click();
       await expect(recovered).toContainText(/\d{13}/);
       await page.locator(".desk-sub").getByText("并排查看").click();
-      await pane("alpha").getByRole("button", { name: "停止" }).click();
-      await expect(pane("alpha").getByRole("button", { name: "停止" })).toHaveCount(0);
+      await pane("alpha").getByRole("button", { name: "停止", exact: true }).click();
+      await expect(pane("alpha").getByRole("button", { name: "停止", exact: true })).toHaveCount(0);
       await page.keyboard.press("Escape");
       await button("切换侧栏").click();
       const topSplit = page.locator(".desk-tabs").getByRole("button", { name: "并排查看" });

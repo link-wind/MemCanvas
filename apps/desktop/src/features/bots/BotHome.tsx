@@ -1,3 +1,4 @@
+import { ComposerCommands } from "../chat/composer/ComposerAutocompleteMenu";
 import { ArrowLeft, FolderOpen, GitBranch, Network } from "lucide-react";
 import type { BotView } from "../../api/types";
 import { isMacTauri } from "../../platform/bridge";
@@ -75,17 +76,18 @@ function Desktop({ view, request }: { view: BotView; request: Request }) {
   const { openSession } = desk.tabs;
   const { monitor, storage, watch, startWatch } = desk.watcher;
   const actions = [
-    { label: t("新建目标分工", "New goal plan"), run: () => setActiveTaskId("new") },
-    { label: dual, run: () => startWatch() },
-    ...(bot.archived ? [] : [{ label: t("关联独立会话", "Link a session"), run: () => show("link") }]),
-    { label: t("新建独立会话", "New independent session"), run: () => show("session") },
-    { label: t("按节点分工", "Plan from nodes"), run: () => show("plan") },
-    { label: t("配置本机 Agent", "Configure local agents"), run: () => openSettingsModal("coding") },
-    { label: t("查看项目结构", "Project structure"), run: () => showDeskTool("canvas") },
-    { label: t("文件与 Git", "Files & Git"), run: () => showDeskTool("files") },
+    { name: "plan", label: t("新建目标分工", "New goal plan"), run: () => setActiveTaskId("new") },
+    { name: "split", label: dual, run: () => startWatch() },
+    ...(bot.archived ? [] : [{ name: "link", label: t("关联独立会话", "Link a session"), run: () => show("link") }]),
+    { name: "session", label: t("新建独立会话", "New independent session"), run: () => show("session") },
+    { name: "nodes", label: t("按节点分工", "Plan from nodes"), run: () => show("plan") },
+    { name: "settings", label: t("配置本机 Agent", "Configure local agents"), run: () => openSettingsModal("coding") },
+    { name: "canvas", label: t("查看项目结构", "Project structure"), run: () => showDeskTool("canvas") },
+    { name: "files", label: t("文件与 Git", "Files & Git"), run: () => showDeskTool("files") },
   ];
   return (
     <div ref={root} data-overlay-root="" className={"desk" + (isMacTauri() ? " desk-mac" : "")}>
+      <ComposerCommands.Provider value={actions}>
       <div className="desk-body">
         <WorkspaceRail desk={desk} />
         <div className={"desk-main" + (!left && !showDirectory ? " desk-wide" : "")} hidden={!!monitor}>
@@ -107,6 +109,7 @@ function Desktop({ view, request }: { view: BotView; request: Request }) {
         {showInspector && <CanvasDetails zh={zh} />}
         <ResourcePanel desk={desk} />
       </div>
+      </ComposerCommands.Provider>
       <footer className="desk-footer">
         <button className="desk-link" onClick={() => showDeskTool("files")}>
           <GitBranch />

@@ -7,6 +7,7 @@ import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 
 const agentNames: Record<CodingAgentId, string> = {
   claude: "Claude Code",
+  gemini: "Gemini CLI",
   codex: "Codex",
   agy: "Antigravity",
   dsh: "DSH",

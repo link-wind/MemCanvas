@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { Plus } from "lucide-react";
-import type { AgentSession, BotRequest, BotView, WorkbenchBot } from "../../api/types";
+import type { AgentSession, BotRequest, BotView, CodingAgentId, WorkbenchBot } from "../../api/types";
 import { Button, Dialog, Input, SelectMenu, Textarea, isImeComposing } from "../../components/ui";
 import { ActionMenu, Hint } from "../../components/ui/ActionMenu";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import { useAgentThreadsStore } from "../../stores/useAgentThreadsStore";
 import { reportError } from "../agents/dispatch";
+import { BotDefaultsFields, type BotDefaults } from "./BotDefaultsFields";
 import type { Pair } from "./ExecutionDesk";
 
 export type Sheet =
@@ -59,6 +60,11 @@ export function DeskDialog({
   };
   const [name, setName] = useState(kind === "edit" ? bot.name : "");
   const [role, setRole] = useState(kind === "edit" ? bot.role : "");
+  const [defaults, setDefaults] = useState<BotDefaults>(() => ({
+    default_agent: kind === "edit" ? ((bot.default_agent ?? null) as CodingAgentId | null) : null,
+    default_model: kind === "edit" ? (bot.default_model ?? null) : null,
+    default_effort: kind === "edit" ? (bot.default_effort ?? null) : null,
+  }));
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [ids, setIds] = useState<string[]>([]);
@@ -78,7 +84,8 @@ export function DeskDialog({
           openSession(result.id);
         }
       } else if (kind === "edit" || kind === "create" || kind === "archive" || kind === "link") {
-        const result = await request({ action: kind, bot_id: bot.id, session_id: id, name, role });
+        const extra = kind === "edit" || kind === "create" ? defaults : {};
+        const result = await request({ action: kind, bot_id: bot.id, session_id: id, name, role, ...extra });
         if (result) close();
       }
     } catch (err) {
@@ -153,16 +160,19 @@ export function DeskDialog({
               />
             </label>
             {kind !== "session" && (
-              <label className="block">
-                {t("职责说明", "Role description")}
-                <Textarea
-                  rows={3}
-                  maxLength={400}
-                  className="mt-1 w-full"
-                  value={role}
-                  onChange={(e) => setRole(e.target.value)}
-                />
-              </label>
+              <>
+                <label className="block">
+                  {t("职责说明", "Role description")}
+                  <Textarea
+                    rows={3}
+                    maxLength={400}
+                    className="mt-1 w-full"
+                    value={role}
+                    onChange={(e) => setRole(e.target.value)}
+                  />
+                </label>
+                <BotDefaultsFields value={defaults} onChange={setDefaults} zh={zh} />
+              </>
             )}
             {kind === "edit" && (
               <ActionMenu

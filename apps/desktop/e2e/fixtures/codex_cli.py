@@ -67,6 +67,11 @@ send(id=rpc("initialize")["id"], result={"userAgent": "fixture"})
 rpc("initialized")
 request = receive()
 params = request["params"]
+if request["method"] == "model/list":
+    from codex_orca_modes import handle_model_list
+
+    handle_model_list(send, request["id"])
+    sys.exit()
 if request["method"] == "account/read":
     assert params == {"refreshToken": False}
     send(id=request["id"], result={"account": {
@@ -117,6 +122,11 @@ if "R4_FOLDER_READ" in text:
     answer = Path("policy.txt").read_text()
     event("item/completed", item={"type": "agentMessage", "id": "reply", "text": answer})
     event("turn/completed", turn={"id": "turn", "status": "completed"})
+    sys.exit()
+if mode == "orca-queue" or "ORCA_WAIT" in text or "ORCA_LONG" in text or "ORCA_MIX" in text:
+    from codex_orca_modes import handle_orca_turn
+
+    handle_orca_turn(mode=mode, text=text, cwd=cwd, readonly=readonly, turn=turn, send=send, event=event)
     sys.exit()
 if mode == "local":
     import time

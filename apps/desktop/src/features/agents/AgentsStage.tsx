@@ -1,20 +1,16 @@
 import { useStageRuns, useSessionInbox } from "../../stores/threadSelectors";
+import { useEntityEntry } from "../../stores/keyed";
 import { NoteSender, type SendFileNotes } from "../chat/diffNotes";
 import { InlineTurnDiff } from "../chat/InlineTurnDiff";
 import { Message, followUps } from "../chat/Message";
-import { TurnStatusLine } from "../chat/TurnStatusLine";
+import { TurnWorkingStatus } from "../chat/TurnWorkingStatus";
+import { JumpToLatestButton } from "../chat/JumpToLatestButton";
 import { MessageRail } from "../chat/MessageRail";
 import { MemoryReceiptRow } from "../chat/MemoryReceiptRow";
-import { CalmCard } from "../chat/CalmCard";
-import { ChevronRight, GitBranch, PanelRight, Workflow } from "lucide-react";
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type {
-  AgentInboxItem,
-  AgentSession,
-  BotTask,
-  CompiledContextResponse,
-  NodeModel,
-} from "../../api/types";
+import { DockedPromptCard } from "../chat/DockedPromptCard";
+import { ChevronRight, GitBranch, PanelRight } from "lucide-react";
+import { useContext, useLayoutEffect, useRef, useState } from "react";
+import type { AgentInboxItem, AgentSession, BotTask } from "../../api/types";
 import { Button, IconButton } from "../../components/ui";
 import { inboxKey, useAgentThreadsStore, type ThreadRun } from "../../stores/useAgentThreadsStore";
 import { useCanvasStore } from "../../stores/useCanvasStore";
@@ -25,166 +21,8 @@ import { TaskQuestionnaire } from "../coordination/TaskQuestionnaire";
 import { MarkdownView } from "../inspector/MarkdownView";
 import { QuestionOptionCard } from "../inspector/QuestionOptionCard";
 import { reportError } from "./dispatch";
+import { BoundNodes, ThreadContextDrawer } from "./ThreadContextDrawer";
 import { ThreadComposer } from "./ThreadComposer";
-
-function BoundNodes({ nodes }: { nodes: NodeModel[] }) {
-  const focus = useWorkspaceStore((s) => s.focusCanvasNode);
-  return nodes.map((n) => (
-    <Button key={n.id} size="xs" className="max-w-52" onClick={() => focus(n.id, n.canvas_id)}>
-      <Workflow size={13} />
-      <span className="truncate">{n.title}</span>
-    </Button>
-  ));
-}
-
-function ThreadContextDrawer({
-  session,
-  run,
-  nodes,
-}: {
-  session: AgentSession;
-  run?: ThreadRun;
-  nodes: NodeModel[];
-}) {
-  const { client, locale, openRepoDiff, repoStatus } = useWorkspaceStore();
-  const zh = locale === "zh";
-  const [preview, setPreview] = useState<CompiledContextResponse>();
-  const summary =
-    run?.result?.coding_summary ?? run?.result?.cost?.coding_summary ?? run?.record?.cost?.coding_summary;
-  const budget = summary?.packet_budget;
-  const candidate = summary?.candidate_drift;
-  const edges = useCanvasStore((s) => s.detail?.edges);
-  const caveats =
-    edges?.filter(
-      (e) => e.status === "active" && ["contradicts", "qualifies", "supersedes"].includes(e.relation),
-    ) ?? [];
-  const steps = run?.result?.traces ?? run?.record?.traces ?? run?.liveSteps ?? [];
-  useEffect(() => {
-    let live = true;
-    void client
-      ?.compileCanvasContext(session.canvas_id, {
-        query: run?.prompt,
-        focused_node_ids: session.bound_node_ids,
-        token_budget: 2400,
-      })
-      .then((res) => {
-        if (live) setPreview(res);
-      })
-      .catch((err) => {
-        if (live) reportError(err);
-      });
-    return () => {
-      live = false;
-    };
-  }, [client, session.id, run?.id]);
-  return (
-    <aside className="w-64 shrink-0 space-y-4 overflow-y-auto border-l border-border-subtle bg-surface-subtle p-4 text-xs text-ink-secondary xl:w-72">
-      <h2 className="text-sm font-semibold text-ink-primary">{zh ? "上下文" : "Context"}</h2>
-      <BoundNodes nodes={nodes} />
-      {run && (
-        <section className="space-y-1">
-          <h3 className="font-medium">{zh ? "运行用量" : "Run usage"}</h3>
-          {steps.map((s) => (
-            <p key={s.step}>
-              {zh ? "步骤" : "Step"} {s.step} · {s.compiled_tokens} tokens
-            </p>
-          ))}
-          {budget && (
-            <p>
-              {zh ? "源码" : "Code"} {budget.code_ref_tokens} · {zh ? "红线" : "Caveats"}{" "}
-              {budget.caveat_tokens}
-            </p>
-          )}
-        </section>
-      )}
-      {summary && (
-        <>
-          {summary.checkout_id && (
-            <section className="space-y-1">
-              <h3 className="font-medium">{zh ? "候选变更" : "Candidate changes"}</h3>
-              <button
-                className="break-all text-left font-mono text-accent-link hover:underline"
-                onClick={() => void openRepoDiff(undefined, false, summary.checkout_id ?? undefined)}
-              >
-                {summary.branch}
-              </button>
-              {candidate &&
-                ("error" in candidate ? (
-                  <p>{candidate.error}</p>
-                ) : (
-                  <p>
-                    {zh ? "漂移引用" : "Stale references"} · {candidate.stale_items.length}
-                    {" / "}
-                    {zh ? "受影响节点" : "Affected nodes"} · {candidate.impact.affected_node_ids.length}
-                  </p>
-                ))}
-            </section>
-          )}
-          <section className="space-y-1">
-            <h3 className="font-medium">
-              {zh ? "变更文件" : "Changed files"} · {summary.changed_files.length}
-            </h3>
-            {summary.changed_files.map((path) => (
-              <button
-                key={path}
-                className="block w-full truncate text-left text-accent-link hover:underline"
-                title={path}
-                onClick={() =>
-                  void openRepoDiff(
-                    path,
-                    !summary.checkout_id &&
-                      repoStatus?.dirty_files.some((f) => f.path === path && f.status[1] === " "),
-                    summary.checkout_id ?? undefined,
-                  )
-                }
-              >
-                {path}
-              </button>
-            ))}
-          </section>
-          <section>
-            <h3 className="font-medium">
-              {zh ? "注入红线" : "Injected caveats"} · {summary.injected_caveats.length}
-            </h3>
-            {summary.injected_caveats.map((c, i) => (
-              <p key={i} className="mt-1 break-words">
-                {c.summary || String(c.rationale || c.src_summary || c.ref || c.kind)}
-              </p>
-            ))}
-          </section>
-        </>
-      )}
-      {!summary && caveats.length > 0 && (
-        <section className="space-y-1">
-          <h3 className="font-medium">{zh ? "画布红线" : "Canvas caveats"}</h3>
-          {caveats.map((e) => (
-            <p key={e.id}>
-              {e.relation} · {e.rationale}
-            </p>
-          ))}
-        </section>
-      )}
-      {preview && (
-        <section className="space-y-2">
-          <h3 className="font-medium">
-            {zh ? "当前画布编译预览" : "Current canvas preview"} · {preview.estimated_tokens} tokens
-          </h3>
-          {preview.report?.node_decisions.map((n) => (
-            <div key={n.node_ref}>
-              <span className="font-medium text-ink-primary">{n.title}</span> · {n.decision} · {n.tokens}
-              <p className="text-ink-muted">{n.reason}</p>
-            </div>
-          ))}
-          {preview.warnings.map((w) => (
-            <p key={w} className="text-warning-ink">
-              {w}
-            </p>
-          ))}
-        </section>
-      )}
-    </aside>
-  );
-}
 
 export function InboxPrompt({ item, inline = false }: { item: AgentInboxItem; inline?: boolean }) {
   const [expanded, setExpanded] = useState(false);
@@ -369,27 +207,44 @@ export function AgentsStage({
     ...followUps(run),
   ]);
   const pending = Object.entries(inboxById);
+  const activeRunId = useEntityEntry(useAgentThreadsStore, "activeRunBySession", session.id);
   const scroll = useRef<HTMLDivElement>(null);
+  const followRef = useRef(true);
+  const prevRunRef = useRef(activeRunId);
+  const [away, setAway] = useState(false);
+  const jumpToLatest = () => {
+    followRef.current = true;
+    setAway(false);
+    if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
+  };
+  useLayoutEffect(() => {
+    if (activeRunId && activeRunId !== prevRunRef.current) jumpToLatest();
+    prevRunRef.current = activeRunId;
+  }, [activeRunId]);
   useLayoutEffect(() => {
     const pane = scroll.current;
     const content = pane?.firstElementChild;
     if (!pane || !content) return;
-    let following = true;
+    followRef.current = true;
+    setAway(false);
     let lastBottom = -1;
     const distance = () => pane.scrollHeight - pane.clientHeight - pane.scrollTop;
     const onScroll = () => {
-      // Hidden panes report zero geometry. A delayed scroll from a previous
-      // auto-follow may also arrive after the next burst grew the log.
       if (!pane.clientHeight || pane.scrollTop === lastBottom) return;
-      following = distance() < 60;
-      if (!following) lastBottom = -1;
+      const dist = distance();
+      followRef.current = dist < 60;
+      if (followRef.current) setAway(false);
+      else {
+        lastBottom = -1;
+        setAway(true);
+      }
     };
     const fit = () => {
-      if (!following || !pane.clientHeight) return;
-      // Respect an upward scroll even before the browser delivers its event.
+      if (!followRef.current || !pane.clientHeight) return;
       if (pane.scrollTop < lastBottom && distance() >= 60) {
-        following = false;
+        followRef.current = false;
         lastBottom = -1;
+        setAway(true);
         return;
       }
       pane.scrollTop = pane.scrollHeight;
@@ -397,8 +252,6 @@ export function AgentsStage({
     };
     fit();
     if (typeof ResizeObserver === "undefined") return;
-    // Observe rendered height, not every incoming token. Reopening a hidden
-    // split pane also changes its size, even if the stream has stopped.
     const observer = new ResizeObserver(fit);
     observer.observe(pane);
     observer.observe(content);
@@ -442,7 +295,7 @@ export function AgentsStage({
                     {followUps(r).map((input) => (
                       <Message key={input.id} message={input} zh={zh} sessionId={sessionId} />
                     ))}
-                    <TurnStatusLine runId={r.id} running={r.status === "running"} run={r} zh={zh}>
+                    <TurnWorkingStatus runId={r.id} running={r.status === "running"} status={r.status} run={r} zh={zh}>
                       {r.streamingReasoning || steps.length > 0 ? (
                         <>
                           {r.streamingReasoning && (
@@ -464,7 +317,7 @@ export function AgentsStage({
                           )}
                         </>
                       ) : null}
-                    </TurnStatusLine>
+                    </TurnWorkingStatus>
                     {text && (
                       <Message
                         message={{ id: r.id + ":answer", text }}
@@ -533,17 +386,10 @@ export function AgentsStage({
               )}
             </div>
           </div>
-          <MessageRail messages={messages} viewport={scroll} zh={zh} />
+          <MessageRail messages={messages} viewport={scroll} zh={zh} onJump={() => { followRef.current = false; setAway(true); }} />
+          <JumpToLatestButton visible={away} zh={zh} onClick={jumpToLatest} />
         </div>
-        {!peek && !!pending.length && (
-          <div className="max-h-[46%] shrink-0 overflow-auto">
-            {pending.map(([key, item]) => (
-              <CalmCard key={key}>
-                <InboxPrompt item={item} />
-              </CalmCard>
-            ))}
-          </div>
-        )}
+        {!peek && <DockedPromptCard items={pending} zh={zh} restoreFocus={!parallel} renderItem={(item) => <InboxPrompt item={item} />} />}
         {!peek && !session.archived && (
           <ThreadComposer session={session} compact={compact} parallel={parallel || !!task} />
         )}

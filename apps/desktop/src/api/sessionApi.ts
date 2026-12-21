@@ -1,4 +1,7 @@
-import type { RunLaunch, RuntimeEvent } from "./schema.generated";
+import type {
+  QueueCreate, QueueDelivery, QueuedTurnItem, QueuePatch, RunLaunch, RuntimeEvent,
+  SendNow, SessionCreate, SteerReceipt,
+} from "./schema.generated";
 import type {
   AgentStreamEvent, AgentSession, AgentRunDetail, AgentInboxItem, CodingRunRequest,
   PersistedAgentRun,
@@ -10,7 +13,7 @@ export function sessionApi(http: Transport) {
     return http.request(`/api/canvases/${encodeURIComponent(canvasId)}/sessions?include_archived=${includeArchived}`);
   }
 
-  function createSession(canvasId: string, data: Partial<AgentSession>): Promise<AgentSession> {
+  function createSession(canvasId: string, data: Partial<AgentSession> | SessionCreate): Promise<AgentSession> {
     return http.request(`/api/canvases/${encodeURIComponent(canvasId)}/sessions`, {
       method: "POST", body: JSON.stringify(data),
     });
@@ -91,8 +94,39 @@ export function sessionApi(http: Transport) {
     return http.request(`/api/canvases/${encodeURIComponent(canvasId)}/agent/runs?${query}`);
   }
 
-  function steerCodex(runId: string, sessionId: string, turnId: string, text: string) {
-    return http.request<{ turn_id: string; accepted: boolean }>(`/api/agent/runs/${encodeURIComponent(runId)}/steer`, {
+  function queuePath(sessionId: string, itemId?: string) {
+    const base = `/api/agent/sessions/${encodeURIComponent(sessionId)}/queue`;
+    return itemId === undefined ? base : `${base}/${encodeURIComponent(itemId)}`;
+  }
+
+  function listQueuedTurns(sessionId: string) {
+    return http.request<QueuedTurnItem[]>(queuePath(sessionId), { cache: "no-store" });
+  }
+
+  function enqueueTurn(sessionId: string, body: QueueCreate) {
+    return http.request<QueuedTurnItem>(queuePath(sessionId), {
+      method: "POST", body: JSON.stringify(body),
+    });
+  }
+
+  function editQueuedTurn(sessionId: string, itemId: string, body: QueuePatch) {
+    return http.request<QueuedTurnItem>(queuePath(sessionId, itemId), {
+      method: "PATCH", body: JSON.stringify(body),
+    });
+  }
+
+  function deleteQueuedTurn(sessionId: string, itemId: string) {
+    return http.request<QueuedTurnItem>(queuePath(sessionId, itemId), { method: "DELETE" });
+  }
+
+  function sendQueuedTurnNow(sessionId: string, itemId: string, body: SendNow = {}) {
+    return http.request<QueueDelivery>(queuePath(sessionId, itemId) + "/send-now", {
+      method: "POST", body: JSON.stringify(body),
+    });
+  }
+
+  function steerTurn(runId: string, sessionId: string, turnId: string, text: string) {
+    return http.request<SteerReceipt>(`/api/agent/runs/${encodeURIComponent(runId)}/steer`, {
       method: "POST",
       body: JSON.stringify({ session_id: sessionId, turn_id: turnId, text }),
     });
@@ -231,7 +265,8 @@ export function sessionApi(http: Transport) {
 
   return {
     listSessions, createSession, updateSession, launchRun, getAgentRun, getAgentInbox, streamRunEvents,
-    streamCodingAgent, listAgentRuns, steerCodex, cancelAgentRun, approveAgentTool,
+    streamCodingAgent, listAgentRuns, steerTurn, steerCodex: steerTurn, cancelAgentRun, approveAgentTool,
+    listQueuedTurns, enqueueTurn, editQueuedTurn, deleteQueuedTurn, sendQueuedTurnNow,
     answerAgentQuestion, connectEvents,
   };
 }

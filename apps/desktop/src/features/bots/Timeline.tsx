@@ -1,13 +1,13 @@
 import { AdoptAnswer } from "./AdoptAnswer";
 import { useRef } from "react";
 import type { BotEvent } from "../../api/types";
-import { replaceRecordEntries } from "../../stores/keyed";
+import { replaceRecordEntries, useEntityEntry } from "../../stores/keyed";
 import { useSessions, useSessionRuns } from "../../stores/threadSelectors";
 import { MemoryReceiptRow } from "../chat/MemoryReceiptRow";
 import { InlineTurnDiff } from "../chat/InlineTurnDiff";
 import { ArrowUpRight, ChevronRight, ListChecks } from "lucide-react";
 import { EventRow } from "../chat/EventRow";
-import { TurnStatusLine } from "../chat/TurnStatusLine";
+import { TurnWorkingStatus } from "../chat/TurnWorkingStatus";
 import { CalmCard } from "../chat/CalmCard";
 import { TimelineViewport, type Reading } from "./TimelineViewport";
 import { Message, followUps } from "../chat/Message";
@@ -58,6 +58,7 @@ export function Timeline({
   const ids = [bot.home_session_id, ...tasks.flatMap(t => t.session_ids)];
   const sessionsById = useSessions([...ids, ...view.timeline.map(e => e.session_id), ...inbox.map(([, i]) => i.session_id)]);
   const runsById = useSessionRuns(ids);
+  const activeHomeRunId = useEntityEntry(useAgentThreadsStore, "activeRunBySession", bot.home_session_id);
   const reconnect = useAgentThreadsStore(s => s.reconnect);
   const { focusCanvasNode, showDeskTool } = useWorkspaceStore.getState();
   const nodes = useCanvasStore((s) => s.detail?.nodes);
@@ -78,6 +79,7 @@ export function Timeline({
       visible={visible}
       count={rows.length + tasks.length + inbox.length}
       last={rows.at(-1)}
+      snapKey={activeHomeRunId}
       messages={messages}
       more={view.before ? more : undefined}
       zh={zh}
@@ -187,10 +189,11 @@ export function Timeline({
                   <Message key={input.id} message={input} sessionId={sessionId} zh={zh} />
                 ))}
                 <MemoryReceiptRow rowId={r.id} hits={r.memory_hits} zh={zh} />
-                <TurnStatusLine
+                <TurnWorkingStatus
                   runId={r.id}
                   run={run}
                   running={r.status === "running"}
+                  status={r.status}
                   startedAt={r.created_at}
                   finishedAt={r.finished_at}
                   zh={zh}

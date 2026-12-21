@@ -1,7 +1,9 @@
-import { useEntityField } from "../../stores/keyed";
+import { useEntityField, useEntityEntry } from "../../stores/keyed";
 import { NoteSender, withNotes, withoutSent, type DiffNote } from "../chat/diffNotes";
-import { MinimalComposer } from "../chat/MinimalComposer";
-import { useContext, useImperativeHandle, useState } from "react";
+import { ComposerTrayStack } from "../chat/ComposerTrayStack";
+import { ComposerCard } from "../chat/composer/ComposerCard";
+import type { ModelChoice } from "../chat/composer/AgentModelPopover";
+import { useContext, useEffect, useImperativeHandle, useState } from "react";
 import type { AgentSession, CodingPermissionMode } from "../../api/types";
 import { Button } from "../../components/ui";
 import { scope } from "../../runtime/runRegistry";
@@ -9,44 +11,46 @@ import { useAgentThreadsStore } from "../../stores/useAgentThreadsStore";
 import { useCanvasStore, isCanvasReadOnly } from "../../stores/useCanvasStore";
 import { codingRunOptions } from "../../stores/useInspectorStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
-import { AgentModelPicker } from "./AgentModelPicker";
 import { reportError } from "./dispatch";
 
 import { useModalStore } from "../../stores/useModalStore";
 
 export function ThreadComposer({
-  session,
+  session: initial,
   compact = false,
   parallel = false,
-  onCommands,
 }: {
   session: AgentSession;
   compact?: boolean;
   parallel?: boolean;
-  onCommands?: () => void;
 }) {
   const { client, locale, codingAgents, repoStatus, preferredCodingAgent, discoveringCodingAgents } =
     useWorkspaceStore();
+  const session = useEntityEntry(useAgentThreadsStore, "sessionsById", initial.id) ?? initial;
   const zh = locale === "zh";
   const prompt = useAgentThreadsStore((s) => s.draftsBySession[session.id] ?? "");
   const notes = useAgentThreadsStore((s) => s.notesBySession[session.id])?.filter((n) => n.attached) ?? [];
   const outgoing = withNotes(prompt, notes);
-  const runId = useAgentThreadsStore((s) => s.activeRunBySession[session.id]);
+  const runId = useEntityEntry(useAgentThreadsStore, "activeRunBySession", session.id);
+  useEffect(() => {
+    void useAgentThreadsStore.getState().refreshQueue(session.id).catch(reportError);
+  }, [client, session.id]);
   const readOnly = useCanvasStore(isCanvasReadOnly);
   const threads = useAgentThreadsStore.getState();
   const [starting, setStarting] = useState(false);
   const draft = useAgentThreadsStore((s) => s.composerBySession[session.id]);
   const transport = draft?.transport ?? "auto";
   const turn = useEntityField(useAgentThreadsStore, "runsById", runId, "codexTurn");
-  const [steering, setSteering] = useState(false);
-  const requested = turn?.permission_mode ?? draft?.permission ?? "read-only";
+  const [posting, setPosting] = useState(false);
+  const requested = draft?.permission ?? turn?.permission_mode ?? "read-only";
   // Older sessions keep their transcript. Pin the local agent only on an explicit choice or send.
   const executor = session.executor === "builtin" ? preferredCodingAgent : session.executor;
   const customModel = draft?.model ?? (session.executor === "builtin" ? "" : session.model);
   const setPermission = (permission: CodingPermissionMode) => threads.configure(session.id, { permission });
   const [changing, setChanging] = useState(false);
   const adapter = codingAgents.find((a) => a.id === executor);
-  const options = codingRunOptions(adapter, transport, requested);
+  const preferAcp = executor === "gemini" || (adapter?.supports_acp && !adapter.supports_stream_json);
+  const options = codingRunOptions(adapter, transport === "auto" && preferAcp ? "acp" : transport, requested);
   const git = !!repoStatus?.is_git_repo;
   const permissions = git
     ? options.permissions
@@ -61,73 +65,101 @@ export function ThreadComposer({
   const location = git ? (draft?.location ?? automatic) : "direct";
   const supported = adapter?.available && !!permission;
   const model = options.supportsModel ? customModel.trim() : "";
-  const unavailable = !supported || readOnly || starting || changing || !!runId;
+  const reasoning_effort = options.supportsModel
+    ? (draft?.reasoning_effort !== undefined ? draft.reasoning_effort : (session.reasoning_effort ?? null))
+    : null;
+  const unavailable = !supported || readOnly || session.archived || posting || changing || (starting && !runId);
   const disabled = !outgoing.trim() || unavailable;
   const sender = useContext(NoteSender);
   useImperativeHandle(sender, () => (fileNotes) => send(fileNotes));
 
-  async function steer() {
-    if (!runId || !turn?.can_steer || !client || steering || !outgoing.trim() || readOnly) return;
+  async function save(choice: ModelChoice) {
     const { current } = scope();
-    setSteering(true);
+    if (!client || changing || readOnly || session.archived) return false;
+    setChanging(true);
     try {
-      const result = await client.steerCodex(runId, session.id, turn.turn_id, outgoing);
-      if (!current()) return;
-      if (!result.accepted || result.turn_id !== turn.turn_id)
-        throw new Error(zh ? "指令未确认" : "Input not acknowledged");
-      threads.editNotes(session.id, (prev) => withoutSent(prev, notes));
-      const store = useAgentThreadsStore.getState();
-      if (store.draftsBySession[session.id] === prompt) store.setDraft(session.id, "");
-      useWorkspaceStore
-        .getState()
-        .pushToast(zh ? "Codex 已收到补充指令" : "Codex received your input", "info");
+      await threads.updateSession(session.id, choice);
+      if (!current() || !useAgentThreadsStore.getState().sessionsById[session.id]) return false;
+      threads.configure(session.id, {
+        model: choice.model,
+        reasoning_effort: choice.reasoning_effort,
+        ...(choice.executor !== executor ? { transport: "auto", permission: "read-only" } as const : {}),
+      });
+      return true;
+    } catch (error) {
+      if (current()) reportError(error);
+      return false;
+    } finally {
+      setChanging(false);
+    }
+  }
+
+  const request = {
+    prompt: outgoing,
+    focused_node_id: session.bound_node_ids[0],
+    permission_mode: permission,
+    coding_agent: executor,
+    execution_location: location,
+    transport: options.transport,
+    model: model || undefined,
+    reasoning_effort,
+  } as const;
+
+  function accepted(sent: DiffNote[], consumeDraft: boolean) {
+    if (sent.length) threads.editNotes(session.id, prev => withoutSent(prev, sent));
+    if (consumeDraft && useAgentThreadsStore.getState().draftsBySession[session.id] === prompt)
+      threads.setDraft(session.id, "");
+  }
+
+  async function followUp(steer: boolean) {
+    if (!runId || !client || posting || !outgoing.trim() || readOnly || session.archived) return;
+    if (steer ? !turn?.can_steer : unavailable) return;
+    const { current } = scope();
+    setPosting(true);
+    try {
+      if (steer && turn) {
+        const result = await client.steerTurn(runId, session.id, turn.turn_id, outgoing);
+        if (!current()) return;
+        if (!result.accepted || result.turn_id !== turn.turn_id || result.run_id !== runId)
+          throw new Error(zh ? "指令未确认" : "Input not acknowledged");
+        useWorkspaceStore.getState().pushToast(zh ? "已收到补充指令" : "Input received", "info");
+      } else {
+        await client.enqueueTurn(session.id, request);
+        if (!current()) return;
+        void threads.refreshQueue(session.id).catch(reportError);
+      }
+      accepted(notes, true);
     } catch (err) {
       if (current()) reportError(err);
     } finally {
-      setSteering(false);
+      setPosting(false);
     }
   }
 
   async function send(fileNotes?: DiffNote[]) {
     const originCanvas = useCanvasStore.getState().activeCanvasId;
     const { current } = scope();
-    if (unavailable || session.archived || (originCanvas && originCanvas !== session.canvas_id)) {
+    if (unavailable || runId || (originCanvas && originCanvas !== session.canvas_id)) {
       if (fileNotes)
         reportError(new Error(zh ? "当前无法发送，请稍后重试" : "Composer unavailable. Try again later."));
       return;
     }
     const sent = fileNotes ?? notes;
     setStarting(true);
-    const body = {
-      prompt: fileNotes ? withNotes("", fileNotes) : outgoing,
-      session_id: session.id,
-      focused_node_id: session.bound_node_ids[0],
-      permission_mode: permission,
-    };
+    const body = { ...request, session_id: session.id, prompt: fileNotes ? withNotes("", fileNotes) : outgoing };
     try {
-      if (session.executor !== executor || session.model !== model)
-        await threads.updateSession(session.id, { executor, model });
       if (
-        useCanvasStore.getState().activeCanvasId !== originCanvas ||
-        !current() ||
-        !useAgentThreadsStore.getState().sessionsById[session.id]
+        session.executor !== executor ||
+        session.model !== model ||
+        (session.reasoning_effort ?? null) !== reasoning_effort
       )
-        return;
-      const request = {
-        ...body,
-        coding_agent: executor,
-        execution_location: location,
-        transport: options.transport,
-        model: model || undefined,
-      } as const;
+        await threads.updateSession(session.id, { executor, model, reasoning_effort });
+      if (useCanvasStore.getState().activeCanvasId !== originCanvas || !current() ||
+          !useAgentThreadsStore.getState().sessionsById[session.id]) return;
       if (sent.length) {
-        await threads.launch(session.canvas_id, "coding", request, undefined, () => {
-          threads.editNotes(session.id, (prev) => withoutSent(prev, sent));
-          if (!fileNotes && useAgentThreadsStore.getState().draftsBySession[session.id] === prompt)
-            threads.setDraft(session.id, "");
-        });
+        await threads.launch(session.canvas_id, "coding", body, undefined, () => accepted(sent, !fileNotes));
       } else {
-        await threads.launch(session.canvas_id, "coding", request);
+        await threads.launch(session.canvas_id, "coding", body);
       }
       if (
         client === useWorkspaceStore.getState().client &&
@@ -144,22 +176,25 @@ export function ThreadComposer({
   }
 
   return (
-    <MinimalComposer
-      session={session}
+    <>
+      <ComposerTrayStack sessionId={session.id} zh={zh} />
+      <ComposerCard
+      key={session.id}
+      canvasId={session.canvas_id}
       compact={compact}
-      zh={zh}
       prompt={prompt}
-      running={!!runId}
-      turn={turn}
-      agentModel={(adapter?.name ?? executor) + " · " + (model || (zh ? "默认模型" : "Default model"))}
-      permissions={permissions}
-      permission={permission}
-      onPermission={setPermission}
+      notes={notes}
+      options={{
+        zh, sessionId: session.id, running: !!runId, executor, model, reasoning_effort,
+        transport: options.transport, supportsModel: !!options.supportsModel, location,
+        permissions, permission, onPermission: setPermission, changing, save,
+      }}
+      canSteer={!!turn?.can_steer}
       disabled={disabled}
-      steerDisabled={!outgoing.trim() || readOnly || steering}
+      steerDisabled={!outgoing.trim() || readOnly || posting || session.archived}
       onSend={() => void send()}
-      onSteer={steer}
-      onCommands={onCommands}
+      onQueue={() => void followUp(false)}
+      onSteer={() => void followUp(true)}
       onStop={() =>
         runId &&
         void client
@@ -181,19 +216,6 @@ export function ThreadComposer({
             if (!result.cancelled) void threads.loadHistory(session.canvas_id, session.id).catch(reportError);
           })
           .catch(reportError)
-      }
-      picker={
-        <AgentModelPicker
-          session={session}
-          executor={executor}
-          options={options}
-          permission={permission}
-          location={location}
-          customModel={customModel}
-          changing={changing}
-          setChanging={setChanging}
-          disabled={!!runId || starting}
-        />
       }
       notice={
         !supported && (
@@ -227,5 +249,6 @@ export function ThreadComposer({
         )
       }
     />
+    </>
   );
 }

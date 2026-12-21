@@ -1,6 +1,5 @@
 apps/desktop/e2e/m2-coordination.spec.ts 1448
 apps/desktop/src/components/TopBar.tsx 595
-apps/desktop/src/features/agents/AgentsStage.tsx 544
 apps/desktop/src/features/bots/useDeskNavigation.ts 484
 apps/desktop/src/features/canvas/CanvasNodeCard.tsx 781
 apps/desktop/src/features/canvas/SmartAvoidEdge.tsx 667
@@ -12,7 +11,7 @@ apps/desktop/src/features/memory/ProjectMemoryPanel.tsx 440
 apps/desktop/src/features/repo/CodeViewer.tsx 422
 apps/desktop/src/features/repo/RepoPage.tsx 539
 apps/desktop/src/features/settings/SettingsPage.tsx 449
-apps/desktop/src/stores/useAgentThreadsStore.ts 485
+apps/desktop/src/stores/useAgentThreadsStore.ts 460
 apps/desktop/src/stores/useInspectorStore.ts 820
 apps/desktop/src/stores/useWorkspaceStore.ts 676
 packages/memcanvas-core/src/memcanvas/compiler/context_compiler.py 987
@@ -24,7 +23,7 @@ packages/memcanvas-core/src/memcanvas/engine/composition.py 827
 packages/memcanvas-core/src/memcanvas/engine/composition_validator.py 381
 packages/memcanvas-core/src/memcanvas/engine/consolidation.py 617
 packages/memcanvas-core/src/memcanvas/engine/export_backup.py 363
-packages/memcanvas-core/src/memcanvas/storage/run_repo.py 940
+packages/memcanvas-core/src/memcanvas/storage/run_repo.py 936
 packages/memcanvas-core/src/memcanvas/storage/schema.py 528
 packages/memcanvas-mcp/src/memcanvas_mcp/server.py 923
 packages/memcanvas-server/src/memcanvas_server/coding/integration.py 717

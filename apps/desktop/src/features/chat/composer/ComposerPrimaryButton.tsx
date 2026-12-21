@@ -1,0 +1,30 @@
+import { ArrowUp, CornerDownRight, ListEnd, Square } from "lucide-react";
+import { sendState, type Action, type SendInput } from "./sendState";
+
+export function ComposerPrimaryButton({ input, act, zh, notes }: {
+  input: SendInput;
+  act: (action: Action) => void;
+  zh: boolean;
+  notes: boolean;
+}) {
+  const { action, disabled } = sendState(input);
+  const Icon = { send: ArrowUp, stop: Square, queue: ListEnd, steer: CornerDownRight }[action];
+  const label = {
+    send: notes ? (zh ? "发送全部批注" : "Send all notes") : (zh ? "运行" : "Run"),
+    stop: zh ? "停止" : "Stop",
+    queue: zh ? "加入队列" : "Queue",
+    steer: zh ? "补充指令" : "Send follow-up",
+  }[action];
+  return (
+    <button type="button" className="chat-primary chat-send" data-action={action}
+      aria-label={label} title={label} disabled={disabled}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={(e) => {
+        if (e.detail > 1) return;
+        const next = sendState({ ...input, cmdOrCtrlHeld: input.cmdOrCtrlHeld || e.metaKey || e.ctrlKey });
+        if (!next.disabled) act(next.action);
+      }}>
+      <Icon size={action === "stop" ? 12 : 17} fill={action === "stop" ? "currentColor" : "none"} />
+    </button>
+  );
+}
