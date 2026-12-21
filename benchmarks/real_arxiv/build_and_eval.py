@@ -31,14 +31,15 @@ from memcanvas import (
     MemCanvasWorkspace,
     NodeViewState,
 )
-from memcanvas.backends import FilesystemBackend, FlatGraphBackend, MemCanvasBackend
-from memcanvas.runtime import (
+from memcanvas_eval.backends import MemCanvasBackend
+from memcanvas_eval.runtime import (
     AgentRunResult,
     AgentRuntime,
     ChatMessage,
     ProviderGateway,
     TaskState,
 )
+from memcanvas_eval.backends import FilesystemBackend, FlatGraphBackend
 from memcanvas_server.ingestion import ingest_arxiv
 
 RELATED_WORK_PAPERS: list[dict[str, str]] = [

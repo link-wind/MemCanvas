@@ -2,21 +2,15 @@
 
 from __future__ import annotations
 
-import json
-import re
 from collections import defaultdict
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from memcanvas.domain.models import Capsule, CompositionFinding, Node
 from memcanvas.storage.sqlite_store import SQLiteStore
 
-if TYPE_CHECKING:
-    from memcanvas.runtime.gateway import ProviderGateway
-
 SemanticReviewCallable = Callable[[list[dict[str, Any]]], list[dict[str, Any]]]
 
-_JSON_BLOCK_RE = re.compile(r"\{[\s\S]*\}")
 
 
 def _norm_key(domain: str | None, key: str | None) -> tuple[str, str] | None:
@@ -45,10 +39,6 @@ class CompositionValidator:
         canvas_id: str,
         *,
         enable_semantic_review: bool = False,
-        gateway: ProviderGateway | None = None,
-        model: str = "deepseek-v3.2",
-        provider_name: str | None = None,
-        timeout_seconds: float = 15.0,
         semantic_reviewer: SemanticReviewCallable | None = None,
     ) -> list[CompositionFinding]:
         """Run L1 + L2 deterministic checks and optional L3 narrow semantic conflict review."""
@@ -64,10 +54,6 @@ class CompositionValidator:
             findings.extend(
                 self._run_l3_semantic(
                     mounted,
-                    gateway=gateway,
-                    model=model,
-                    provider_name=provider_name,
-                    timeout_seconds=timeout_seconds,
                     semantic_reviewer=semantic_reviewer,
                 )
             )
@@ -366,10 +352,6 @@ class CompositionValidator:
         self,
         mounted: list[tuple[Node, Capsule]],
         *,
-        gateway: ProviderGateway | None,
-        model: str,
-        provider_name: str | None,
-        timeout_seconds: float,
         semantic_reviewer: SemanticReviewCallable | None,
     ) -> list[CompositionFinding]:
         node_by_cap: dict[str, str] = {}
@@ -410,14 +392,6 @@ class CompositionValidator:
         try:
             if semantic_reviewer is not None:
                 raw_conflicts = semantic_reviewer(payload_capsules)
-            elif gateway is not None:
-                raw_conflicts = self._invoke_gateway_review(
-                    gateway,
-                    payload_capsules,
-                    model=model,
-                    provider_name=provider_name,
-                    timeout_seconds=timeout_seconds,
-                )
         except Exception:
             # Graceful fallback: never fail L1/L2 validation if L3 LLM call errors/times out.
             return []
@@ -452,47 +426,3 @@ class CompositionValidator:
                 )
             )
         return findings
-
-    @staticmethod
-    def _invoke_gateway_review(
-        gateway: ProviderGateway,
-        payload_capsules: list[dict[str, Any]],
-        *,
-        model: str,
-        provider_name: str | None,
-        timeout_seconds: float,
-    ) -> list[dict[str, Any]]:
-        from memcanvas.runtime.llm import ChatMessage
-
-        client, _ = gateway.resolve(
-            model,
-            provider_name=provider_name,
-            auto_discover=False,
-        )
-        client.timeout_seconds = min(float(client.timeout_seconds), timeout_seconds)
-        client.max_retries = 0
-        system_prompt = (
-            "You are a strict semantic contract compatibility auditor for MemCanvas Capsules. "
-            "Given compact Capsule contracts (claims, constraints, assumptions, caveats), "
-            "identify ONLY genuine semantic conflicts or incompatible assumptions between "
-            "distinct capsules. Return valid JSON ONLY with schema: "
-            '{"conflicts": [{"capsule_ids": ["cap_a", "cap_b"], "severity": "warning"|"error", '
-            '"message": "...", "statements": ["...", "..."], "remediation": "..."}]}. '
-            'If there are no real conflicts, return {"conflicts": []}.'
-        )
-        user_prompt = json.dumps({"capsules": payload_capsules}, ensure_ascii=False)
-        resp = client.generate(
-            [
-                ChatMessage(role="system", content=system_prompt),
-                ChatMessage(role="user", content=user_prompt),
-            ],
-            [],
-            temperature=0.0,
-        )
-        text = (resp.content or "").strip()
-        match = _JSON_BLOCK_RE.search(text)
-        if not match:
-            return []
-        parsed = json.loads(match.group(0))
-        conflicts = parsed.get("conflicts") if isinstance(parsed, dict) else []
-        return conflicts if isinstance(conflicts, list) else []

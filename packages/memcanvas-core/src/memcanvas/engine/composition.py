@@ -6,7 +6,6 @@ import math
 import re
 import uuid
 from collections import Counter, defaultdict, deque
-from typing import TYPE_CHECKING
 
 import networkx as nx
 
@@ -35,9 +34,6 @@ from memcanvas.engine.composition_validator import (
 )
 from memcanvas.engine.scope import ScopeManager
 from memcanvas.storage.sqlite_store import SQLiteStore
-
-if TYPE_CHECKING:
-    from memcanvas.runtime.gateway import ProviderGateway
 
 _WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{2,}|[\u4e00-\u9fff]{2,}")
 _STOPWORDS = frozenset(
@@ -149,10 +145,6 @@ class CompositionEngine:
         canvas_id: str,
         *,
         enable_semantic_review: bool = False,
-        gateway: ProviderGateway | None = None,
-        model: str = "deepseek-v3.2",
-        provider_name: str | None = None,
-        timeout_seconds: float = 15.0,
         semantic_reviewer: SemanticReviewCallable | None = None,
     ) -> list[CompositionFinding]:
         """Validate cross-capsule composition compatibility (L1/L2 + optional L3)."""
@@ -160,10 +152,6 @@ class CompositionEngine:
         return self.validator.validate_canvas(
             canvas_id,
             enable_semantic_review=enable_semantic_review,
-            gateway=gateway,
-            model=model,
-            provider_name=provider_name,
-            timeout_seconds=timeout_seconds,
             semantic_reviewer=semantic_reviewer,
         )
 
@@ -382,7 +370,7 @@ class CompositionEngine:
             visited_capsules.append(cap.id)
 
             snap = self._store.get_snapshot(cap.source_canvas_id, cap.source_version)
-            active_nodes = [n for n in snap.nodes if n.status != "archived"]
+            active_nodes = [n for n in snap.nodes if n.status == "active" and self._store.accepted_source(n)]
             node_map = {n.id: n for n in active_nodes}
 
             # Map intra-snapshot conflict / qualifier / superseding neighbors.
@@ -778,7 +766,7 @@ class CompositionEngine:
         return sorted(combined)
 
     def _build_detail_index(self, snapshot: CanvasSnapshot) -> dict[str, list[str]]:
-        active = [n for n in snapshot.nodes if n.status != "archived"]
+        active = [n for n in snapshot.nodes if n.status == "active" and self._store.accepted_source(n)]
         inverted: dict[str, list[str]] = defaultdict(list)
         for node in active:
             terms = extract_terms(f"{node.title} {node.content} {node.source_ref or ''}")

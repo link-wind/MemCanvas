@@ -69,11 +69,30 @@ jobs:
           assert not _is_process_alive(999_999_999)
           PY
       - name: Build and smoke-test sidecar
-        run: uv run --no-group research --no-dev --with pyinstaller python scripts/build_sidecar.py --tauri-triple ${{ matrix.triple }} --smoke-test
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            args=(--onedir)
+            echo "SIDECAR_CONFIG=src-tauri/tauri.sidecar.macos.conf.json" >> "$GITHUB_ENV"
+          else
+            args=(--tauri-triple "${{ matrix.triple }}")
+            echo "SIDECAR_CONFIG=src-tauri/tauri.sidecar.conf.json" >> "$GITHUB_ENV"
+          fi
+          uv run --no-group research --no-dev --with pyinstaller python scripts/build_sidecar.py "${args[@]}" --smoke-test
       - name: Install desktop dependencies
         run: npm --prefix apps/desktop ci
       - name: Build native installers
-        run: npm --prefix apps/desktop run tauri -- build --config src-tauri/tauri.sidecar.conf.json --bundles ${{ matrix.bundles }}
+        run: npm --prefix apps/desktop run tauri -- build --config "$SIDECAR_CONFIG" --bundles ${{ matrix.bundles }}
+      - name: Verify the macOS bundle signature, engine layout and both protocols
+        if: runner.os == 'macOS'
+        run: |
+          codesign --verify --deep --strict apps/desktop/src-tauri/target/release/bundle/macos/MemCanvas.app
+          uv run --no-group research --no-dev python - <<'PY'
+          from pathlib import Path
+          from scripts.build_sidecar import smoke_test
+          contents = Path("apps/desktop/src-tauri/target/release/bundle/macos/MemCanvas.app/Contents")
+          assert (contents / "Frameworks/base_library.zip").samefile(contents / "Resources/base_library.zip")
+          smoke_test((contents / "MacOS/memcanvas-sidecar").resolve(strict=True))
+          PY
       - name: Collect installers
         run: |
           shopt -s failglob

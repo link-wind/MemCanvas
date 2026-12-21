@@ -20,7 +20,6 @@ from memcanvas.engine.composition_validator import SemanticReviewCallable
 
 if TYPE_CHECKING:
     from memcanvas.engine.embeddings import TextEmbedder
-    from memcanvas.runtime.gateway import ProviderGateway
     from memcanvas.workspace import MemCanvasWorkspace
 
 
@@ -122,20 +121,12 @@ class WorkspaceApplicationService:
         canvas_id: str,
         *,
         enable_semantic_review: bool = False,
-        gateway: ProviderGateway | None = None,
-        model: str = "deepseek-v3.2",
-        provider_name: str | None = None,
-        timeout_seconds: float = 15.0,
         semantic_reviewer: SemanticReviewCallable | None = None,
     ) -> list[CompositionFinding]:
         return self._ws.composition.validate_composition(
             actor_id,
             canvas_id,
             enable_semantic_review=enable_semantic_review,
-            gateway=gateway,
-            model=model,
-            provider_name=provider_name,
-            timeout_seconds=timeout_seconds,
             semantic_reviewer=semantic_reviewer,
         )
 

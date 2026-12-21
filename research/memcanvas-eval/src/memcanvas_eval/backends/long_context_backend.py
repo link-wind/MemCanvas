@@ -7,7 +7,7 @@ from typing import Any
 
 from memcanvas.domain.models import CompiledContext, DocChunk
 from memcanvas.engine.composition import estimate_tokens
-from memcanvas.runtime.protocol import TaskState, ToolResult, ToolSpec
+from memcanvas_eval.runtime.protocol import TaskState, ToolResult, ToolSpec
 
 
 class LongContextBackend:

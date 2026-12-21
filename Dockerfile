@@ -15,7 +15,7 @@ COPY --from=ghcr.io/astral-sh/uv:0.6 /uv /usr/local/bin/uv
 COPY pyproject.toml uv.lock README.md ./
 COPY packages/ ./packages/
 
-RUN uv sync --no-dev --no-group research
+RUN uv sync --frozen --no-dev --no-group research
 
 COPY --from=web-builder /build/apps/desktop/dist /app/web-dist
 

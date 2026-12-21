@@ -4,8 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from memcanvas.backends.retrieval import FastEmbedder, Passage, SemanticMemoryBackend, TextEmbedder
 from memcanvas.domain.models import DocChunk
+
+from memcanvas_eval.backends.retrieval import (
+    FastEmbedder,
+    Passage,
+    SemanticMemoryBackend,
+    TextEmbedder,
+)
 
 
 class DenseRAGBackend(SemanticMemoryBackend):

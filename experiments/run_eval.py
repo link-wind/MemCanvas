@@ -2,13 +2,14 @@
 
 Examples:
     # Offline harness & mechanistic smoke test (zero API cost)
-    uv run python -m experiments.run_eval --mode dryrun
+    uv run --group research python -m experiments.run_eval --mode dryrun
 
     # Verify Magpie DeepSeek connectivity & tool calling
-    uv run python -m experiments.run_eval --ping-model workbuddy/deepseek-v4.1-flash
+    uv run --group research python -m experiments.run_eval \
+        --ping-model workbuddy/deepseek-v4.1-flash
 
     # Live LLM evaluation via local Magpie gateway
-    uv run python -m experiments.run_eval \
+    uv run --group research python -m experiments.run_eval \
         --mode live --provider magpie --model workbuddy/deepseek-v4.1-flash \
         --reasoning-effort none --budget 320
 """
@@ -23,13 +24,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from memcanvas.backends import (
-    FilesystemBackend,
-    FlatGraphBackend,
-    MemCanvasBackend,
-    ModularGraphBackend,
-)
-from memcanvas.runtime import (
+from memcanvas_eval.backends import MemCanvasBackend, ModularGraphBackend
+from memcanvas_eval.runtime import (
     AgentRunResult,
     AgentRuntime,
     LLMProvider,
@@ -40,6 +36,7 @@ from memcanvas.runtime import (
     TaskState,
 )
 from memcanvas.workspace import MemCanvasWorkspace
+from memcanvas_eval.backends import FilesystemBackend, FlatGraphBackend
 
 from benchmarks.scicanvas import (
     SciCompositionTask,

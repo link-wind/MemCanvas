@@ -19,8 +19,15 @@ jobs:
         run: uv sync --no-group research --all-packages
       - name: Lint with Ruff
         run: uv run ruff check packages tests
-      - name: Run pytest suite
-        run: uv run pytest -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Install desktop compiler for ratchet tests
+        run: npm --prefix apps/desktop ci --ignore-scripts
+      - name: Run product pytest suite
+        run: uv run --frozen --no-group research pytest -m "not research" -v
 
   frontend:
     name: Desktop / Web Frontend
@@ -36,6 +43,12 @@ jobs:
         run: npm --prefix apps/desktop ci
       - name: Typecheck and build
         run: npm --prefix apps/desktop run build
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+      - name: Check architecture and lazy bundles
+        run: python scripts/ratchets/run_all.py --require-dist
       - name: Run Vitest suite
         run: npm --prefix apps/desktop test
 

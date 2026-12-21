@@ -24,6 +24,7 @@ members = [
 memcanvas-core = { workspace = true }
 memcanvas-mcp = { workspace = true }
 memcanvas-server = { workspace = true }
+memcanvas-eval = { path = "research/memcanvas-eval", editable = true }
 
 [dependency-groups]
 dev = [
@@ -31,17 +32,13 @@ dev = [
     "pytest>=8.3.0",
     "ruff>=0.8.0",
 ]
-research = [
-    "fastembed>=0.7,<1",
-    "numpy>=1.26,<3",
-    "scikit-learn>=1.6,<2",
-    "umap-learn>=0.5.7,<0.6",
-]
+research = ["memcanvas-eval"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-q"
+markers = ["research: optional paper, comparison and benchmark suites (--group research)"]
 
 [tool.ruff]
 line-length = 100

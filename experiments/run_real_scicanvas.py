@@ -12,10 +12,10 @@ from statistics import mean
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from memcanvas.backends.retrieval import BGE_MODEL, FastEmbedder
-from memcanvas.runtime import CostTracker, TaskState
-from memcanvas.runtime.gateway import ProviderConfig, ProviderGateway
+from memcanvas_eval.runtime import CostTracker, TaskState
+from memcanvas_eval.runtime.gateway import ProviderConfig, ProviderGateway
 from memcanvas.workspace import MemCanvasWorkspace
+from memcanvas_eval.backends.retrieval import BGE_MODEL, FastEmbedder
 
 from benchmarks.real_scicanvas.evaluator import (
     BACKENDS,

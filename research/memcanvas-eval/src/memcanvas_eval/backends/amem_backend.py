@@ -6,9 +6,14 @@ import json
 import logging
 from collections.abc import Iterable
 
+from memcanvas.domain.models import DocChunk
+from memcanvas_eval.runtime.agent_runtime import _extract_json_object
+from memcanvas_eval.runtime.cost import CostTracker
+from memcanvas_eval.runtime.llm import LLMProvider
+from memcanvas_eval.runtime.protocol import ToolSpec
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-from memcanvas.backends.retrieval import (
+from memcanvas_eval.backends.retrieval import (
     FastEmbedder,
     IndexingModel,
     Passage,
@@ -16,11 +21,6 @@ from memcanvas.backends.retrieval import (
     TextEmbedder,
     _unit_vector,
 )
-from memcanvas.domain.models import DocChunk
-from memcanvas.runtime.agent_runtime import _extract_json_object
-from memcanvas.runtime.cost import CostTracker
-from memcanvas.runtime.llm import LLMProvider
-from memcanvas.runtime.protocol import ToolSpec
 
 logger = logging.getLogger(__name__)
 

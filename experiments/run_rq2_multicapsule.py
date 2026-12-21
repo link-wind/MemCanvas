@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 from pathlib import Path
 
-from memcanvas.runtime import AgentRunResult
+from memcanvas_eval.runtime import AgentRunResult
 
 from benchmarks.scicanvas import TaskScore, build_multi_capsule_tasks
 from experiments.run_eval import ALL_BACKENDS, _load_gateway, format_summary_markdown

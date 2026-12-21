@@ -23,7 +23,10 @@ from memcanvas.engine.repo_sync import (
     refresh_canvas_code_refs,
     write_workspace_meta,
 )
-from memcanvas.runtime.toolsets import build_epistemic_canvas_tools
+from memcanvas.engine.graph_queries import get_canvas_overview, trace_impact
+from memcanvas.engine.graph_edits import create_canvas, mutate_graph
+from .project_resolver import describe_projects, resolve_project, visible_node
+from memcanvas.storage.project_repo import current_project, project_directory
 from memcanvas.workspace import MemCanvasWorkspace
 from pydantic import BaseModel
 
@@ -81,15 +84,10 @@ class _ProposeArguments(BaseModel):
     expected_rev: int | None = None
 
 
-_SLIM_TOOL_NAMES = frozenset(
-    {
-        "memcanvas_compile",
-        "memcanvas_mutate",
-        "memcanvas_expand",
-        "memcanvas_sync_drift",
-        "memcanvas_overview",
-    }
-)
+_SLIM_TOOL_NAMES = {
+    "memcanvas_compile", "memcanvas_mutate", "memcanvas_expand",
+    "memcanvas_sync_drift", "memcanvas_overview",
+}
 
 
 class MemCanvasMCPServer:
@@ -111,7 +109,6 @@ class MemCanvasMCPServer:
         self.workspace_dir: Path | None = (
             workspace_dir.expanduser().resolve() if workspace_dir is not None else None
         )
-        self._epistemic = {t.spec.name: t for t in build_epistemic_canvas_tools(workspace)}
 
     @classmethod
     def from_workspace_dir(
@@ -135,14 +132,14 @@ class MemCanvasMCPServer:
     def _require_workspace_dir(self) -> Path:
         if self.workspace_dir is None:
             raise InvalidReferenceError("This operation requires a disk-backed workspace.")
-        return self.workspace_dir
+        return project_directory(self.workspace_dir, current_project.get())
 
     def tool_definitions(self) -> list[dict[str, Any]]:
         """Expose compact canvas, memory, proposal, and code drift sync schemas."""
         tools: list[dict[str, Any]] = [
             {
                 "name": "memcanvas_overview",
-                "description": "List canvases/capsules or inspect one graph, working_rev and lint.",
+                "description": "List graphs or inspect nodes, revision and lint.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {"canvas_id": {"type": "string"}},
@@ -150,7 +147,7 @@ class MemCanvasMCPServer:
             },
             {
                 "name": "memcanvas_compile",
-                "description": "Compile in one call. Omit canvas_id to auto-route by query.",
+                "description": "Compile context. No IDs: auto-route.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -281,7 +278,7 @@ class MemCanvasMCPServer:
             },
             {
                 "name": "memcanvas_pack",
-                "description": "Freeze a versioned capsule and lint its contract.",
+                "description": "Freeze and lint a capsule.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -305,7 +302,7 @@ class MemCanvasMCPServer:
             },
             {
                 "name": "memcanvas_expand",
-                "description": "Expand capsule evidence and caveats within a token budget.",
+                "description": "Expand capsule evidence.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -321,7 +318,7 @@ class MemCanvasMCPServer:
             {
                 "name": "memcanvas_trace_impact",
                 "description": (
-                    "Trace downstream nodes and dependent canvases affected by a node change."
+                    "Trace downstream impact."
                 ),
                 "inputSchema": {
                     "type": "object",
@@ -334,7 +331,7 @@ class MemCanvasMCPServer:
             },
             {
                 "name": "memcanvas_memory",
-                "description": "Read, append to, or replace workspace MEMORY.md rules.",
+                "description": "Read or update MEMORY.md.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -348,7 +345,7 @@ class MemCanvasMCPServer:
             },
             {
                 "name": "memcanvas_sync_drift",
-                "description": "Analyze code_ref drift and Git impact or refresh reviewed hashes.",
+                "description": "Check drift or refresh hashes.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -372,8 +369,7 @@ class MemCanvasMCPServer:
             {
                 "name": "memcanvas_init_repo",
                 "description": (
-                    "Bind a local repo and seed an architecture canvas with code_ref fingerprints "
-                    "and MEMORY.md."
+                    "Bind and index a repo."
                 ),
                 "inputSchema": {
                     "type": "object",
@@ -388,7 +384,7 @@ class MemCanvasMCPServer:
             },
             {
                 "name": "memcanvas_propose",
-                "description": "Stage and deduplicate memory, review proposals or run maintenance.",
+                "description": "Propose, review or maintain memory.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -405,6 +401,7 @@ class MemCanvasMCPServer:
                 },
             },
         ]
+        describe_projects(tools)
         if self.profile == "slim":
             return [t for t in tools if t["name"] in _SLIM_TOOL_NAMES]
         return tools
@@ -437,7 +434,8 @@ class MemCanvasMCPServer:
 
     def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         with self.workspace.scope.as_local_owner(self.actor_id):
-            return self._call_tool(name, arguments)
+            with resolve_project(self.workspace, name, arguments) as args:
+                return self._call_tool(name, args)
 
     def _call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         ws = self.workspace
@@ -445,7 +443,7 @@ class MemCanvasMCPServer:
         if name == "memcanvas_overview":
             canvas_id = arguments.get("canvas_id")
             if not canvas_id:
-                listing = self._epistemic["get_canvas_overview"].handler(self.actor_id, {})
+                listing = get_canvas_overview(self.workspace,self.actor_id, {})
                 listing["capsules"] = listing.pop("available_capsules")
                 listing["hierarchy_edges"] = ws.store.list_active_hierarchy_edges()
                 listing["canvas_stats"] = ws.store.list_canvas_stats()
@@ -454,7 +452,7 @@ class MemCanvasMCPServer:
                 return listing
             cid = str(canvas_id)
             ws.scope.require(self.actor_id, cid, "read")
-            raw = self._epistemic["get_canvas_overview"].handler(
+            raw = get_canvas_overview(self.workspace,
                 self.actor_id, {"canvas_id": cid, "include_lint": True}
             )
             # Keep single-canvas overview lean: compact canvas index, drop redundant global capsules
@@ -526,7 +524,8 @@ class MemCanvasMCPServer:
                 inspected = ws.canvas.read_node(
                     self.actor_id, str(inspect_ref), via_canvas_id=target_cid
                 )
-                payload["inspected_node"] = inspected.model_dump(mode="json")
+                if visible_node(ws, inspected):
+                    payload["inspected_node"] = inspected.model_dump(mode="json")
             return payload
 
         if name == "memcanvas_mutate":
@@ -541,7 +540,7 @@ class MemCanvasMCPServer:
             with ws.store.transaction():
                 created_canvas: dict[str, Any] | None = None
                 if arguments.get("create_canvas_title"):
-                    created_canvas = self._epistemic["create_canvas"].handler(
+                    created_canvas = create_canvas(self.workspace,
                         self.actor_id,
                         {
                             "title": str(arguments["create_canvas_title"]),
@@ -633,7 +632,7 @@ class MemCanvasMCPServer:
                             out["created_canvas"] = created_canvas
                         return out
 
-                result = self._epistemic["mutate_graph"].handler(
+                result = mutate_graph(self.workspace,
                     self.actor_id,
                     {
                         "canvas_id": cid,
@@ -740,7 +739,7 @@ class MemCanvasMCPServer:
         if name == "memcanvas_trace_impact":
             canvas_id = str(arguments["canvas_id"])
             ws.scope.require(self.actor_id, canvas_id, "read")
-            return self._epistemic["trace_impact"].handler(
+            return trace_impact(self.workspace,
                 self.actor_id,
                 {"canvas_id": canvas_id, "node_id": arguments.get("node_id")},
             )
@@ -819,7 +818,7 @@ class MemCanvasMCPServer:
                 }
             if args.action == "maintenance":
                 report = ws.service.maintenance_report(
-                    self.actor_id, args.canvas_id, base_dir=self.workspace_dir
+                    self.actor_id, args.canvas_id, base_dir=self._require_workspace_dir() if self.workspace_dir else None
                 )
                 return report.model_dump(mode="json")
             if args.action == "propose":

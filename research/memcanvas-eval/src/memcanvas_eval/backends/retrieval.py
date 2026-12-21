@@ -10,12 +10,13 @@ from typing import Any
 
 from memcanvas.domain.models import CompiledContext, DocChunk
 from memcanvas.engine.composition import estimate_tokens
-from memcanvas.engine.embeddings import BGE_MODEL as BGE_MODEL
-from memcanvas.engine.embeddings import FastEmbedder as FastEmbedder
 from memcanvas.engine.embeddings import TextEmbedder as TextEmbedder
-from memcanvas.runtime.cost import CostTracker
-from memcanvas.runtime.llm import ChatMessage, LLMProvider, LLMResponse
-from memcanvas.runtime.protocol import TaskState, ToolResult, ToolSpec
+from memcanvas_eval.runtime.cost import CostTracker
+from memcanvas_eval.runtime.llm import ChatMessage, LLMProvider, LLMResponse
+from memcanvas_eval.runtime.protocol import TaskState, ToolResult, ToolSpec
+
+from memcanvas_eval.embeddings import BGE_MODEL as BGE_MODEL
+from memcanvas_eval.embeddings import FastEmbedder as FastEmbedder
 
 
 @dataclass(frozen=True)

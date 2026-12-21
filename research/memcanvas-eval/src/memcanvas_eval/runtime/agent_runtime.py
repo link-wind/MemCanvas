@@ -3,21 +3,23 @@
 from __future__ import annotations
 
 from memcanvas.engine.composition import estimate_tokens
-from memcanvas.runtime.cost import CostTracker
-from memcanvas.runtime.llm import ChatMessage, LLMProvider
-from memcanvas.runtime.protocol import MemoryBackend, TaskState, ToolResult, ToolSpec
-from memcanvas.runtime.run_types import (
-    _EXPAND_TOOLS,
-    _MAINTENANCE_TOOLS,
-    _SEARCH_TOOLS,
-    STRUCTURED_SYSTEM_PROMPT,
-    _extract_json_object,
-)
 from memcanvas.runtime.run_types import (
     AgentRunResult as AgentRunResult,
 )
 from memcanvas.runtime.run_types import (
     StepTrace as StepTrace,
+)
+
+from memcanvas_eval.runtime.cost import CostTracker
+from memcanvas_eval.runtime.llm import ChatMessage, LLMProvider
+from memcanvas_eval.runtime.protocol import MemoryBackend, TaskState, ToolResult, ToolSpec
+
+from .accounting import (
+    _EXPAND_TOOLS,
+    _MAINTENANCE_TOOLS,
+    _SEARCH_TOOLS,
+    STRUCTURED_SYSTEM_PROMPT,
+    _extract_json_object,
 )
 
 
@@ -67,11 +69,13 @@ class AgentRuntime:
 
         def state_at_step(step: int) -> TaskState:
             pending = frontier.union(*pending_by_root.values()) - expanded_capsule_ids
-            return task_state.model_copy(update={
-                "step": step,
-                "expanded_capsule_ids": sorted(expanded_capsule_ids),
-                "unexpanded_nested_capsule_ids": sorted(pending),
-            })
+            return task_state.model_copy(
+                update={
+                    "step": step,
+                    "expanded_capsule_ids": sorted(expanded_capsule_ids),
+                    "unexpanded_nested_capsule_ids": sorted(pending),
+                }
+            )
 
         for step in range(1, max_steps + 1):
             compiled = self.backend.compile_working_context(

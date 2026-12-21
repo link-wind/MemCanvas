@@ -96,3 +96,7 @@ class SnapshotInUseError(MemCanvasError):
 
 class ContractValidationError(MemCanvasError):
     code = "CONTRACT_VALIDATION_ERROR"
+
+
+class RunConflictError(MemCanvasError):
+    code = "RUN_CONFLICT"

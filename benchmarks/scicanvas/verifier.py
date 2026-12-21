@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any, Protocol
 
-from memcanvas.runtime.agent_runtime import AgentRunResult
+from memcanvas_eval.runtime.agent_runtime import AgentRunResult
 from pydantic import BaseModel, Field
 
 from benchmarks.scicanvas.schema import TaskGroundTruth

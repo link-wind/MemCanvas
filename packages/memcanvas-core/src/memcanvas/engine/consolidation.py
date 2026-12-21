@@ -88,190 +88,190 @@ class ConsolidationEngine:
         self._scope.require(actor_id, canvas_id, "write")
         proposal_id = f"prop_{uuid.uuid4().hex[:10]}"
 
-        with self._store.transaction():
-            canvas = self._store.get_canvas(canvas_id)
-            rev_to_check = canvas.working_rev if expected_rev is None else expected_rev
-            active_nodes = [
-                n
-                for n in self._store.list_working_nodes(canvas_id)
-                if n.status == "active" and n.kind != "capsule"
-            ]
-            active_term_sets = {
-                n.id: set(extract_terms(f"{n.title} {n.content}")) for n in active_nodes
-            }
-            active_title_sets = {n.id: set(extract_terms(n.title)) for n in active_nodes}
+        canvas = self._store.get_canvas(canvas_id)
+        rev_to_check = canvas.working_rev if expected_rev is None else expected_rev
+        active_nodes = [
+            n
+            for n in self._store.list_working_nodes(canvas_id)
+            if n.status == "active" and n.kind != "capsule"
+        ]
+        active_term_sets = {
+            n.id: set(extract_terms(f"{n.title} {n.content}")) for n in active_nodes
+        }
+        active_title_sets = {n.id: set(extract_terms(n.title)) for n in active_nodes}
 
-            active_vectors: dict[str, tuple[float, ...]] = {}
-            if embedder is not None and active_nodes:
-                try:
-                    vecs = embedder.embed([f"{n.title}\n{n.content}" for n in active_nodes])
-                    if len(vecs) == len(active_nodes):
-                        active_vectors = {
-                            n.id: v for n, v in zip(active_nodes, vecs, strict=True)
-                        }
-                except Exception:
-                    active_vectors = {}
-
-            staged_nodes: list[Node] = []
-            staged_edges: list[Edge] = []
-            proposal_items: list[MemoryProposalItem] = []
-
-            for raw in items:
-                kind: NodeKind = raw["kind"]
-                title = str(raw["title"]).strip()
-                content = str(raw.get("content", "")).strip()
-                source_ref = raw.get("source_ref")
-                progress = raw.get("progress")
-                intent = str(raw.get("intent", "auto")).lower()
-                raw_atts = raw.get("attachments") or []
-                parsed_atts = [
-                    a if isinstance(a, Attachment) else Attachment.model_validate(a)
-                    for a in raw_atts
-                ]
-
-                cand_text = f"{title} {content}".strip()
-                cand_terms = set(extract_terms(cand_text))
-                cand_title_terms = set(extract_terms(title))
-
-                # FTS5 hits boost
-                fts_scores: dict[str, float] = {}
-                for hit_node, bm25 in self._store.search_working_nodes(
-                    cand_text, [canvas_id], limit=8
-                ):
-                    if hit_node.status == "active" and hit_node.kind != "capsule":
-                        fts_scores[hit_node.id] = min(1.0, max(0.15, (bm25 + 1.0) / 5.0))
-
-                cand_vec: tuple[float, ...] | None = None
-                if active_vectors and embedder is not None:
-                    try:
-                        vecs = embedder.embed([cand_text], query=True)
-                        if vecs:
-                            cand_vec = vecs[0]
-                    except Exception:
-                        cand_vec = None
-
-                matches: list[MemoryProposalMatch] = []
-                for existing in active_nodes:
-                    full_jac = _jaccard(cand_terms, active_term_sets[existing.id])
-                    title_jac = _jaccard(cand_title_terms, active_title_sets[existing.id])
-                    fts_s = fts_scores.get(existing.id, 0.0)
-                    sem_s = (
-                        _cosine(cand_vec, active_vectors[existing.id])
-                        if (cand_vec is not None and existing.id in active_vectors)
-                        else 0.0
-                    )
-                    if sem_s > 0:
-                        blended = max(
-                            title_jac,
-                            0.40 * sem_s + 0.35 * full_jac + 0.25 * title_jac,
-                        )
-                    else:
-                        blended = max(
-                            title_jac * 0.95,
-                            0.55 * full_jac + 0.30 * title_jac + 0.15 * fts_s,
-                        )
-                    score = round(min(1.0, blended), 4)
-                    if score >= 0.25:
-                        reasons: list[str] = []
-                        if title_jac >= 0.4:
-                            reasons.append(f"title_overlap={title_jac:.2f}")
-                        if full_jac >= 0.3:
-                            reasons.append(f"lexical={full_jac:.2f}")
-                        if sem_s >= 0.5:
-                            reasons.append(f"semantic={sem_s:.2f}")
-                        if fts_s > 0:
-                            reasons.append("fts_hit")
-                        matches.append(
-                            MemoryProposalMatch(
-                                node_id=existing.id,
-                                title=existing.title,
-                                kind=existing.kind,
-                                score=score,
-                                match_reason=", ".join(reasons) or "lexical_match",
-                            )
-                        )
-                matches.sort(key=lambda m: (-m.score, m.node_id))
-                top_matches = matches[:5]
-
-                lower_text = cand_text.lower()
-                has_supersede_cue = any(cue in lower_text for cue in _SUPERSEDE_CUES)
-                recommended: Literal["create", "update", "supersedes"] = "create"
-                target_node_id: str | None = None
-
-                if top_matches and intent != "create":
-                    best = top_matches[0]
-                    if intent == "supersede" and best.score >= 0.25:
-                        recommended = "supersedes"
-                        target_node_id = best.node_id
-                    elif intent == "update" and best.score >= 0.25:
-                        recommended = "update"
-                        target_node_id = best.node_id
-                    elif best.score >= 0.40 and has_supersede_cue:
-                        recommended = "supersedes"
-                        target_node_id = best.node_id
-                    elif best.score >= 0.62 and best.kind == kind:
-                        recommended = "update"
-                        target_node_id = best.node_id
-                    elif best.score >= 0.75:
-                        recommended = "supersedes"
-                        target_node_id = best.node_id
-
-                staged_node_id = f"pn_{uuid.uuid4().hex[:8]}"
-                extra_meta = dict(raw.get("metadata") or {})
-                extra_meta.update(
-                    {
-                        "proposal_id": proposal_id,
-                        "proposal_actor": actor_id,
-                        "recommended_action": recommended,
-                        "target_node_id": target_node_id,
-                        "proposal_matches": [m.model_dump() for m in top_matches],
+        active_vectors: dict[str, tuple[float, ...]] = {}
+        if embedder is not None and active_nodes:
+            try:
+                vecs = embedder.embed([f"{n.title}\n{n.content}" for n in active_nodes])
+                if len(vecs) == len(active_nodes):
+                    active_vectors = {
+                        n.id: v for n, v in zip(active_nodes, vecs, strict=True)
                     }
+            except Exception:
+                active_vectors = {}
+
+        staged_nodes: list[Node] = []
+        staged_edges: list[Edge] = []
+        proposal_items: list[MemoryProposalItem] = []
+
+        for raw in items:
+            kind: NodeKind = raw["kind"]
+            title = str(raw["title"]).strip()
+            content = str(raw.get("content", "")).strip()
+            source_ref = raw.get("source_ref")
+            progress = raw.get("progress")
+            intent = str(raw.get("intent", "auto")).lower()
+            raw_atts = raw.get("attachments") or []
+            parsed_atts = [
+                a if isinstance(a, Attachment) else Attachment.model_validate(a)
+                for a in raw_atts
+            ]
+
+            cand_text = f"{title} {content}".strip()
+            cand_terms = set(extract_terms(cand_text))
+            cand_title_terms = set(extract_terms(title))
+
+            # FTS5 hits boost
+            fts_scores: dict[str, float] = {}
+            for hit_node, bm25 in self._store.search_working_nodes(
+                cand_text, [canvas_id], limit=8
+            ):
+                if hit_node.status == "active" and hit_node.kind != "capsule":
+                    fts_scores[hit_node.id] = min(1.0, max(0.15, (bm25 + 1.0) / 5.0))
+
+            cand_vec: tuple[float, ...] | None = None
+            if active_vectors and embedder is not None:
+                try:
+                    vecs = embedder.embed([cand_text], query=True)
+                    if vecs:
+                        cand_vec = vecs[0]
+                except Exception:
+                    cand_vec = None
+
+            matches: list[MemoryProposalMatch] = []
+            for existing in active_nodes:
+                full_jac = _jaccard(cand_terms, active_term_sets[existing.id])
+                title_jac = _jaccard(cand_title_terms, active_title_sets[existing.id])
+                fts_s = fts_scores.get(existing.id, 0.0)
+                sem_s = (
+                    _cosine(cand_vec, active_vectors[existing.id])
+                    if (cand_vec is not None and existing.id in active_vectors)
+                    else 0.0
                 )
-                node = Node(
-                    id=staged_node_id,
-                    canvas_id=canvas_id,
+                if sem_s > 0:
+                    blended = max(
+                        title_jac,
+                        0.40 * sem_s + 0.35 * full_jac + 0.25 * title_jac,
+                    )
+                else:
+                    blended = max(
+                        title_jac * 0.95,
+                        0.55 * full_jac + 0.30 * title_jac + 0.15 * fts_s,
+                    )
+                score = round(min(1.0, blended), 4)
+                if score >= 0.25:
+                    reasons: list[str] = []
+                    if title_jac >= 0.4:
+                        reasons.append(f"title_overlap={title_jac:.2f}")
+                    if full_jac >= 0.3:
+                        reasons.append(f"lexical={full_jac:.2f}")
+                    if sem_s >= 0.5:
+                        reasons.append(f"semantic={sem_s:.2f}")
+                    if fts_s > 0:
+                        reasons.append("fts_hit")
+                    matches.append(
+                        MemoryProposalMatch(
+                            node_id=existing.id,
+                            title=existing.title,
+                            kind=existing.kind,
+                            score=score,
+                            match_reason=", ".join(reasons) or "lexical_match",
+                        )
+                    )
+            matches.sort(key=lambda m: (-m.score, m.node_id))
+            top_matches = matches[:5]
+
+            lower_text = cand_text.lower()
+            has_supersede_cue = any(cue in lower_text for cue in _SUPERSEDE_CUES)
+            recommended: Literal["create", "update", "supersedes"] = "create"
+            target_node_id: str | None = None
+
+            if top_matches and intent != "create":
+                best = top_matches[0]
+                if intent == "supersede" and best.score >= 0.25:
+                    recommended = "supersedes"
+                    target_node_id = best.node_id
+                elif intent == "update" and best.score >= 0.25:
+                    recommended = "update"
+                    target_node_id = best.node_id
+                elif best.score >= 0.40 and has_supersede_cue:
+                    recommended = "supersedes"
+                    target_node_id = best.node_id
+                elif best.score >= 0.62 and best.kind == kind:
+                    recommended = "update"
+                    target_node_id = best.node_id
+                elif best.score >= 0.75:
+                    recommended = "supersedes"
+                    target_node_id = best.node_id
+
+            staged_node_id = f"pn_{uuid.uuid4().hex[:8]}"
+            extra_meta = dict(raw.get("metadata") or {})
+            extra_meta.update(
+                {
+                    "proposal_id": proposal_id,
+                    "proposal_actor": actor_id,
+                    "recommended_action": recommended,
+                    "target_node_id": target_node_id,
+                    "proposal_matches": [m.model_dump() for m in top_matches],
+                }
+            )
+            node = Node(
+                id=staged_node_id,
+                canvas_id=canvas_id,
+                kind=kind,
+                title=title,
+                content=content,
+                source_ref=source_ref,
+                status="proposed",
+                progress=progress,
+                attachments=parsed_atts,
+                metadata=extra_meta,
+            )
+            staged_nodes.append(node)
+
+            staged_edge_id: str | None = None
+            if recommended == "supersedes" and target_node_id is not None:
+                staged_edge_id = f"pe_{uuid.uuid4().hex[:8]}"
+                staged_edges.append(
+                    Edge(
+                        id=staged_edge_id,
+                        canvas_id=canvas_id,
+                        src_ref=NodeRef(canvas_id=canvas_id, node_id=staged_node_id).to_uri(),
+                        dst_ref=NodeRef(canvas_id=canvas_id, node_id=target_node_id).to_uri(),
+                        relation="supersedes",
+                        status="proposed",
+                        rationale=(
+                            f"Proposed replacement for '{target_node_id}' "
+                            f"(proposal {proposal_id})"
+                        ),
+                    )
+                )
+
+            proposal_items.append(
+                MemoryProposalItem(
+                    staged_node_id=staged_node_id,
                     kind=kind,
                     title=title,
                     content=content,
-                    source_ref=source_ref,
-                    status="proposed",
-                    progress=progress,
-                    attachments=parsed_atts,
-                    metadata=extra_meta,
+                    recommended_action=recommended,
+                    target_node_id=target_node_id,
+                    staged_edge_id=staged_edge_id,
+                    matches=top_matches,
                 )
-                staged_nodes.append(node)
+            )
 
-                staged_edge_id: str | None = None
-                if recommended == "supersedes" and target_node_id is not None:
-                    staged_edge_id = f"pe_{uuid.uuid4().hex[:8]}"
-                    staged_edges.append(
-                        Edge(
-                            id=staged_edge_id,
-                            canvas_id=canvas_id,
-                            src_ref=NodeRef(canvas_id=canvas_id, node_id=staged_node_id).to_uri(),
-                            dst_ref=NodeRef(canvas_id=canvas_id, node_id=target_node_id).to_uri(),
-                            relation="supersedes",
-                            status="proposed",
-                            rationale=(
-                                f"Proposed replacement for '{target_node_id}' "
-                                f"(proposal {proposal_id})"
-                            ),
-                        )
-                    )
-
-                proposal_items.append(
-                    MemoryProposalItem(
-                        staged_node_id=staged_node_id,
-                        kind=kind,
-                        title=title,
-                        content=content,
-                        recommended_action=recommended,
-                        target_node_id=target_node_id,
-                        staged_edge_id=staged_edge_id,
-                        matches=top_matches,
-                    )
-                )
-
+        with self._store.transaction():
             _, _, new_rev = self._store.mutate_working_graph_batch(
                 canvas_id, staged_nodes, staged_edges, rev_to_check
             )
@@ -372,7 +372,7 @@ class ConsolidationEngine:
     ) -> dict[str, Any]:
         """Atomically accept or reject a staged proposal batch under optimistic concurrency."""
         self._scope.require(actor_id, canvas_id, "write")
-        with self._store.transaction():
+        with self._store.transaction() as conn:
             all_nodes = self._store.list_working_nodes(canvas_id)
             nodes_by_id = {n.id: n for n in all_nodes}
             staged_nodes = [
@@ -385,6 +385,10 @@ class ConsolidationEngine:
                     f"Pending proposal '{proposal_id}' not found on canvas '{canvas_id}'",
                     details={"canvas_id": canvas_id, "proposal_id": proposal_id},
                 )
+            conn.execute(
+                "UPDATE agent_runs SET proposal_status=? WHERE canvas_id=? AND proposal_id=?",
+                ("accepted" if decision == "accept" else "rejected", canvas_id, proposal_id),
+            )
             staged_uris = {
                 NodeRef(canvas_id=canvas_id, node_id=n.id).to_uri() for n in staged_nodes
             }

@@ -14,8 +14,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 from pathlib import Path
 
-from memcanvas.backends import FlatGraphBackend
-from memcanvas.runtime import (
+from memcanvas_eval.runtime import (
     AgentRunResult,
     AgentRuntime,
     LLMProvider,
@@ -23,6 +22,7 @@ from memcanvas.runtime import (
     ProviderGateway,
     TaskState,
 )
+from memcanvas_eval.backends import FlatGraphBackend
 
 from benchmarks.scicanvas import (
     SciCompositionTask,

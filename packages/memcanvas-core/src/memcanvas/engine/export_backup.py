@@ -23,14 +23,15 @@ from typing import Any
 from memcanvas.domain.errors import InvalidReferenceError, PermissionDeniedError
 from memcanvas.domain.models import Node, NodeRef
 from memcanvas.engine.repo_sync import read_workspace_meta
+from memcanvas.storage.project_repo import allowed_triggers
 from memcanvas.workspace import MemCanvasWorkspace
 
 MAX_BACKUP_BYTES = 100 * 1024 * 1024
 MAX_BACKUP_ENTRIES = 2000
 
 _ROOT_FILES = {"backup_manifest.json", "memcanvas.db", "workspace.json", "MEMORY.md"}
-_DATA_DIRS = {"skills", "artifacts", "corpus"}
-_EXCLUDED = {"worktrees", "embedding_cache.sqlite3", "llm_cache"}
+_DATA_DIRS = {"skills", "artifacts", "corpus", "projects"}
+_EXCLUDED = {"worktrees", "checkouts", "embedding_cache.sqlite3", "llm_cache"}
 _SQLITE_HEADER = b"SQLite format 3\x00"
 _CORE_TABLES = {
     "canvases": {"id", "title", "working_rev", "latest_version"},
@@ -192,15 +193,11 @@ def _excluded(name: str) -> bool:
 
 
 def _is_regular(path: Path) -> bool:
-    try:
-        return stat.S_ISREG(path.lstat().st_mode)
-    except FileNotFoundError:
-        return False
+    return path.is_file() and not path.is_symlink()
 
 
 def _workspace_files(workspace_dir: Path) -> Iterator[Path]:
-    for name in ("workspace.json", "MEMORY.md"):
-        path = workspace_dir / name
+    for path in (workspace_dir / "workspace.json", workspace_dir / "MEMORY.md"):
         if _is_regular(path):
             yield path
     for directory in sorted(_DATA_DIRS):
@@ -305,17 +302,35 @@ def _portable_path_key(path: PurePosixPath) -> str:
     return unicodedata.normalize("NFC", path.as_posix()).casefold()
 
 
+_ALLOWED_TRIGGER_SQL = {
+    **dict(allowed_triggers()),
+    "workbench_run": (
+        "CREATE TRIGGER workbench_run AFTER INSERT ON agent_runs BEGIN "
+        "INSERT INTO workbench_timeline(canvas_id,run_id) VALUES (NEW.canvas_id,NEW.id); END"
+    ),
+    "workbench_event": (
+        "CREATE TRIGGER workbench_event AFTER INSERT ON coordination_events BEGIN "
+        "INSERT INTO workbench_timeline(canvas_id,event_id) VALUES (NEW.canvas_id,NEW.event_id); END"
+    ),
+}
+
+
 def _validate_database(path: Path) -> dict[str, int]:
     with path.open("rb") as stream:
         if stream.read(len(_SQLITE_HEADER)) != _SQLITE_HEADER:
             raise InvalidReferenceError("Workspace backup contains an invalid SQLite database.")
     with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as conn:
-        objects = conn.execute("SELECT name, type FROM sqlite_schema").fetchall()
-        tables = {name for name, kind in objects if kind == "table"}
-        if not _CORE_TABLES.keys() <= tables or any(
-            kind in {"trigger", "view"} for _, kind in objects
-        ):
+        objects = conn.execute("SELECT name, type, sql FROM sqlite_schema").fetchall()
+        tables = {name for name, kind, _ in objects if kind == "table"}
+        if not _CORE_TABLES.keys() <= tables:
             raise InvalidReferenceError("The SQLite file is not a MemCanvas database.")
+        for name, kind, sql in objects:
+            if kind == "view":
+                raise InvalidReferenceError("The SQLite file is not a MemCanvas database.")
+            if kind == "trigger":
+                normalized = " ".join((sql or "").split())
+                if _ALLOWED_TRIGGER_SQL.get(name) != normalized:
+                    raise InvalidReferenceError("The SQLite file is not a MemCanvas database.")
         for table, required_columns in _CORE_TABLES.items():
             columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
             if not required_columns <= columns:

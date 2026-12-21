@@ -14,9 +14,8 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from memcanvas.backends.retrieval import BGE_MODEL, FastEmbedder
 from memcanvas.engine.composition import estimate_tokens
-from memcanvas.runtime import (
+from memcanvas_eval.runtime import (
     ChatMessage,
     LLMProvider,
     LLMResponse,
@@ -24,6 +23,7 @@ from memcanvas.runtime import (
     ToolCall,
     ToolSpec,
 )
+from memcanvas_eval.backends.retrieval import BGE_MODEL, FastEmbedder
 
 from benchmarks.longmemeval.evaluator import (
     LONGMEMEVAL_SYSTEM_PROMPT,

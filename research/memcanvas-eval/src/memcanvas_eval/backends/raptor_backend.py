@@ -4,17 +4,18 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 
-from memcanvas.backends.retrieval import (
+from memcanvas.domain.models import DocChunk
+from memcanvas.engine.composition import estimate_tokens
+from memcanvas_eval.runtime.cost import CostTracker
+from memcanvas_eval.runtime.llm import LLMProvider
+
+from memcanvas_eval.backends.retrieval import (
     FastEmbedder,
     IndexingModel,
     Passage,
     SemanticMemoryBackend,
     TextEmbedder,
 )
-from memcanvas.domain.models import DocChunk
-from memcanvas.engine.composition import estimate_tokens
-from memcanvas.runtime.cost import CostTracker
-from memcanvas.runtime.llm import LLMProvider
 
 _SUMMARY_PROMPT = (
     "Summarize these passages as one concise, self-contained research note (up to 200 words). "

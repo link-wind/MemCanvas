@@ -7,7 +7,6 @@ from collections import OrderedDict, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from math import hypot
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from memcanvas.domain.models import (
@@ -27,6 +26,7 @@ from memcanvas.domain.models import (
 from memcanvas.engine.compaction import analyze_canvas_compaction
 from memcanvas.engine.composition import estimate_tokens, extract_terms
 from memcanvas.engine.composition_validator import CompositionValidator
+from memcanvas.engine.embeddings import try_load_local_embedder as try_load_local_embedder
 from memcanvas.engine.scope import ScopeManager
 from memcanvas.storage.sqlite_store import SQLiteStore
 
@@ -76,18 +76,6 @@ class CompilerConfig:
     caveat_floor_ratio: float = 0.25
     decision_floor_ratio: float = 0.25
     capsule_floor_ratio: float = 0.15
-
-
-def try_load_local_embedder(
-    cache_dir: Path | None = None, *, local_files_only: bool = True
-) -> TextEmbedder | None:
-    """Load the optional embedder on request, using cached model files by default."""
-    try:
-        from memcanvas.engine.embeddings import FastEmbedder
-
-        return FastEmbedder(cache_dir=cache_dir, local_files_only=local_files_only)
-    except Exception:
-        return None
 
 
 class _EmbeddingError(Exception):
@@ -228,14 +216,14 @@ class ContextCompiler:
                     )
                     return cached.model_copy(update={"report": cached_report})
 
-        all_working_nodes = self._store.list_working_nodes(canvas_id)
+        all_working_nodes = self._store.context_nodes(canvas_id)
         if include_proposed:
             nodes = [n for n in all_working_nodes if n.status != "archived"]
         else:
             nodes = [n for n in all_working_nodes if n.status == "active"]
 
         edges = (
-            [e for e in self._store.list_working_edges(canvas_id) if e.status == "active"]
+            self._store.context_edges(canvas_id, {n.id for n in nodes})
             if cfg.enable_edges
             else []
         )
@@ -791,7 +779,7 @@ class ContextCompiler:
         for cvs in ordered_accessible:
             active_nodes = [
                 n
-                for n in self._store.list_working_nodes(cvs.id)
+                for n in self._store.context_nodes(cvs.id)
                 if (n.status != "archived" if include_proposed else n.status == "active")
             ]
             node_blob = " ".join(f"{n.title} {n.content[:180]}" for n in active_nodes[:12])

@@ -10,7 +10,7 @@ from memcanvas.compiler.context_compiler import CompilerConfig
 from memcanvas.domain.errors import MemCanvasError
 from memcanvas.domain.models import CompiledContext
 from memcanvas.engine.composition import estimate_tokens
-from memcanvas.runtime.protocol import TaskState, ToolResult, ToolSpec
+from memcanvas_eval.runtime.protocol import TaskState, ToolResult, ToolSpec
 from memcanvas.workspace import MemCanvasWorkspace
 
 

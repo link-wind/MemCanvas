@@ -12,8 +12,8 @@ import re
 from typing import Any
 
 from memcanvas.engine.composition import estimate_tokens
-from memcanvas.runtime.llm import ChatMessage, LLMResponse, ToolCall
-from memcanvas.runtime.protocol import ToolSpec
+from memcanvas_eval.runtime.llm import ChatMessage, LLMResponse, ToolCall
+from memcanvas_eval.runtime.protocol import ToolSpec
 
 _HINT_CAPSULE_RE = re.compile(r"Capsule (cap_[a-z0-9]+) \(node ([a-zA-Z0-9_.-]+)\)")
 _PAPER_ID_RE = re.compile(r"\bP-[A-Z0-9]+-\d+\b")
