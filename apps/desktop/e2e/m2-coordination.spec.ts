@@ -15,7 +15,7 @@ test("M2 acceptance 3.9: empty canvas -> cancel draft -> revise -> parallel -> f
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
   await page.goto(url);
-  await expect(page.getByRole("button", { name: "新建目标分工" })).toBeVisible();
+  await expect(page.getByLabel("任务描述", { exact: true })).toBeVisible();
 
   // Verify canvas is completely empty (0 nodes)
   const canvasDetail = await (await request.get(url + "/api/canvases/empty_m2")).json();
@@ -102,6 +102,7 @@ test("M2 acceptance 3.9: empty canvas -> cancel draft -> revise -> parallel -> f
   await expect.poll(() => lookups).toBe(2);
   expect(confirmations).toBe(1);
 
+  await page.getByRole("button", { name: "切换资源栏", exact: true }).click();
   await page.locator(".desk-resources .desk-group .desk-row").filter({hasText:"排查桌面启动延迟"}).first().click();
   // 4. A finishes awaiting_verification, B attempt 1 fails, C stays pending
   const rowA = page.locator('[data-plan-item="a"]');
@@ -142,7 +143,7 @@ test("M2 acceptance 3.9: empty canvas -> cancel draft -> revise -> parallel -> f
   await expect(brief).toContainText("单独重试引擎测量");
   await expect(rowB).toContainText("尝试 #1");
   await expect(rowC).toContainText("排队中");
-  await page.reload();
+  await page.reload(); await page.getByRole("button", { name: "切换资源栏", exact: true }).click();
   await page.locator(".desk-resources .desk-group .desk-row").filter({hasText:"排查桌面启动延迟"}).first().click();
   await expect(brief).toContainText("仍缺引擎启动测量");
   expect([reviews, retries, confirmations]).toEqual([1, 0, 1]);
@@ -255,7 +256,7 @@ test("Bot home reviews parallel worktrees, verifies a replay and adopts task mem
   const capture = async (name: string) => {
     if (process.env.MC_CAPTURES) await page.screenshot({ path: join(process.env.MC_CAPTURES, name + ".png") });
   };
-  await button("新建目标分工").click();
+  await button("切换资源栏").click(); await button("新建目标分工").click();
   await button("调整细节").click();
   await page.getByLabel("目标描述").fill("缩短 MemCanvas 启动到可输入的时间");
   await button("创建目标草案").click();
@@ -414,11 +415,11 @@ test("Bot home reviews parallel worktrees, verifies a replay and adopts task mem
     if (key === "a") {
       await page.setViewportSize({ width: 1024, height: 680 });
       await expect(page.locator(".desk-side")).toBeVisible();
-      await expect(page.locator(".desk-resources")).toBeVisible();
+      await expect(page.locator(".desk-resources")).toHaveCount(0);
       await capture("linked-git");
       await button("返回协作任务").click();
       await expect(row(key)).toBeVisible();
-      await button("文件与 Git").click();
+      await page.locator(".desk-tabs").getByRole("button", { name: "文件与 Git", exact: true }).click();
       await button("选定本地提交").click();
       await expect(page.getByPlaceholder(/本地提交说明/)).toHaveValue("Update a");
       await expect(button("提交选中文件")).toBeDisabled();
@@ -437,7 +438,7 @@ test("Bot home reviews parallel worktrees, verifies a replay and adopts task mem
       }
       await page.getByLabel(/复测结果/).fill("候选工作树两份文件均已核对");
       await button("返回协作任务").click();
-      await button("文件与 Git").click();
+      await page.locator(".desk-tabs").getByRole("button", { name: "文件与 Git", exact: true }).click();
       await expect(page.getByLabel(/复测结果/)).toHaveValue("候选工作树两份文件均已核对");
       await capture("retest");
       await button("确认已复测").click();
@@ -526,7 +527,7 @@ test("linked canvas preserves the conversation and reuses a reviewed decision in
   await prompt.evaluate((e: HTMLTextAreaElement) => e.setSelectionRange(1, 3));
   await button("项目记忆").click();
   await expect(page.locator(".desk-linked-canvas .react-flow__node")).toBeVisible();
-  await expect(page.locator(".desk-resources")).toBeVisible();
+  await expect(page.locator(".desk-resources")).toHaveCount(0);
   await button("返回对话").click();
   await expect(prompt).toBeFocused();
   expect(await prompt.evaluate((e: HTMLTextAreaElement) => [e.selectionStart, e.selectionEnd])).toEqual([1, 3]);
@@ -564,7 +565,7 @@ test("linked canvas preserves the conversation and reuses a reviewed decision in
   await expect(goal).toHaveValue("只读验证启动约定");
   await expect(page.locator(".coord-refs")).toContainText("启动约定");
   await button("关闭任务标签").click();
-  await button("新建目标分工").click();
+  await button("切换资源栏").click(); await button("新建目标分工").click();
   await button("调整细节").click();
   await expect(goal).toHaveValue("只读验证启动约定");
   await expect(page.locator(".coord-refs")).toContainText("启动约定");
@@ -758,7 +759,7 @@ test("workbench keeps legacy pages, session navigation, search and settings in c
   await expect(draft).toHaveValue("验证首屏与会话切换");
   await directory.getByText("检查首屏等待").click();
   await expect(draft).toHaveValue("保留这个会话的草稿");
-  await expect(page.locator(".desk-resources")).toBeVisible();
+  await expect(page.locator(".desk-resources")).toHaveCount(0);
   await capture("directory");
   await draft.press("Control+k");
   const search = page.getByRole("searchbox");
@@ -791,13 +792,13 @@ test("workbench keeps legacy pages, session navigation, search and settings in c
       await linked.getByRole("button", {name: "重试"}).click();
       await expect(linked.locator(".react-flow")).toBeVisible();
     }
-    await expect(page.locator(".desk-resources")).toBeVisible();
+    await expect(page.locator(".desk-resources")).toHaveCount(0);
     await button("返回对话").click();
     await expect(draft).toBeVisible();
   }
   expect(await (await request.get(api + "/agent/runs")).json()).toHaveLength(0);
   await draft.fill("切换项目之前保留的内容");
-  await button("project").click();
+  await button("添加项目").click();
   await dialog.getByText("新建空白项目", {exact:true}).click();
   await dialog.getByLabel("项目名称").fill("another-project");
   await button("创建").click();
@@ -805,13 +806,13 @@ test("workbench keeps legacy pages, session navigation, search and settings in c
   await expect(dialog).toContainText("已留在当前项目");
   await page.keyboard.press("Escape");
   await expect(draft).toHaveValue("切换项目之前保留的内容");
-  await button("project").click();
+  await button("添加项目").click();
   await dialog.getByText("新建空白项目", {exact:true}).click();
   await dialog.getByLabel("项目名称").fill("another-project");
   await button("创建").click();
   await button("丢弃草稿并切换").click();
   // switch_workspace creates the initial canvas for a new project.
-  await expect(button("another-project")).toBeVisible();
+  await expect(button("切换项目")).toContainText("another-project");
   await expect(draft).toHaveValue("");
   await button("所有会话").click();
   await expect(directory).toBeVisible();
@@ -877,7 +878,7 @@ test("edit from the Bot canvas directory, browse another map and return to the o
   await button("返回对话").click();
   await expect(draft).toBeFocused();
   await expect(draft).toHaveValue("原始草稿");
-  await expect(page.locator(".desk-resources")).toBeVisible();
+  await expect(page.locator(".desk-resources")).toHaveCount(0);
   await button("项目画布").click();
   await expect(button("画布目录")).toHaveAttribute("aria-expanded", "false");
   await button("画布目录").click();
@@ -999,11 +1000,10 @@ test("search settings, keep drafts, persist canvas behavior and return from the 
   await page.keyboard.press("Escape");
   await expect(page.locator(".desk-map-details #node-insp-title")).toBeVisible();
   await button("收起详情").click();
-  await expect(page.locator(".desk-resources")).toBeVisible();
+  await expect(page.locator(".desk-resources")).toHaveCount(0);
   await button("返回对话").click();
-  await button("连接").click();
-  await page.locator(".desk-resources button").filter({hasText:"Codex CLI"}).first().click();
-  await expect(dialog.getByLabel("Codex", {exact:true})).toBeFocused();
+  await button("设置").click();
+  await tab("本机 Agent").click();
   await expect(dialog.getByRole("button", {name:"默认 Agent"})).toContainText("Codex");
 });
 
@@ -1048,6 +1048,7 @@ test("chat rail, message chrome and run details preserve the current draft", asy
   await page.getByRole("button",{name:"返回对话",exact:true}).click();
   await expect(turn.getByText("收起",{exact:true})).toBeVisible();
   await expect(draft).toHaveValue("尚未发送");
+  await page.getByRole("button", { name: "切换资源栏", exact: true }).click();
   for (const [width,height] of [[1024,680],[1440,900]]) {
     await page.setViewportSize({width,height});
     for (const colorScheme of ["light","dark"] as const) {
@@ -1118,11 +1119,11 @@ test("P1 inline confirmation, quiet worker Q&A, and one human escalation", async
   await expect(pending).toContainText("secrets.py");
   await pending.click();
   await expect(page.locator(".desk-story [data-question]")).toBeFocused();
-  await expect(page.locator(".desk-request")).toHaveCount(1);
+  await button("切换资源栏").click(); await expect(page.locator(".desk-request")).toHaveCount(1);
   expect((await (await request.get(second + "/snapshot")).json()).pending_decision_count).toBe(1);
   await page.reload();
   await expect(decision).toHaveCount(1);
-  await expect(page.locator(".desk-request")).toHaveCount(1);
+  await button("切换资源栏").click(); await expect(page.locator(".desk-request")).toHaveCount(1);
   await decision.getByLabel("补充说明").fill("不要修改");
   await decision.getByRole("button",{name:"确认决策"}).click();
   await expect(pending).toHaveCount(0);
@@ -1371,9 +1372,8 @@ test("P2 direct reply truncates large patches and opens Git review only on deman
   await page.goto(url);
   await button("权限").click();
   await page.getByRole("menuitemradio", { name: "询问" }).click();
-  await button("Agent · 模型").click();
-  await page.getByLabel("模型", { exact: true }).fill("p2-large");
-  await button("完成").click();
+  await button("Agent · 模型").click(); await page.getByText("高级选项", { exact: true }).click();
+  await page.getByLabel("模型", { exact: true }).fill("p2-large"); await button("应用").click();
   const draft = page.getByLabel("任务描述", { exact: true });
   await draft.fill("P2 original");
   await button("运行").click();
@@ -1441,9 +1441,8 @@ test("P3 verified rule adoption, new session, drift and lossless canvas round tr
 
   await button("权限").click();
   await page.getByRole("menuitemradio", { name: "询问" }).click();
-  await button("Agent · 模型").click();
-  await page.getByLabel("模型", { exact: true }).fill("p2-native");
-  await button("完成").click();
+  await button("Agent · 模型").click(); await page.getByText("高级选项", { exact: true }).click();
+  await page.getByLabel("模型", { exact: true }).fill("p2-native"); await button("应用").click();
   const draft = page.getByLabel("任务描述", { exact: true });
   await draft.fill("P2 original 核对订单冲突");
   await button("运行").click();

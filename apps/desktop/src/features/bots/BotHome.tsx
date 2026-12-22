@@ -1,6 +1,7 @@
 import { ComposerCommands } from "../chat/composer/ComposerAutocompleteMenu";
-import { ArrowLeft, FolderOpen, GitBranch, Network } from "lucide-react";
+import { ArrowLeft, FolderOpen } from "lucide-react";
 import type { BotView } from "../../api/types";
+import { ResizablePaneShell } from "../../components/ui";
 import { isMacTauri } from "../../platform/bridge";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import { useModalStore } from "../../stores/useModalStore";
@@ -67,11 +68,10 @@ function Workspace({ cid, dir }: { cid: string; dir: string }) {
 
 function Desktop({ view, request }: { view: BotView; request: Request }) {
   const desk = useDeskNavigation(view, request);
-  const { showDeskTool, zh, t, bot, workers, independent, sheet, setSheet, root, dual, show, back, busy } =
+  const { deskTool, showDeskTool, zh, t, bot, workers, independent, sheet, setSheet, root, dual, show, back } =
     desk;
-  const { wsConnected, repoStatus } = useWorkspaceStore();
   const { openSettingsModal } = useModalStore.getState();
-  const { showDirectory, showInspector, left } = desk.layout;
+  const { showDirectory, showInspector, left, right } = desk.layout;
   const { setActiveTaskId, setDraftSeedNodes, taskForSession } = desk.plan;
   const { openSession } = desk.tabs;
   const { monitor, storage, watch, startWatch } = desk.watcher;
@@ -85,46 +85,50 @@ function Desktop({ view, request }: { view: BotView; request: Request }) {
     { name: "canvas", label: t("查看项目结构", "Project structure"), run: () => showDeskTool("canvas") },
     { name: "files", label: t("文件与 Git", "Files & Git"), run: () => showDeskTool("files") },
   ];
+  const hasLeft = left || showDirectory;
+  const hasRight = showInspector || (right && !monitor && !deskTool);
+  const rightSlot = showInspector ? (
+    <CanvasDetails zh={zh} />
+  ) : right && !monitor && !deskTool ? (
+    <ResourcePanel desk={desk} />
+  ) : undefined;
   return (
     <div ref={root} data-overlay-root="" className={"desk" + (isMacTauri() ? " desk-mac" : "")}>
       <ComposerCommands.Provider value={actions}>
-      <div className="desk-body">
-        <WorkspaceRail desk={desk} />
-        <div className={"desk-main" + (!left && !showDirectory ? " desk-wide" : "")} hidden={!!monitor}>
-          <DeskTabs desk={desk} />
-          <CanvasOverlayHost desk={desk} />
-          <ChatHost desk={desk} />
+        <div className="desk-body">
+          <ResizablePaneShell
+            storageId="mc:desk-shell"
+            left={hasLeft ? <WorkspaceRail desk={desk} /> : undefined}
+            right={rightSlot}
+            leftLabel={t("调整左侧栏宽度", "Resize sidebar")}
+            rightLabel={t("调整右侧栏宽度", "Resize inspector")}
+          >
+            <div
+              className={
+                "desk-main" +
+                (!hasLeft ? " desk-wide" : "") +
+                (hasRight ? " desk-has-right" : "")
+              }
+              hidden={!!monitor}
+            >
+              <DeskTabs desk={desk} />
+              <CanvasOverlayHost desk={desk} />
+              <ChatHost desk={desk} />
+            </div>
+            {monitor && (
+              <ExecutionDesk
+                pair={monitor}
+                taskForSession={taskForSession}
+                sessions={workers}
+                onChange={watch}
+                close={back}
+                zh={zh}
+                storage={storage}
+              />
+            )}
+          </ResizablePaneShell>
         </div>
-        {monitor && (
-          <ExecutionDesk
-            pair={monitor}
-            taskForSession={taskForSession}
-            sessions={workers}
-            onChange={watch}
-            close={back}
-            zh={zh}
-            storage={storage}
-          />
-        )}
-        {showInspector && <CanvasDetails zh={zh} />}
-        <ResourcePanel desk={desk} />
-      </div>
       </ComposerCommands.Provider>
-      <footer className="desk-footer">
-        <button className="desk-link" onClick={() => showDeskTool("files")}>
-          <GitBranch />
-          {repoStatus?.branch || t("工作树", "Worktrees")}
-        </button>
-        <button className="desk-link" onClick={() => showDeskTool("canvas")}>
-          <Network />
-          {t("记忆", "Memory")}
-        </button>
-        <span className="ml-auto">
-          {busy ? t(busy + " 个运行", busy + " runs") + " · " : ""}
-          {wsConnected ? t("引擎已连接", "Connected") : t("正在重连", "Reconnecting")}
-        </span>
-        <span>MemCanvas</span>
-      </footer>
       {sheet && (
         <DeskDialog
           key={sheet.kind}

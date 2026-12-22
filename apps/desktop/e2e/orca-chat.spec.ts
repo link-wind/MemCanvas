@@ -126,8 +126,9 @@ test("Orca composer: inline popovers, @/ menus, queue tray, steer, docked prompt
     await button("权限").click();
     await page.getByRole("menuitemradio", { name: /询问/ }).click();
     await button("Agent · 模型").click();
+    await page.getByText("高级选项", { exact: true }).click();
     await page.getByLabel("模型", { exact: true }).fill("normal");
-    await button("完成").click();
+    await button("应用").click();
     await composer.fill("触发停靠审批");
     await button("运行").click();
     const docked = page.locator(".mc-docked-card.desk-question");
@@ -255,7 +256,7 @@ test("Mixed-CLI per-Bot defaults, dynamic settings accounts, parallel Codex+Clau
     await dialog.getByRole("button", { name: "默认推理力度" }).click();
     await page.getByRole("menuitemradio", { name: "high" }).click();
     await button("保存").click();
-    await expect(page.locator(".desk-owner")).toContainText("ClaudeBot");
+    await expect(page.locator(".desk-tabs")).toContainText("ClaudeBot");
     await expect(button("Agent · 模型")).toContainText(/Claude/);
 
     // Send a turn on ClaudeBot and confirm real bidirectional Claude session with --effort high!
@@ -349,9 +350,9 @@ test("Mixed-CLI per-Bot defaults, dynamic settings accounts, parallel Codex+Clau
         expect(check.docOverflow).toBeLessThanOrEqual(0);
         expect(check.bars.every((v) => v <= 0)).toBe(true);
       }
-      // Collapse sidebars and verify 320px narrow composer collapses cleanly via overflow menu with 0px overflow.
+      // Collapse left sidebar (right panel is already collapsed by default) and verify 320px narrow composer has 0px overflow.
+      await expect(page.locator(".desk-resources")).toHaveCount(0);
       await button("切换侧栏").click();
-      await button("切换资源栏").click();
       await page.setViewportSize({ width: 320, height: 680 });
       await expect(page.getByRole("button", { name: "更多选项" })).toBeVisible();
       const narrow = await page.evaluate(() => {
@@ -361,7 +362,6 @@ test("Mixed-CLI per-Bot defaults, dynamic settings accounts, parallel Codex+Clau
       expect(narrow).toBe(0);
       await page.setViewportSize({ width: 1440, height: 900 });
       await button("切换侧栏").click();
-      await button("切换资源栏").click();
     }
 
     expect(errors).toEqual([]);

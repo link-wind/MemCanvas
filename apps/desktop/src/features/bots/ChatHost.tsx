@@ -2,8 +2,6 @@ import { NoteSender, type SendFileNotes } from "../chat/diffNotes";
 import { ComposerDock } from "../chat/ComposerDock";
 import { DockedPromptCard } from "../chat/DockedPromptCard";
 import { WorkerPeekPane } from "./WorkerPeekPane";
-import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
-import { Columns2, Laptop } from "lucide-react";
 import { isEditableTarget } from "../../components/ui";
 import { useAgentThreadsStore } from "../../stores/useAgentThreadsStore";
 import { useCanvasStore } from "../../stores/useCanvasStore";
@@ -32,7 +30,6 @@ export function ChatHost({ desk }: { desk: DeskNavigation }) {
     cid,
     home,
     reading,
-    dual,
     archived,
   } = desk;
   const sender = useRef<SendFileNotes>(null);
@@ -45,7 +42,6 @@ export function ChatHost({ desk }: { desk: DeskNavigation }) {
   const otherPrompts = dockHomePrompts
     ? questions.filter(([, item]) => item.session_id !== bot.home_session_id)
     : questions;
-  const { workspace } = useWorkspaceStore();
   const {
     setTaskSnapshot,
     focusRequest,
@@ -63,7 +59,7 @@ export function ChatHost({ desk }: { desk: DeskNavigation }) {
   } = desk.plan;
   const { inlineGoal, setInlineGoal } = desk.plan;
   const { active, main, lastEditor, openSession } = desk.tabs;
-  const { monitor, restoreFocus, watch, startWatch } = desk.watcher;
+  const { monitor, restoreFocus, watch } = desk.watcher;
   function created(newId: string, createdGoal: string, advanced = false) {
     if (useCanvasStore.getState().activeCanvasId !== cid) return;
     const threads = useAgentThreadsStore.getState();
@@ -201,16 +197,6 @@ export function ChatHost({ desk }: { desk: DeskNavigation }) {
           ) : (
             <p className="desk-note">{t("来源会话不可用", "Source unavailable")}</p>
           ))}
-        <div className="desk-sub" hidden={!!activeTaskId}>
-          <Laptop />
-          <span>
-            {workspace?.name} · {main ? bot.name : sessionsById[active]?.title}
-          </span>
-          <button className="desk-link ml-auto" onClick={(e) => startWatch(bot, e.currentTarget)}>
-            <Columns2 />
-            {dual}
-          </button>
-        </div>
       </div>
     </NoteSender.Provider>
   );

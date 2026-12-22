@@ -95,6 +95,8 @@ for (const width of [1440, 1024])
       await button("新建 Bot").click();
       await page.getByRole("dialog").getByRole("textbox", { name: "名称" }).fill("Review");
       await button("保存").click();
+      await expect(page.locator(".desk-tabs")).toContainText("Review");
+      await button("切换资源栏").click();
       await expect(page.locator(".desk-owner")).toContainText("Review");
       await home.fill("审阅草稿");
       await scout.click();
@@ -160,7 +162,7 @@ for (const width of [1440, 1024])
       await expect(question).toBeFocused();
       await expect(page.locator(".desk-work").first()).toHaveAttribute("open", "");
       await capture("home");
-      await page.locator(".desk-tools").getByText("project", { exact: true }).click();
+      await button("添加项目").click();
       await page.getByText("新建空白项目", { exact: true }).click();
       await page.getByRole("textbox", { name: "项目名称" }).fill("other");
       await button("创建").click();
@@ -252,7 +254,7 @@ for (const width of [1440, 1024])
       const recovered = page.locator('[data-run="' + a + '"]');
       await recovered.getByRole("button", { name: /检查界面/ }).click();
       await expect(recovered).toContainText(/\d{13}/);
-      await page.locator(".desk-sub").getByText("并排查看").click();
+      await page.locator(".desk-tabs").getByRole("button", { name: "并排查看" }).click();
       await pane("alpha").getByRole("button", { name: "停止", exact: true }).click();
       await expect(pane("alpha").getByRole("button", { name: "停止", exact: true })).toHaveCount(0);
       await page.keyboard.press("Escape");

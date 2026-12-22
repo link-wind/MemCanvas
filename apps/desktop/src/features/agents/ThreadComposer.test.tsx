@@ -49,7 +49,7 @@ it("dispatches a bound node to a worktree without changing read-only permission"
   expect(location).toHaveTextContent("Direct");
   fireEvent.click(location);
   fireEvent.click(await screen.findByRole("menuitemradio", { name: "Worktree" }));
-  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+  expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Run" }));
   expect(launch).toHaveBeenCalledWith(
     "c",
@@ -96,7 +96,7 @@ it("defaults Codex to App Server and permits explicit exec without changing perm
   expect(menu).toHaveTextContent("App Server");
   fireEvent.click(menu);
   fireEvent.click(await screen.findByRole("menuitemradio", { name: "exec" }));
-  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+  expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Run" }));
   expect(launch).toHaveBeenCalledWith(
     "c",

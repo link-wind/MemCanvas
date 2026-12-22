@@ -79,7 +79,7 @@ test("Codex App Server in Bot Home: approve, reload, answer and steer", async ({
     const bind = await request.post(url + "/api/workspace/bind-repo", { data: { repo_root: repo } });
     expect(bind.ok()).toBeTruthy();
     await page.goto(url);
-    await expect(page.getByRole("button", { name: "新建目标分工" })).toBeVisible();
+    await expect(page.locator(".desk-main textarea:visible").first()).toBeVisible();
 
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     const choose = async (label: string, name: string) => {
@@ -90,8 +90,9 @@ test("Codex App Server in Bot Home: approve, reload, answer and steer", async ({
     await expect(button("协议")).toHaveCount(0);
     await choose("权限", "询问");
     await button("Agent · 模型").click();
+    await page.getByText("高级选项", { exact: true }).click();
     await page.getByLabel("模型", { exact: true }).fill("steer");
-    await button("完成").click();
+    await button("应用").click();
     const composer = page.locator(".desk-main textarea:visible").first();
     await composer.fill("检查 Git 状态");
     await button("运行").click();

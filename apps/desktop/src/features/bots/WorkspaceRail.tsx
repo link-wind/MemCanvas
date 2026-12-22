@@ -5,7 +5,6 @@ import { useState } from "react";
 import {
   ArrowLeft,
   ChevronDown,
-  FolderOpen,
   GitBranch,
   Home,
   ListChecks,
@@ -40,9 +39,10 @@ export function WorkspaceRail({ desk }: { desk: DeskNavigation }) {
     homeLabel,
     show,
     back,
+    busy,
   } = desk;
   const { byBot, related, forBot, mine, count, ordered, matchesState } = desk.model;
-  const { setActivePage, workspace, toggleThemeQuick } = useWorkspaceStore();
+  const { setActivePage, wsConnected, repoStatus, toggleThemeQuick } = useWorkspaceStore();
   const { openWorkspaceModal, openSettingsModal } = useModalStore.getState();
   const [filter, setFilter] = useState(false);
   const [taskState, setTaskState] = useState("");
@@ -78,6 +78,8 @@ export function WorkspaceRail({ desk }: { desk: DeskNavigation }) {
         byBot(b).some((a) => match("#" + a.number + " " + a.title)) ||
         workers.some((s) => related(b).has(s.id) && match(s.title))),
   );
+  const botWorkers = workers.filter((s) => mine.has(s.id));
+  const dirtyCount = repoStatus?.dirty_files.length ?? 0;
   const sidebarToggle = (
     <Icon label={t("切换侧栏", "Toggle sidebar")} onClick={() => setLeft(!left)}>
       <PanelLeft />
@@ -88,6 +90,14 @@ export function WorkspaceRail({ desk }: { desk: DeskNavigation }) {
       <Icon label={t("设置", "Settings")} onClick={() => openSettingsModal()}>
         <Settings />
       </Icon>
+      {(!wsConnected || busy > 0) && (
+        <span className="desk-live-chip" role="status">
+          <i className={"desk-live-dot" + (!wsConnected ? " is-offline" : "")} aria-hidden />
+          {!wsConnected
+            ? t("正在重连", "Reconnecting")
+            : t(`${busy} 运行中`, `${busy} running`)}
+        </span>
+      )}
       <div className="ml-auto" />
       <Icon label={t("切换主题", "Toggle theme")} onClick={() => toggleThemeQuick()}>
         <SunMoon />
@@ -121,6 +131,24 @@ export function WorkspaceRail({ desk }: { desk: DeskNavigation }) {
               onChange={(e) => setQuery(e.target.value)}
             />
           </label>
+          <button
+            className="desk-row"
+            aria-pressed={deskTool === "canvas"}
+            onClick={() => showDeskTool("canvas")}
+          >
+            <Network />
+            {t("项目记忆", "Project memory")}
+          </button>
+          <button
+            className="desk-row"
+            aria-label={t("文件与 Git", "Files & Git")}
+            aria-pressed={deskTool === "files"}
+            onClick={() => showDeskTool("files")}
+          >
+            <GitBranch />
+            <span>{t("文件与 Git", "Files & Git")}</span>
+            <small>{dirtyCount || ""}</small>
+          </button>
           <button
             className="desk-row"
             aria-pressed={filter}
@@ -261,7 +289,7 @@ export function WorkspaceRail({ desk }: { desk: DeskNavigation }) {
                         </button>
                       }
                     />
-                    {b.id === bot.id && (
+                    {b.id === bot.id && botWorkers.length > 0 && (
                       <div className="desk-children">
                         <button
                           className="desk-row"
@@ -271,11 +299,9 @@ export function WorkspaceRail({ desk }: { desk: DeskNavigation }) {
                           <Home />
                           {homeLabel}
                         </button>
-                        {workers
-                          .filter((s) => mine.has(s.id))
-                          .map((session) => (
-                            <SessionRow key={session.id} session={session} desk={desk} />
-                          ))}
+                        {botWorkers.map((session) => (
+                          <SessionRow key={session.id} session={session} desk={desk} />
+                        ))}
                       </div>
                     )}
                   </div>
@@ -298,22 +324,6 @@ export function WorkspaceRail({ desk }: { desk: DeskNavigation }) {
                 )}
               </>
             )}
-          </div>
-          <div className="desk-tools">
-            <button
-              className="desk-link"
-              onClick={() => openWorkspaceModal()}
-              title={workspace?.workspace_dir}
-            >
-              <FolderOpen />
-              <span>{workspace?.name}</span>
-            </button>
-            <Icon label={t("项目记忆", "Project memory")} onClick={() => showDeskTool("canvas")}>
-              <Network />
-            </Icon>
-            <Icon label="Git" onClick={() => showDeskTool("files")}>
-              <GitBranch />
-            </Icon>
           </div>
           {sidebarSettings}
         </aside>

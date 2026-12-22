@@ -94,11 +94,13 @@ function ModelMenu({ sessionId, zh, running, transport, location, executor, mode
       setCustom(choice.model);
     }
   }
-  const done = () => {
+  const applyCustom = () => {
     const name = custom.trim();
     void commit({ executor, model: name, reasoning_effort: name === model ? reasoning_effort : null });
   };
-  return <div className="mc-float mc-model-menu">
+  const trimmedQuery = query.trim();
+  const canCustom = entry?.supports_custom_model !== false;
+  return <div className="mc-float mc-glass-popover mc-model-menu">
     {running && <p>{t("下一回合生效", "Applies next turn")}</p>}
     <div className="mc-row">
       <SelectMenu<CodingAgentId> ariaLabel={t("执行器", "Executor")} value={executor}
@@ -129,7 +131,15 @@ function ModelMenu({ sessionId, zh, running, transport, location, executor, mode
             reasoning_effort: m.id === selected?.id ? reasoning_effort : m.default_effort })}>
           <span>{m.label}</span>{m.is_default && <small>{t("默认", "Default")}</small>}
         </button>)}
-        {!loading && !models?.length && <p>{t("没有匹配的模型", "No matches")}</p>}
+        {!loading && !models?.length && (
+          trimmedQuery && canCustom ? (
+            <button disabled={changing} onClick={() => void commit({ executor, model: trimmedQuery, reasoning_effort: null })}>
+              <span>{t(`使用自定义模型 “${trimmedQuery}”`, `Use custom model “${trimmedQuery}”`)}</span>
+            </button>
+          ) : (
+            <p>{t("没有匹配的模型", "No matches")}</p>
+          )
+        )}
       </div>
       {!!selected?.efforts.length && <div className="mc-row" role="group" aria-label={t("推理力度", "Reasoning effort")}>
         <span>{t("推理力度", "Reasoning effort")}</span>
@@ -139,13 +149,16 @@ function ModelMenu({ sessionId, zh, running, transport, location, executor, mode
           {effort}
         </button>)}
       </div>}
-      {entry?.supports_custom_model !== false && <Input fieldSize="sm" disabled={changing}
-        aria-label={t("模型", "Model")} value={custom} placeholder={t("自定义模型", "Custom model")}
-        onChange={e => setCustom(e.target.value)}
-        onKeyDown={e => { if (e.key === "Enter" && !isImeComposing(e)) done(); }} />}
     </>}
-    <details>
+    <details className="mc-advanced">
       <summary>{t("高级选项", "Advanced")}</summary>
+      {supportsModel && canCustom && <div className="mc-row">
+        <Input fieldSize="xs" className="min-w-0 flex-1" disabled={changing}
+          aria-label={t("模型", "Model")} value={custom} placeholder={t("自定义模型 ID", "Custom model ID")}
+          onChange={e => setCustom(e.target.value)}
+          onKeyDown={e => { if (e.key === "Enter" && !isImeComposing(e)) applyCustom(); }} />
+        <Button size="xs" disabled={changing} onClick={applyCustom}>{t("应用", "Apply")}</Button>
+      </div>}
       <div className="mc-row">
         {(agent?.supports_acp || agent?.supports_app_server) && <SelectMenu<CodingTransport>
           ariaLabel={t("协议", "Transport")} placement="top" value={transport} size="xs"
@@ -159,6 +172,5 @@ function ModelMenu({ sessionId, zh, running, transport, location, executor, mode
         </Button>
       </div>
     </details>
-    <Button size="sm" disabled={changing} onClick={done}>{t("完成", "Done")}</Button>
   </div>;
 }

@@ -13,9 +13,10 @@
   position: absolute; z-index: 3; bottom: calc(100% + 6px); right: 0;
   display: flex; flex-direction: column; gap: 8px; width: min(100%, 360px);
   max-height: min(52vh, 30rem); overflow: auto; overscroll-behavior: contain;
-  background: var(--color-surface); color: var(--chat-ink-prose);
-  border: 1px solid var(--color-border-default); border-radius: 13px;
-  padding: 10px; box-shadow: 0 6px 28px #0002; font-size: 13px;
+  background: var(--floating-surface); color: var(--chat-ink-prose);
+  border: 1px solid var(--floating-border); border-radius: 13px;
+  padding: 10px; box-shadow: var(--shadow-floating); font-size: 13px;
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
 }
 .mc-float > * { flex-shrink: 0; min-width: 0; }
 .mc-float button, .mc-float input { max-width: 100%; }
@@ -36,7 +37,8 @@
   padding: 7px 9px; border-radius: 7px; overflow-wrap: anywhere;
 }
 .mc-models small { margin-left: auto; }
-.mc-model-menu summary { cursor: pointer; padding: 4px; }
+.mc-model-menu summary { cursor: pointer; padding: 4px 2px; font-size: 12px; color: var(--chat-ink-faint); }
+.mc-advanced { display: flex; flex-direction: column; gap: 7px; border-top: 1px solid var(--menu-separator); padding-top: 4px; }
 .mc-float :is(button:hover, [aria-checked=true], [aria-pressed=true], [aria-selected=true]) {
   background: var(--chat-fill); color: var(--chat-ink-strong);
 }
@@ -52,8 +54,9 @@
 .mc-jump-latest {
   position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 2;
   display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px;
-  font-size: 12px; color: var(--chat-ink-strong); background: var(--color-surface);
-  border: 1px solid var(--color-border-default); box-shadow: 0 4px 16px #0002;
+  font-size: 12px; color: var(--chat-ink-strong); background: var(--floating-surface);
+  border: 1px solid var(--floating-border); box-shadow: var(--shadow-floating);
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
 }
 .mc-jump-latest:hover { background: var(--color-surface-muted); }
 

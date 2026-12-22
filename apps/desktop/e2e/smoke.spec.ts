@@ -411,7 +411,7 @@ test("repository canvas, workspace settings, drift and a live coding run", async
     await stage.getByRole("button", { name: "Executor" }).click();
     await page.getByRole("menuitemradio", { name: /Custom CLI/ }).click();
     await expect(stage.getByRole("button", { name: "Executor" })).toContainText("Custom CLI");
-    await stage.getByRole("button", { name: "Done" }).click();
+    await page.keyboard.press("Escape");
     await writeFile(source, "value = 4\n");
     await rm(releaseFile);
     const message = stage.getByRole("textbox", { name: "Message" });
@@ -482,7 +482,7 @@ test("repository canvas, workspace settings, drift and a live coding run", async
     await stage.getByText("Advanced", { exact: true }).click();
     await stage.getByRole("button", { name: "Execution location" }).click();
     await page.getByRole("menuitemradio", { name: "Worktree" }).click();
-    await stage.getByRole("button", { name: "Done" }).click();
+    await page.keyboard.press("Escape");
     await stage.getByRole("textbox", { name: "Message" }).fill(codingPrompt);
     const launch = page.waitForRequest(req => req.method() === "POST" && req.url().endsWith("/coding/runs"));
     await stage.getByRole("button", { name: "Run", exact: true }).click();

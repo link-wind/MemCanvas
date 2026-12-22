@@ -9,7 +9,7 @@ export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
 }
 
 const FIELD_BASE =
-  "rounded-sm border border-border-default bg-surface-subtle text-ink-primary placeholder:text-ink-placeholder transition-colors duration-150 focus:bg-surface focus:border-accent-link";
+  "rounded-sm border border-border-default bg-surface-subtle text-ink-primary placeholder:text-ink-placeholder transition-colors duration-150 focus:bg-surface focus:border-border-interactive focus:outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-interactive/30";
 
 const INPUT_SIZE_CLASSES: Record<InputFieldSize, string> = {
   xs: "h-7 px-2 text-xs",

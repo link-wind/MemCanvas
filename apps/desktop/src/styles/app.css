@@ -1,32 +1,32 @@
 @import "tailwindcss";
 
 @theme {
-  /* Surfaces — Unified Crisp Cool Neutral Chrome + Mineral Index Cards */
+  /* Surfaces — Single-Source Orca Monochrome Neutral Chrome + Mineral Canvas Cards */
   --color-surface: #ffffff;
-  --color-surface-canvas: #f6f8fa;
-  --color-canvas-dots: #d8dee6;
-  --color-surface-subtle: #f8f9fb;
-  --color-surface-muted: #f1f3f5;
-  --color-surface-active: #e8f1fc;
+  --color-surface-canvas: #fafafa;
+  --color-canvas-dots: #d6d6d6;
+  --color-surface-subtle: #f7f7f8;
+  --color-surface-muted: #efefef;
+  --color-surface-active: #e6e6e8;
 
-  /* Borders (crisp cool hairline dividers + functional interactive boundary >= 3.8:1) */
-  --color-border-subtle: #ebedf0;
-  --color-border-default: #dcdfe6;
-  --color-border-strong: #b4bcc8;
-  --color-border-interactive: #6f7b8e;
+  /* Borders (crisp neutral hairlines) */
+  --color-border-subtle: #eaeaea;
+  --color-border-default: #e0e0e2;
+  --color-border-strong: #b8b8bc;
+  --color-border-interactive: #737378;
 
-  /* Ink (WCAG AA >= 5.0:1 across white, warm canvas, subtle, muted & tinted cards) */
-  --color-ink-primary: #111827;
-  --color-ink-secondary: #4b5563;
-  --color-ink-muted: #5c6573;
-  --color-ink-placeholder: #5c6573;
-  --color-ink-faint: #9ca3af;
-  --color-icon-muted: #6f7b8e;
+  /* Ink (WCAG AA >= 5.0:1 across pure neutral surfaces) */
+  --color-ink-primary: #0a0a0a;
+  --color-ink-secondary: #525252;
+  --color-ink-muted: #696969;
+  --color-ink-placeholder: #737373;
+  --color-ink-faint: #9a9a9e;
+  --color-icon-muted: #6e6e73;
 
   /* Brand & Interactive */
-  --color-accent-primary: #111827;
-  --color-accent-primary-hover: #1f2937;
-  --color-accent-primary-ink: #ffffff;
+  --color-accent-primary: #171717;
+  --color-accent-primary-hover: #2c2c2e;
+  --color-accent-primary-ink: #fafafa;
   --color-accent-link: #1e56a0;
   --color-accent-link-hover: #174480;
 
@@ -218,34 +218,34 @@
 }
 
 :root[data-theme="dark"] {
-  /* Surfaces — Deep Cool Graphite Neutral */
-  --color-surface: oklch(21% 0.012 255);
-  --color-surface-canvas: oklch(16.5% 0.011 255);
-  --color-canvas-dots: oklch(34.5% 0.015 255);
-  --color-surface-subtle: oklch(24% 0.013 255);
-  --color-surface-muted: oklch(27.5% 0.014 255);
-  --color-surface-active: oklch(28% 0.052 252);
+  /* Surfaces — Single-Source Orca Monochrome Graphite Neutral */
+  --color-surface: #121213;
+  --color-surface-canvas: #161617;
+  --color-canvas-dots: #343437;
+  --color-surface-subtle: #18181a;
+  --color-surface-muted: #242427;
+  --color-surface-active: #2e2e32;
 
-  /* Borders */
-  --color-border-subtle: oklch(29% 0.013 255);
-  --color-border-default: oklch(34.5% 0.015 255);
-  --color-border-strong: oklch(44% 0.018 255);
-  --color-border-interactive: oklch(57% 0.02 255);
+  /* Borders (pure neutral hairlines) */
+  --color-border-subtle: rgb(255 255 255 / 0.07);
+  --color-border-default: rgb(255 255 255 / 0.11);
+  --color-border-strong: rgb(255 255 255 / 0.22);
+  --color-border-interactive: rgb(255 255 255 / 0.34);
 
   /* Ink (WCAG AA >= 5.5:1) */
-  --color-ink-primary: oklch(94% 0.006 255);
-  --color-ink-secondary: oklch(78% 0.012 255);
-  --color-ink-muted: oklch(67% 0.014 255);
-  --color-ink-placeholder: oklch(61% 0.014 255);
-  --color-ink-faint: oklch(50% 0.014 255);
-  --color-icon-muted: oklch(67% 0.014 255);
+  --color-ink-primary: #f0f0f0;
+  --color-ink-secondary: #b8b8bc;
+  --color-ink-muted: #8c8c92;
+  --color-ink-placeholder: #78787e;
+  --color-ink-faint: #636368;
+  --color-icon-muted: #8c8c92;
 
-  /* Brand & Interactive (crisp alabaster CTA on graphite) */
-  --color-accent-primary: oklch(93% 0.008 255);
-  --color-accent-primary-hover: oklch(86% 0.01 255);
-  --color-accent-primary-ink: oklch(17% 0.012 255);
-  --color-accent-link: oklch(73% 0.14 252);
-  --color-accent-link-hover: oklch(80% 0.13 252);
+  /* Brand & Interactive (crisp neutral CTA) */
+  --color-accent-primary: #ebebeb;
+  --color-accent-primary-hover: #d8d8d8;
+  --color-accent-primary-ink: #121213;
+  --color-accent-link: #70a8f8;
+  --color-accent-link-hover: #93bffa;
 
   /* 8 Dark Mineral Index-Card Semantics (OKLCH calibrated) */
   --color-module-card: oklch(22.5% 0.024 252);
@@ -398,27 +398,27 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --color-surface: oklch(21% 0.012 255);
-    --color-surface-canvas: oklch(16.5% 0.011 255);
-    --color-canvas-dots: oklch(34.5% 0.015 255);
-    --color-surface-subtle: oklch(24% 0.013 255);
-    --color-surface-muted: oklch(27.5% 0.014 255);
-    --color-surface-active: oklch(28% 0.052 252);
-    --color-border-subtle: oklch(29% 0.013 255);
-    --color-border-default: oklch(34.5% 0.015 255);
-    --color-border-strong: oklch(44% 0.018 255);
-    --color-border-interactive: oklch(57% 0.02 255);
-    --color-ink-primary: oklch(94% 0.006 255);
-    --color-ink-secondary: oklch(78% 0.012 255);
-    --color-ink-muted: oklch(67% 0.014 255);
-    --color-ink-placeholder: oklch(61% 0.014 255);
-    --color-ink-faint: oklch(50% 0.014 255);
-    --color-icon-muted: oklch(67% 0.014 255);
-    --color-accent-primary: oklch(93% 0.008 255);
-    --color-accent-primary-hover: oklch(86% 0.01 255);
-    --color-accent-primary-ink: oklch(17% 0.012 255);
-    --color-accent-link: oklch(73% 0.14 252);
-    --color-accent-link-hover: oklch(80% 0.13 252);
+    --color-surface: #121213;
+    --color-surface-canvas: #161617;
+    --color-canvas-dots: #343437;
+    --color-surface-subtle: #18181a;
+    --color-surface-muted: #242427;
+    --color-surface-active: #2e2e32;
+    --color-border-subtle: rgb(255 255 255 / 0.07);
+    --color-border-default: rgb(255 255 255 / 0.11);
+    --color-border-strong: rgb(255 255 255 / 0.22);
+    --color-border-interactive: rgb(255 255 255 / 0.34);
+    --color-ink-primary: #f0f0f0;
+    --color-ink-secondary: #b8b8bc;
+    --color-ink-muted: #8c8c92;
+    --color-ink-placeholder: #78787e;
+    --color-ink-faint: #636368;
+    --color-icon-muted: #8c8c92;
+    --color-accent-primary: #ebebeb;
+    --color-accent-primary-hover: #d8d8d8;
+    --color-accent-primary-ink: #121213;
+    --color-accent-link: #70a8f8;
+    --color-accent-link-hover: #93bffa;
     --color-module-card: oklch(22.5% 0.024 252);
     --color-module-bg: oklch(27% 0.042 252);
     --color-module-border: oklch(42% 0.07 252);
@@ -663,20 +663,29 @@ dialog.mc-dialog[open]:where(:not([data-closing]))::backdrop {
   }
 }
 
-/* Hairline scrollbars */
+/* Hairline scrollbars (Orca sleek neutral style) */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--color-scrollbar-thumb);
+  background: color-mix(in srgb, var(--color-ink-muted) 28%, transparent);
+  border: 2px solid transparent;
+  background-clip: padding-box;
   border-radius: 999px;
+  min-height: 28px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--color-scrollbar-thumb-hover);
+  background: color-mix(in srgb, var(--color-ink-muted) 48%, transparent);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.scrollbar-sleek {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--color-ink-muted) 32%, transparent) transparent;
 }
 
 /* Light-mode React Flow overrides (zero backdrop blur for 60fps WKWebView) */
@@ -1004,26 +1013,176 @@ html[data-theme-transition="circle"]::view-transition-new(root) {
   }
 }
 
-/* Shared desk chrome. Node types, drift, and diff colors retain their own meaning. */
+/* Orca-style single-source shell, glass floating surfaces, shimmer & resizable seams */
+:root {
+  --shell-frame: light-dark(#f4f4f5, #18181a);
+  --shell-card-radius: 10px;
+  --shell-card-inset: 6px;
+  --pill-height: 28px;
+  --shell-search-bg: light-dark(rgb(0 0 0 / 0.05), rgb(255 255 255 / 0.065));
+  --shell-hover-bg: light-dark(rgb(0 0 0 / 0.045), rgb(255 255 255 / 0.06));
+  --shell-tab-active-bg: light-dark(rgb(0 0 0 / 0.08), rgb(255 255 255 / 0.11));
+  --shell-bot-selected-bg: light-dark(rgb(0 0 0 / 0.075), rgb(255 255 255 / 0.1));
+  --shell-bot-selected-border: light-dark(rgb(0 0 0 / 0.11), rgb(255 255 255 / 0.14));
+  --shell-reference-bg: light-dark(rgb(0 0 0 / 0.04), rgb(255 255 255 / 0.06));
+  --running-ink: light-dark(#896000, #ffca3a);
+  --success-ink: light-dark(#00734e, #63d9b1);
+  --attention-ink: light-dark(#a13a06, #ff9a58);
+  --chat-diff-add-ink: light-dark(#00734e, #63d9b1);
+  --chat-diff-del-ink: light-dark(#a52222, #ff9696);
+  --chat-diff-add-bg: light-dark(rgb(0 128 64 / 0.07), rgb(64 223 128 / 0.1));
+  --chat-diff-del-bg: light-dark(rgb(221 32 32 / 0.07), rgb(255 128 128 / 0.1));
+  --meter-fill: light-dark(#087c68, #48bf9e);
+  --floating-surface: light-dark(rgb(255 255 255 / 0.88), rgb(24 24 26 / 0.86));
+  --floating-border: light-dark(rgb(0 0 0 / 0.12), rgb(255 255 255 / 0.13));
+  --menu-separator: light-dark(rgb(0 0 0 / 0.07), rgb(255 255 255 / 0.09));
+  --shadow-floating: light-dark(
+    0 10px 28px rgb(0 0 0 / 0.11),
+    0 12px 32px rgb(0 0 0 / 0.45)
+  );
+  --shadow-drawer: light-dark(
+    -10px 0 28px rgb(0 0 0 / 0.08),
+    -12px 0 32px rgb(0 0 0 / 0.42)
+  );
+  --preview-surface: light-dark(#ffffff, #121213);
+  --preview-rail: light-dark(#ededee, #222225);
+  --preview-right: light-dark(#f7f7f8, #1c1c1f);
+  --preview-ink: light-dark(#494949, #cecece);
+  --switch-track-off: light-dark(#dcdce0, #2e2e32);
+  --switch-thumb-off: light-dark(#ffffff, #d4d4d8);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --floating-surface: var(--color-surface);
+  }
+}
+
+.mc-glass-popover,
+.mc-popover-menu {
+  background: var(--floating-surface);
+  border: 1px solid var(--floating-border);
+  box-shadow: var(--shadow-floating);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: var(--color-ink-primary);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .mc-glass-popover,
+  .mc-popover-menu {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+/* 1px Orca split seam with wide invisible drag zone */
+.mc-shell-seam {
+  position: relative;
+  flex: none;
+  width: 6px;
+  margin-inline: -3px;
+  z-index: 3;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+.mc-shell-seam::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+  background: transparent;
+  transition: background-color 140ms ease, width 140ms ease;
+}
+.mc-shell-seam:is(:hover, :focus-visible, [data-separator="hover"], [data-separator="active"])::before {
+  width: 2px;
+  background: color-mix(in srgb, var(--color-ink-primary) 34%, transparent);
+}
+
+/* Orca-inspired working status shimmer (reduced-motion safe) */
+@keyframes mc-text-shimmer {
+  from { background-position: 120% 0; }
+  to { background-position: -20% 0; }
+}
+.mc-shimmer {
+  background-image: linear-gradient(
+    110deg,
+    currentColor 32%,
+    color-mix(in srgb, var(--color-ink-primary) 92%, currentColor) 50%,
+    currentColor 68%
+  );
+  background-size: 220% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: mc-text-shimmer 2.1s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mc-shimmer {
+    animation: none;
+    background-image: none;
+    -webkit-text-fill-color: currentColor;
+  }
+}
+
+/* SettingsGroup card primitives (Orca 720px quiet grouped layout) */
+.mc-settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 22px;
+}
+.mc-settings-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-inline: 2px;
+}
+.mc-settings-group-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-ink-secondary);
+}
+.mc-settings-group-desc {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--color-ink-muted);
+}
+.mc-settings-card {
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 11px;
+  background: var(--color-surface);
+  padding-inline: 18px;
+  overflow: hidden;
+}
+.mc-settings-card > .prefs-row:first-child {
+  border-top: none;
+}
+
+/* Shared desk chrome aligned to the single-source neutral palette */
 [data-workbench], [data-workbench] dialog.mc-dialog {
-  --color-surface-canvas: light-dark(#fafafa, #191919);
-  --color-canvas-dots: light-dark(#d6d6d6, #373737);
-  --color-surface: light-dark(#fff, #161616);
-  --color-surface-subtle: light-dark(#fafafa, #191919);
-  --color-surface-muted: light-dark(#eee, #303030);
-  --color-surface-active: light-dark(#e5e5e5, #383838);
-  --color-border-subtle: light-dark(#e3e3e3, #303030);
-  --color-border-default: light-dark(#d5d5d5, #444);
-  --color-ink-primary: light-dark(#202020, #eee);
-  --color-ink-secondary: light-dark(#444, #d0d0d0);
-  --color-ink-muted: light-dark(#606060, #ababab);
+  --color-surface-canvas: light-dark(#fafafa, #161617);
+  --color-canvas-dots: light-dark(#d6d6d6, #343437);
+  --color-surface: light-dark(#ffffff, #121213);
+  --color-surface-subtle: light-dark(#f7f7f8, #18181a);
+  --color-surface-muted: light-dark(#efefef, #242427);
+  --color-surface-active: light-dark(#e6e6e8, #2e2e32);
+  --color-border-subtle: light-dark(#eaeaea, rgb(255 255 255 / 0.07));
+  --color-border-default: light-dark(#e0e0e2, rgb(255 255 255 / 0.11));
+  --color-border-strong: light-dark(#b8b8bc, rgb(255 255 255 / 0.22));
+  --color-ink-primary: light-dark(#0a0a0a, #f0f0f0);
+  --color-ink-secondary: light-dark(#525252, #b8b8bc);
+  --color-ink-muted: light-dark(#696969, #8c8c92);
   --color-ink-placeholder: var(--color-ink-muted);
   --color-icon-muted: var(--color-ink-muted);
-  --color-accent-link: light-dark(#333, #ebebeb);
-  --color-accent-primary: light-dark(#202020, #eee);
-  --color-accent-primary-hover: light-dark(#3a3a3a, #d8d8d8);
-  --color-accent-link-hover: var(--color-ink-primary);
-  --color-border-strong: light-dark(#aaa, #767676);
+  --color-accent-link: light-dark(#1e56a0, #70a8f8);
+  --color-accent-primary: light-dark(#171717, #ebebeb);
+  --color-accent-primary-hover: light-dark(#2c2c2e, #d8d8d8);
+  --color-accent-link-hover: light-dark(#174480, #93bffa);
   --color-accent-primary-ink: var(--color-surface);
   --color-info-divider: var(--color-border-subtle);
   --color-info-ink: var(--color-ink-primary);
@@ -1031,5 +1190,6 @@ html[data-theme-transition="circle"]::view-transition-new(root) {
 }
 [data-workbench] dialog.mc-dialog {
   border-radius: 14px;
-  box-shadow: none;
+  border: 1px solid var(--floating-border);
+  box-shadow: var(--shadow-floating);
 }

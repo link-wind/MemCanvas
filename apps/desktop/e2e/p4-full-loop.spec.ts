@@ -234,8 +234,9 @@ test("P4 parallel order workers, quiet relay, review, native follow-up and recal
   await button("保存").click();
   await expect(page.locator(".desk-tabs")).toContainText("复查订单");
   await button("Agent · 模型").click();
+  await page.getByText("高级选项", { exact: true }).click();
   await page.getByLabel("模型", { exact: true }).fill("basic");
-  await button("完成").click();
+  await button("应用").click();
   await draft.fill("请检查订单模块");
   await page.locator(".chat-send:visible").click();
   await page

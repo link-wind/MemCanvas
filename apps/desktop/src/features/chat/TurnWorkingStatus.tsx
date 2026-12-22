@@ -120,7 +120,7 @@ export function TurnWorkingStatus({ runId, running, status, startedAt, finishedA
     return (
       <div className="chat-line mc-working-status" role="status" data-status="running">
         <i className="chat-dot" />
-        <span>
+        <span className={run?.disconnected ? undefined : "mc-shimmer"}>
           {action}
           {elapsed !== null && <span className="mc-elapsed"> {elapsed}s</span>}
         </span>

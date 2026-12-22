@@ -14,7 +14,7 @@ import { deskModel } from "./deskModel";
 import { readPreference, savePreference, useBotHome } from "./useBotHome";
 type DeskTool = "canvas" | "files";
 type Request = ReturnType<typeof useBotHome>["request"];
-type Resource = "home" | "connections" | "chats" | "files";
+type Resource = "home" | "files";
 
 
 export type DeskNavigation = ReturnType<typeof useDeskNavigation>;
@@ -56,7 +56,7 @@ export function useDeskNavigation(view: BotView, request: Request) {
   );
   const [query, setQuery] = useState("");
   const [left, setLeft] = useState(true);
-  const [right, setRight] = useState(true);
+  const [right, setRight] = useState(false);
   const [resource, setResource] = useState<Resource>("home");
   const searchBox = useRef<HTMLInputElement>(null);
   const [sheet, setSheet] = useState<SheetState>();

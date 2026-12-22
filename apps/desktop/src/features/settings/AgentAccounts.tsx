@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import type { MemCanvasApiClient } from "../../api/client";
 import type { AccountAgent, AgentAccount, AgentModelCatalogEntry, CodingAgentId } from "../../api/types";
+import { Switch } from "../../components/ui";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 
 type Translate = (zh: string, en: string) => string;
@@ -178,13 +179,12 @@ export function AgentAccounts({ api, t, configure }: Props) {
             )}
           </p>
         </div>
-        <button
-          role="switch"
-          aria-checked={auto}
+        <Switch
+          checked={auto}
           aria-label={t("自动刷新用量", "Refresh usage automatically")}
-          onClick={() => {
-            localStorage.setItem(refreshKey, String(!auto));
-            setAuto(!auto);
+          onCheckedChange={(checked) => {
+            localStorage.setItem(refreshKey, String(checked));
+            setAuto(checked);
           }}
         />
       </div>

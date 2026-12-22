@@ -17,8 +17,18 @@ export function ProjectPicker({ zh, add }: { zh: boolean; add: () => void }) {
     client.listProjects().then(rows => { if (active) setProjects(rows); }).catch(reportError);
     return () => { active = false; };
   }, [client, workspace?.project_id]);
-  if (!workspace?.project_id) return null;
-  return <div className="flex min-w-0 items-center gap-1 px-2">
+  if (!workspace) return null;
+  if (!workspace.project_id) {
+    return (
+      <div className="px-1 pb-0.5">
+        <button className="desk-row" onClick={add} title={workspace.workspace_dir}>
+          <FolderOpen />
+          <span>{workspace.name}</span>
+        </button>
+      </div>
+    );
+  }
+  return <div className="flex min-w-0 items-center gap-1 px-1 pb-0.5">
     <SelectMenu value={workspace.project_id} ariaLabel={zh ? "切换项目" : "Switch project"}
       variant="ghost" className="min-w-0 flex-1" leadingIcon={<FolderOpen size={15} />}
       placeholder={workspace.name}
