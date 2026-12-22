@@ -1,38 +1,55 @@
-import { GitBranch, GitFork, Laptop } from "lucide-react";
+import { Folder, GitFork, Laptop } from "lucide-react";
 import type { ExecutionLocation } from "../../../api/types";
+import { Tooltip } from "../../../components/ui";
 import { useAgentThreadsStore } from "../../../stores/useAgentThreadsStore";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
+import { BranchPicker } from "./BranchPicker";
+import type { Picker } from "./usePickerFocusReturn";
 
 export interface ComposerEnvBarProps {
+  picker: Picker;
+  canvasId: string;
   sessionId: string;
   location: ExecutionLocation;
   zh: boolean;
   running: boolean;
 }
 
-export function ComposerEnvBar({ sessionId, location, zh, running }: ComposerEnvBarProps) {
+export function ComposerEnvBar({ picker, canvasId, sessionId, location, zh, running }: ComposerEnvBarProps) {
   const repoStatus = useWorkspaceStore((s) => s.repoStatus);
-  const showDeskTool = useWorkspaceStore((s) => s.showDeskTool);
+  const toast = useWorkspaceStore((s) => s.pushToast);
   if (!repoStatus?.is_git_repo) return null;
 
-  const dirtyCount = repoStatus.dirty_files?.length ?? 0;
-  const branch = repoStatus.branch || "HEAD";
+  const path = repoStatus.repo_root;
+  async function copy() {
+    if (!path) return;
+    try {
+      await navigator.clipboard.writeText(path);
+      toast(zh ? "已复制项目路径" : "Project path copied", "success");
+    } catch {
+      toast(zh ? "无法复制项目路径" : "Unable to copy project path", "error");
+    }
+  }
   const isWorktree = location === "worktree";
   const nextLocation: ExecutionLocation = isWorktree ? "direct" : "worktree";
 
   return (
     <div className="mc-env-bar" data-slot="composer-env-bar">
-      <button
-        type="button"
-        className="mc-env-item"
-        title={zh ? "查看文件与 Git 状态" : "Open Files & Git"}
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={() => showDeskTool("files")}
-      >
-        <GitBranch size={12} />
-        <span className="truncate">{branch}</span>
-        {dirtyCount > 0 && <small className="mc-env-dirty">+{dirtyCount}</small>}
-      </button>
+      {path && (
+        <Tooltip content={(zh ? "复制路径 · " : "Copy path · ") + path}>
+          <button
+            className="mc-env-item"
+            type="button"
+            aria-label={zh ? "复制项目路径" : "Copy project path"}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => void copy()}
+          >
+            <Folder size={12} />
+            <span className="truncate">{path.split(/[\\/]/).pop()}</span>
+          </button>
+        </Tooltip>
+      )}
+      <BranchPicker picker={picker} repo={repoStatus} canvasId={canvasId} zh={zh} running={running} />
       <button
         type="button"
         className="mc-env-item mc-env-location"
@@ -49,9 +66,7 @@ export function ComposerEnvBar({ sessionId, location, zh, running }: ComposerEnv
               : "Direct local checkout (click for isolated worktree)"
         }
         onMouseDown={(e) => e.preventDefault()}
-        onClick={() =>
-          useAgentThreadsStore.getState().configure(sessionId, { location: nextLocation })
-        }
+        onClick={() => useAgentThreadsStore.getState().configure(sessionId, { location: nextLocation })}
       >
         {isWorktree ? <GitFork size={12} /> : <Laptop size={12} />}
         <span>{isWorktree ? (zh ? "隔离工作树" : "Worktree") : zh ? "本机工作区" : "Local"}</span>

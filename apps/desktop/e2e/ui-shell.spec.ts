@@ -75,6 +75,7 @@ test("v0.61 resizable 3-pane shell, 7 redundancy removals, slim model popover an
 
   // 4. Canvas auto-hides Bot right panel cleanly.
   await button("项目记忆").click();
+  await button("空间图谱").click();
   await expect(page.locator(".desk-linked-canvas .react-flow")).toBeVisible();
   await expect(resources).toHaveCount(0);
   await button("返回对话").click();

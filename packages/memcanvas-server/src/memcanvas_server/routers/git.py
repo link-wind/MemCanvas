@@ -4,15 +4,26 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter
-from memcanvas.domain.errors import MemCanvasError
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import Response
+from memcanvas.domain.errors import InvalidReferenceError, MemCanvasError
 from memcanvas.engine.artifacts import load_workspace_repo_root
+from memcanvas.engine.repo_files import _inspection_path
+from memcanvas.engine.repo_git import (
+    _commit_ref,
+    _dirty_files,
+    _is_git_repo,
+    local_branches,
+    switch_local_branch,
+)
 from memcanvas.engine.repo_sync import (
     inspect_git_diff,
     inspect_git_status,
     inspect_repo_files,
 )
+from memcanvas.storage.run_repo import _ACTIVE_RUN
 
+from memcanvas_server.coding.checkout import lock_repository
 from memcanvas_server.coding.integration import (
     LineFeedbackRequest,
     MarkRetestedRequest,
@@ -39,8 +50,34 @@ from memcanvas_server.coding.worktree import (
 from memcanvas_server.contracts import artifacts, git
 from memcanvas_server.orchestration.coordinator import Coordinator
 from memcanvas_server.routers.common import _ensure_canvas_role
-from memcanvas_server.schemas import DiscardCheckoutRequest
+from memcanvas_server.schemas import DiscardCheckoutRequest, SwitchBranchRequest
 from memcanvas_server.state import ServerState
+
+
+def _branches(root: Path | None) -> git.GitBranches:
+    if not root or not _is_git_repo(root):
+        return git.GitBranches(
+            bound=root is not None,
+            is_git_repo=False,
+            branches=[],
+            current=None,
+            detached=False,
+            head_sha=None,
+            dirty=False,
+            dirty_count=0,
+        )
+    branches, current = local_branches(root)
+    count = len(_dirty_files(root, required=True))
+    return git.GitBranches(
+        bound=True,
+        is_git_repo=True,
+        branches=branches,
+        current=current,
+        detached=current is None,
+        head_sha=_commit_ref(root, "HEAD"),
+        dirty=bool(count),
+        dirty_count=count,
+    )
 
 
 def router(
@@ -216,6 +253,71 @@ def router(
                 root = Path(record.worktree_path)
                 canvas_id = record.canvas_id
             return inspect_repo_files(ws, directory, canvas_id, path, checkout_root=root)
+
+    @api.get("/api/repo/image", response_class=Response)
+    def repo_image(path: str, canvas_id: str) -> Response:
+        with state.repo_workspace() as (ws, directory):
+            _ensure_canvas_role(ws, "human", canvas_id, "read")
+            root = load_workspace_repo_root(directory)
+            if not root:
+                raise HTTPException(404, "No repository bound.")
+            target = _inspection_path(root, path)
+            if not target.is_file() or target.suffix.lower() not in {
+                ".jpg", ".jpeg", ".png", ".gif", ".webp"
+            }:
+                raise HTTPException(404, "Image unavailable.")
+            with target.open("rb") as stream:
+                data = stream.read(4 * 1024 * 1024 + 1)
+            if len(data) > 4 * 1024 * 1024:
+                raise HTTPException(413, "Image exceeds the 4 MiB preview limit.")
+            signatures = {b"\x89PNG\r\n\x1a\n": "png", b"GIF8": "gif", b"\xff\xd8\xff": "jpeg"}
+            kind = next((v for sig, v in signatures.items() if data.startswith(sig)), None)
+            if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+                kind = "webp"
+            if not kind:
+                raise HTTPException(415, "Expected a raster image.")
+            return Response(data, media_type=f"image/{kind}", headers={
+                "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store",
+            })
+
+    @api.get("/api/repo/git/branches")
+    def git_branches(canvas_id: str | None = None) -> git.GitBranches:
+        with state.repo_workspace() as (ws, directory):
+            if canvas_id is not None:
+                _ensure_canvas_role(ws, "human", canvas_id, "read")
+            return _branches(load_workspace_repo_root(directory))
+
+    def switch(req: SwitchBranchRequest) -> git.GitBranches:
+        with state.repo_workspace() as (ws, directory):
+            if req.canvas_id is not None:
+                _ensure_canvas_role(ws, "human", req.canvas_id, "write")
+            root = load_workspace_repo_root(directory)
+            if not root or not _is_git_repo(root):
+                raise HTTPException(409, "No Git repository bound.")
+            try:
+                with lock_repository(root):
+                    active = ws.coordination.one(
+                        f"SELECT id FROM agent_runs WHERE {_ACTIVE_RUN} AND checkout_id IS NULL "
+                        "AND json_extract(config_json, '$.execution_location') IS NOT 'worktree' "
+                        "LIMIT 1"
+                    )
+                    if active:
+                        raise HTTPException(409, "A direct run is active in this workspace.")
+                    switch_local_branch(root, req.branch)
+                    return _branches(root)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
+            except InvalidReferenceError as exc:
+                raise HTTPException(409, exc.message) from exc
+
+    @api.post("/api/repo/git/checkout")
+    async def git_checkout(req: SwitchBranchRequest) -> git.GitBranches:
+        async with workspace_change_lock:
+            result = await asyncio.to_thread(switch, req)
+            state.hub.publish_raw(
+                {"event_type": "workspace.repo_updated", "payload": state.workspace_info()}
+            )
+            return result
 
     @api.get("/api/repo/git/status", response_model=None, responses={200: {"model": git.GitStatus}})
     def git_status(checkout_id: str | None = None) -> dict[str, Any]:

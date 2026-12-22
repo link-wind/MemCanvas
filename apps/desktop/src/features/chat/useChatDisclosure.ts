@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { create } from "zustand";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 
@@ -12,7 +13,23 @@ export function useChatDisclosure(...parts: Array<string | null | undefined>) {
   const usePanels = byClient.get(client) ?? panels();
   byClient.set(client, usePanels);
   const expanded = usePanels((s) => s.open.has(key));
+  // Only persist transcript toggles, never their text or tool arguments.
+  const storageKey = workspace && ["reasoning", "tools"].includes(parts[0] ?? "") ? "mc:panel:" + key : null;
+  useEffect(() => {
+    if (!storageKey) return;
+    try {
+      if (sessionStorage.getItem(storageKey) === "1") {
+        usePanels.setState(s => ({ open: new Set(s.open).add(key) }));
+      }
+    } catch { /* In-memory toggles still work in private mode. */ }
+  }, [key, storageKey, usePanels]);
   function setOpen(value: boolean) {
+    if (storageKey) {
+      try {
+        if (value) sessionStorage.setItem(storageKey, "1");
+        else sessionStorage.removeItem(storageKey);
+      } catch { /* Storage is optional. */ }
+    }
     usePanels.setState((s) => {
       const open = new Set(s.open);
       if (value) open.add(key);

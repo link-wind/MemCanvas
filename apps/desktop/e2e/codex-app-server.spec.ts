@@ -79,7 +79,7 @@ test("Codex App Server in Bot Home: approve, reload, answer and steer", async ({
     const bind = await request.post(url + "/api/workspace/bind-repo", { data: { repo_root: repo } });
     expect(bind.ok()).toBeTruthy();
     await page.goto(url);
-    await expect(page.locator(".desk-main textarea:visible").first()).toBeVisible();
+    await expect(page.locator(".desk-main .mc-prompt:visible").first()).toBeVisible();
 
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     const choose = async (label: string, name: string) => {
@@ -92,7 +92,7 @@ test("Codex App Server in Bot Home: approve, reload, answer and steer", async ({
     await page.getByRole("button", { name: /^选择模型，/ }).click();
     await page.getByLabel("搜索模型").fill("steer");
     await button("使用自定义模型 “steer”").click();
-    const composer = page.locator(".desk-main textarea:visible").first();
+    const composer = page.locator(".desk-main .mc-prompt:visible").first();
     await composer.fill("检查 Git 状态");
     await button("运行").click();
     const prompt = page.locator(".desk-question");
@@ -111,7 +111,7 @@ test("Codex App Server in Bot Home: approve, reload, answer and steer", async ({
     await composer.press("Control+Enter");
     await expect(page.locator(".desk-main")).toContainText("ready answered done!");
     await expect(page.locator(".desk-user").filter({ hasText: "检查依赖" })).toHaveCount(1);
-    await expect(composer).toHaveValue("");
+    await expect(composer).toHaveText("");
     await expect(button("停止")).toHaveCount(0);
     const runs = await (await request.get(url + "/api/canvases/desk/agent/runs")).json();
     expect(runs).toHaveLength(1);

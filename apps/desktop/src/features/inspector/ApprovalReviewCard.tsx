@@ -8,7 +8,7 @@ export function ApprovalReviewCard(props: Parameters<typeof useApprovalReview>[0
   const {
     locale, showJson, setShowJson, expandedReview, setExpandedReview, rejectOpen, setRejectOpen,
     rejectReason, setRejectReason, submitting, editedCount, resetAllEdits, handleReviseWithEdits,
-    codex, handleAction, headerInfo,
+    driverApproval, localNote, noteLabel, handleAction, headerInfo,
   } = model;
   return (
     <div
@@ -71,7 +71,8 @@ export function ApprovalReviewCard(props: Parameters<typeof useApprovalReview>[0
 
       {/* Optional inline reject reason box */}
       {rejectOpen && (
-        <div className="flex items-center gap-1.5 border-t border-warning-border/50 bg-surface px-4 py-2">
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-warning-border/50 bg-surface px-4 py-2">
+          <span className="w-full text-xs text-ink-muted">{noteLabel}</span>
           <Input
             autoFocus
             fieldSize="sm"
@@ -83,8 +84,10 @@ export function ApprovalReviewCard(props: Parameters<typeof useApprovalReview>[0
                 void handleAction(false);
               }
             }}
-            placeholder={locale === "zh" ? "可选：告诉 Agent 怎么调整..." : "Optional feedback for Agent..."}
-            className="flex-1"
+            maxLength={2000}
+            aria-label={noteLabel}
+            placeholder={locale === "zh" ? "说明原因或建议…" : localNote ? "Optional local note…" : "Optional feedback…"}
+            className="min-w-0 flex-1"
           />
           <Button
             variant="danger"
@@ -96,8 +99,8 @@ export function ApprovalReviewCard(props: Parameters<typeof useApprovalReview>[0
           </Button>
           <button
             type="button"
-            onClick={() => setRejectOpen(false)}
-            aria-label="Cancel reject"
+            onClick={() => { setRejectReason(""); setRejectOpen(false); }}
+            aria-label={locale === "zh" ? "取消拒绝" : "Cancel reject"}
             className="rounded-sm p-1 text-ink-muted hover:bg-surface-muted hover:text-ink-primary cursor-pointer"
           >
             <X size={14} aria-hidden="true" />
@@ -145,7 +148,7 @@ export function ApprovalReviewCard(props: Parameters<typeof useApprovalReview>[0
                 <Check size={13} aria-hidden="true" />
                 {locale === "zh" ? "批准" : "Approve"}
               </Button>
-              {!codex && <Button
+              {!driverApproval && <Button
                 variant="secondary"
                 size="sm"
                 disabled={submitting}
@@ -158,14 +161,15 @@ export function ApprovalReviewCard(props: Parameters<typeof useApprovalReview>[0
             </>
           )}
         </div>
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={submitting}
-          onClick={() => (codex || rejectOpen ? void handleAction(false) : setRejectOpen(true))}
-        >
-          {locale === "zh" ? "拒绝" : "Reject"}
-        </Button>
+        {!rejectOpen && <div className="flex items-center gap-1">
+          {localNote && <Button variant="ghost" size="sm" disabled={submitting} onClick={() => setRejectOpen(true)}>
+            {locale === "zh" ? "添加本地备注" : "Add local note"}
+          </Button>}
+          <Button variant="ghost" size="sm" disabled={submitting}
+            onClick={() => localNote ? void handleAction(false) : setRejectOpen(true)}>
+            {locale === "zh" ? "拒绝" : "Reject"}
+          </Button>
+        </div>}
       </div>
 
       <Dialog
@@ -193,7 +197,7 @@ export function ApprovalReviewCard(props: Parameters<typeof useApprovalReview>[0
               disabled={submitting}
               onClick={() => {
                 setExpandedReview(false);
-                if (codex) void handleAction(false);
+                if (localNote) void handleAction(false);
                 else setRejectOpen(true);
               }}
             >

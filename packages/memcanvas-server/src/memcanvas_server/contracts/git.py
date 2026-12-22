@@ -104,3 +104,14 @@ class CheckoutPreflight(TypedDict):
 class RepoFiles(TypedDict):
     bound: bool
     files: list[RepoEntry]
+
+
+class GitBranches(TypedDict):
+    bound: bool
+    is_git_repo: bool
+    branches: list[str]
+    current: str | None
+    detached: bool
+    head_sha: str | None
+    dirty: bool
+    dirty_count: int

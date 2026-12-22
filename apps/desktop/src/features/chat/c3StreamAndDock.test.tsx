@@ -55,11 +55,11 @@ describe("C3 stream polish, trays, docked prompt, and multi-CLI controls", () =>
         run={run}
       />,
     );
-    const btn = screen.getByRole("button", { name: "已用时 18s · 3 次工具" });
+    const btn = screen.getByRole("button", { name: /读取了 2 个文件 · 运行了 shell ✗/ });
     expect(btn).toHaveClass("mc-working-status");
     fireEvent.click(btn);
-    expect(screen.getByText(/read_file ×2 · 200 ms/)).toBeVisible();
-    expect(screen.getByText(/shell · 400 ms · 1 失败/)).toBeVisible();
+    expect(screen.getAllByText("read_file")).toHaveLength(2);
+    expect(screen.getByText("✗ 400 ms")).toBeVisible();
 
     rerender(
       <TurnWorkingStatus
@@ -168,7 +168,7 @@ describe("C3 stream polish, trays, docked prompt, and multi-CLI controls", () =>
           renderItem={(item) => <div>批准卡片：{item.kind === "approval" ? item.name : ""}</div>}
         />
         <div className="desk-compose">
-          <textarea aria-label="任务描述" />
+          <div role="textbox" contentEditable aria-label="任务描述" />
         </div>
       </div>
     );
@@ -181,7 +181,7 @@ describe("C3 stream polish, trays, docked prompt, and multi-CLI controls", () =>
     fireEvent.click(screen.getByRole("button", { name: "展开处理" }));
     expect(screen.getByText("批准卡片：git status --short")).toBeVisible();
 
-    // Resolving all pending prompts returns focus to the composer textarea.
+    // Resolving all pending prompts returns focus to the composer editor.
     rerender(renderHost([]));
     expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "任务描述" }));
   });

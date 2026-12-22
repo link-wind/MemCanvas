@@ -13,6 +13,7 @@ export default defineConfig({
         onlyExplicitManualChunks: true,
         manualChunks(id) {
           if (!id.includes("node_modules")) return undefined;
+          if (id.includes("@tiptap/") || id.includes("/prosemirror-")) return "vendor-editor";
           if (id.includes("elkjs")) return "vendor-elk";
           if (id.includes("@xyflow")) return "vendor-flow";
           if (id.includes("react-markdown") || id.includes("remark-") || id.includes("rehype-") || id.includes("micromark") || id.includes("mdast") || id.includes("unified") || id.includes("hast")) {

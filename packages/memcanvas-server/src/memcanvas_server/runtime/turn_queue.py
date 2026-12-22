@@ -140,6 +140,18 @@ class TurnQueue:
         self._publish(item)
         return item
 
+    def reorder(self, sid: str, item_ids: list[str]) -> list[QueuedTurnItem]:
+        if sid in self._sending:
+            raise RunConflictError("Waiting for a steer acknowledgement")
+        items = self.items(sid)
+        by_id = {item.id: item for item in items}
+        if not items or len(item_ids) != len(items) or set(item_ids) != by_id.keys():
+            raise RunConflictError("Queue changed. Refresh before reordering.")
+        update = {"state": items[0].state, "updated_at": datetime.now(UTC).isoformat()}
+        self._queues[sid] = [by_id[key].model_copy(update=update) for key in item_ids]
+        self._publish(self._queues[sid][0])
+        return self.items(sid)
+
     def edit(self, sid, key, req):
         item = self._find(sid, key)
         values = req.model_dump(exclude_unset=True)
@@ -160,6 +172,11 @@ class TurnQueue:
         self._queues[sid].remove(item)
         self._publish(item)
         return item
+
+    def pause(self, sid):
+        if items := self._queues.get(sid):
+            self._set_state(sid, "paused")
+            self._publish(items[0])
 
     def _set_state(self, sid, state):
         for item in self._queues[sid]:
@@ -233,5 +250,4 @@ class TurnQueue:
                 return
             except Exception:
                 logging.getLogger(__name__).exception("Queue admission failed for %s", sid)
-        self._set_state(sid, "paused")
-        self._publish(head)
+        self.pause(sid)

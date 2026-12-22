@@ -177,7 +177,10 @@ def test_input_stamp_wrapper_config_auth_env(tmp_path, monkeypatch):
         ("claude", ".credentials.json"),
         ("gemini", "oauth_creds.json"),
         ("agy", "config.json"),
+        ("agy", ".gemini/antigravity-cli/settings.json"),
+        ("agy", ".gemini/config/config.json"),
     ):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         before = stamp(agent)
         (tmp_path / name).write_text("updated")
         assert stamp(agent) != before

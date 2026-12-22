@@ -1,5 +1,6 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import type { MemCanvasApiClient } from "../../api/client";
 import type { AgentSession, CodingAgentInfo, RepoStatusResponse } from "../../api/types";
 import { useAgentThreadsStore } from "../../stores/useAgentThreadsStore";
 import { useModalStore } from "../../stores/useModalStore";
@@ -10,6 +11,7 @@ import { ThreadComposer } from "./ThreadComposer";
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   useModalStore.setState(useModalStore.getInitialState(), true);
   useCatalogStore.getState().reset();
   useComposerMediaStore.getState().resetAll();
@@ -51,10 +53,9 @@ it("dispatches a bound node to a worktree without changing read-only permission"
   });
   render(<ThreadComposer session={session} />);
   openRuntime();
-  const location = screen.getByRole("button", { name: "Execution location" });
+  const location = screen.getByRole("group", { name: "Execution location" });
   expect(location).toHaveTextContent("Auto");
-  fireEvent.click(location);
-  fireEvent.click(await screen.findByRole("menuitemradio", { name: "Isolated worktree" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Isolated worktree" }));
   expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Run" }));
   expect(launch).toHaveBeenCalledWith(
@@ -73,7 +74,7 @@ it("hides the execution location outside Git repositories", () => {
   useWorkspaceStore.setState({ locale: "en", repoStatus: null });
   render(<ThreadComposer session={session} />);
   openRuntime();
-  expect(screen.queryByRole("button", { name: "Execution location" })).toBeNull();
+  expect(screen.queryByRole("group", { name: "Execution location" })).toBeNull();
 });
 
 it("defaults Codex to App Server and permits explicit exec without changing permission", async () => {
@@ -98,17 +99,14 @@ it("defaults Codex to App Server and permits explicit exec without changing perm
   });
   render(<ThreadComposer session={session} />);
   openRuntime();
-  const menu = screen.getByRole("button", { name: "Transport" });
-  expect(menu).toHaveTextContent("Auto");
-  fireEvent.click(menu);
-  fireEvent.click(await screen.findByRole("menuitemradio", { name: "App Server" }));
-  fireEvent.click(screen.getByRole("button", { name: "Execution location" }));
-  fireEvent.click(await screen.findByRole("menuitemradio", { name: "Isolated worktree" }));
+  const menu = screen.getByRole("group", { name: "Transport" });
+  expect(within(menu).getByRole("button", { name: "Auto" })).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(await screen.findByRole("button", { name: "App Server" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Isolated worktree" }));
   fireEvent.click(screen.getByRole("button", { name: "Reset to auto" }));
-  expect(menu).toHaveTextContent("Auto");
-  expect(screen.getByRole("button", { name: "Execution location" })).toHaveTextContent("Auto");
-  fireEvent.click(menu);
-  fireEvent.click(await screen.findByRole("menuitemradio", { name: "exec" }));
+  expect(within(menu).getByRole("button", { name: "Auto" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("group", { name: "Execution location" })).toHaveTextContent("Auto");
+  fireEvent.click(await screen.findByRole("button", { name: "exec" }));
   expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Run" }));
   expect(launch).toHaveBeenCalledWith(
@@ -123,9 +121,9 @@ it("defaults Codex to App Server and permits explicit exec without changing perm
 });
 
 function openRuntime() {
-  expect(screen.queryByRole("button", { name: "Execution location" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Transport" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "More options" }));
+  expect(screen.queryByRole("group", { name: "Execution location" })).toBeNull();
+  expect(screen.queryByRole("group", { name: "Transport" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /^Select model/ }));
   fireEvent.click(screen.getByText("Session runtime settings…"));
 }
 
@@ -158,9 +156,9 @@ it.each([
       composerBySession: { s: { permission } },
     });
     render(<ThreadComposer session={session} parallel={parallel} />);
-    expect(screen.getAllByRole("button")).toHaveLength(7);
+    expect(screen.queryByRole("button", { name: "More options" })).toBeNull();
     expect(screen.queryByRole("textbox", { name: "Model" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Permission" })).toHaveTextContent(permission);
+    expect(screen.getByRole("button", { name: "Permission" })).toHaveAttribute("data-policy", permission);
     expect(screen.getByRole("button", { name: "Toggle workspace mode" })).toHaveTextContent(
       location === "worktree" ? "Worktree" : "Local",
     );
@@ -211,6 +209,29 @@ it("retains the unavailable executor and opens local settings for the browsed ag
   expect(picker).toHaveAttribute("aria-expanded", "false");
 });
 
+it.each(["acp", "stream-json"])("runs agy outside Git using %s", async transport => {
+  const launch = vi.fn();
+  const agy = { ...session, executor: "agy" as const, model: "pro", reasoning_effort: "high" };
+  useWorkspaceStore.setState({
+    locale: "en", repoStatus: null,
+    codingAgents: [{
+      id: "agy", name: "Antigravity", available: true, supports_acp: true, supports_stream_json: true,
+      acp_supported_permissions: ["read-only", "ask", "auto"], acp_supports_model_override: true,
+      supported_permissions: ["read-only", "ask", "auto"], supports_model_override: true,
+    }] as CodingAgentInfo[],
+  });
+  useAgentThreadsStore.setState({ launch, sessionsById: { s: agy }, draftsBySession: { s: "Check" } });
+  render(<ThreadComposer session={agy} />);
+  openRuntime();
+  const stream = screen.getByRole("button", { name: "stream-json" });
+  if (transport === "stream-json") fireEvent.click(stream);
+  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  await waitFor(() => expect(launch).toHaveBeenCalledWith("c", "coding", expect.objectContaining({
+    coding_agent: "agy", model: "pro", reasoning_effort: "high", transport,
+    execution_location: "direct", permission_mode: "read-only",
+  })));
+});
+
 it("offers ACP for a running Antigravity session without inventing effort levels", async () => {
   useWorkspaceStore.setState({
     locale: "en",
@@ -225,8 +246,134 @@ it("offers ACP for a running Antigravity session without inventing effort levels
   expect(screen.getByRole("button", { name: /^Select model, Antigravity/ })).toHaveTextContent("agy/high");
   expect(screen.queryByRole("button", { name: "Reasoning" })).toBeNull();
   openRuntime();
-  expect(screen.getByText("Applies next turn")).toBeVisible();
-  fireEvent.click(screen.getByRole("button", { name: "Transport" }));
-  fireEvent.click(await screen.findByRole("menuitemradio", { name: "ACP" }));
+  expect(await screen.findByText("Applies next turn")).toBeVisible();
+  fireEvent.click(await screen.findByRole("button", { name: "ACP" }));
   expect(useAgentThreadsStore.getState().composerBySession.s.transport).toBe("acp");
+});
+
+it("refreshes local branches with repo status and keeps the picker open on conflict", async () => {
+  const getGitBranches = vi.fn().mockResolvedValue({
+    current: "main", branches: ["main", "topic"], dirty: true, dirty_count: 2,
+  });
+  const checkoutGitBranch = vi.fn().mockRejectedValue(new Error("Conflicting changes"));
+  const repoStatus = { repo_root: "/tmp/repo", branch: "main", is_git_repo: true } as RepoStatusResponse;
+  useWorkspaceStore.setState({
+    locale: "en", repoStatus,
+    client: { getGitBranches, checkoutGitBranch, listQueuedTurns: async () => [] } as unknown as MemCanvasApiClient,
+  });
+  const { container } = render(<ThreadComposer session={session} />);
+  fireEvent.click(screen.getByLabelText("Switch branch main"));
+  expect(await screen.findByText("topic")).toBeEnabled();
+  expect(container.querySelector(".mc-branches")).toBeNull();
+  expect(screen.getByRole("button", { name: "main" })).toBeDisabled();
+  expect(screen.getByText(/2 changed files/)).toBeVisible();
+  expect(getGitBranches).toHaveBeenCalledWith("c");
+  getGitBranches.mockResolvedValue({ current: "main", branches: ["main", "other"] });
+  act(() => useWorkspaceStore.setState({ repoStatus: { ...repoStatus } }));
+  fireEvent.click(await screen.findByText("other"));
+  expect(checkoutGitBranch).toHaveBeenCalledWith({ branch: "other", canvas_id: "c" });
+  expect(await screen.findByRole("alert")).toHaveTextContent("Conflicting changes");
+  act(() => useAgentThreadsStore.setState({ activeRunBySession: { s: "run" } }));
+  await waitFor(() => expect(screen.getByText("other")).toBeDisabled());
+  expect(screen.getByText("Wait until the run finishes")).toBeVisible();
+});
+
+it("removes only an active mode prefix and leaves the rest of the draft intact", () => {
+  useWorkspaceStore.setState({ locale: "en" });
+  render(<ThreadComposer session={session} />);
+  const field = screen.getByLabelText("Message");
+  expect(screen.queryByText("Plan")).toBeNull();
+  fireEvent.paste(field, { clipboardData: { getData: () => "/plan fix tests" } });
+  fireEvent.click(screen.getByText("Plan"));
+  expect(field).toHaveTextContent("fix tests");
+  expect(screen.queryByText("Plan")).toBeNull();
+});
+
+it("copies the full repository path and shows a success toast", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  const previous = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  try {
+    const pushToast = vi.fn();
+    useWorkspaceStore.setState({
+      locale: "en", pushToast,
+      repoStatus: { repo_root: "/tmp/project/repo", is_git_repo: true } as RepoStatusResponse,
+    });
+    render(<ThreadComposer session={session} />);
+    fireEvent.click(screen.getByLabelText("Copy project path"));
+    expect(writeText).toHaveBeenCalledWith("/tmp/project/repo");
+    await waitFor(() => expect(pushToast).toHaveBeenCalledWith("Project path copied", "success"));
+  } finally {
+    if (previous) Object.defineProperty(navigator, "clipboard", previous);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  }
+});
+
+it("loads the last agent for builtin sessions and sends a concrete, supported model and effort", async () => {
+  const launch = vi.fn();
+  const updateSession = vi.fn();
+  const updateCodingPreferences = vi.fn().mockRejectedValue(Error("offline"));
+  const builtin = { ...session, executor: "builtin" as const };
+  useWorkspaceStore.setState({
+    locale: "en", lastUsedAgent: "claude", lastUsedModels: { claude: "sonnet", codex: "astra" },
+    lastUsedEfforts: { claude: "max" },
+    codingAgents: [{
+      id: "claude", name: "Claude", available: true, supports_model_override: true,
+      supports_stream_json: true, supported_permissions: ["read-only"],
+    }] as CodingAgentInfo[],
+    client: {
+      listQueuedTurns: async () => [], updateCodingPreferences,
+      getCodingCatalog: async () => [{
+        agent_id: "claude", available: true, status: "ready", source: "live", supports_custom_model: false,
+        models: [
+          { id: "opus", label: "Opus", efforts: [], is_default: true },
+          { id: "sonnet", label: "Sonnet", efforts: ["low", "medium"], default_effort: "medium" },
+        ],
+      }],
+    } as unknown as MemCanvasApiClient,
+  });
+  useAgentThreadsStore.setState({ updateSession, launch, sessionsById: { s: builtin }, draftsBySession: { s: "Go" } });
+  render(<ThreadComposer session={builtin} />);
+  const trigger = screen.getByRole("button", { name: /^Select model, Claude/ });
+  expect(trigger).toHaveTextContent("sonnet");
+  await waitFor(() => expect(trigger).toHaveTextContent("Sonnet · Medium"));
+  expect(trigger).not.toHaveAccessibleName(/CLI default|follow CLI/i);
+  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  await waitFor(() => expect(launch).toHaveBeenCalledOnce());
+  expect(launch.mock.calls[0][2]).toMatchObject({ coding_agent: "claude", model: "sonnet", reasoning_effort: "medium" });
+  expect(updateCodingPreferences).toHaveBeenCalledWith({
+    last_used_agent: "claude", last_used_models: { claude: "sonnet" }, last_used_efforts: { claude: "medium" },
+  });
+  expect(JSON.parse(localStorage.getItem("mc:lastModelChoice:v1")!)).toMatchObject({
+    lastUsedAgent: "claude", lastUsedModels: { codex: "astra", claude: "sonnet" }, lastUsedEfforts: { claude: "medium" },
+  });
+});
+
+it("tracks the pointer continuously but only writes the held stop on release", async () => {
+  const { EffortSlider } = await import("../chat/composer/EffortSlider");
+  const save = vi.fn();
+  const stops = ["low", "medium", "high"].map(value => ({ value, label: value }));
+  render(<EffortSlider zh={false} stops={stops} value="medium" onValueChange={save} />);
+  const slider = screen.getByRole("slider");
+  vi.spyOn(slider, "getBoundingClientRect").mockReturnValue({ left: 20, width: 222 } as DOMRect);
+  const pointer = (type: string, clientX: number, pointerId = 1) => {
+    const event = new MouseEvent(type, { bubbles: true, clientX, button: 0 });
+    fireEvent(slider, Object.assign(event, { pointerId }));
+  };
+  pointer("pointerdown", 131);
+  pointer("pointermove", 211);
+  expect(slider).toHaveAttribute("aria-valuetext", "high");
+  expect(slider.querySelector<HTMLElement>("[data-effort-thumb]")?.style.left).toBe("calc(0.9 * (100% - 22px))");
+  pointer("pointerup", 211, 2);
+  pointer("pointercancel", 211);
+  expect(save).not.toHaveBeenCalled();
+  expect(slider).toHaveAttribute("aria-valuetext", "medium");
+  pointer("pointerdown", 31);
+  pointer("pointerup", 31);
+  expect(save).toHaveBeenCalledWith("low");
+  pointer("pointerdown", 131);
+  pointer("pointermove", 400);
+  pointer("pointerup", 400);
+  expect(save).toHaveBeenLastCalledWith("high");
+  expect(save).toHaveBeenCalledTimes(2);
 });

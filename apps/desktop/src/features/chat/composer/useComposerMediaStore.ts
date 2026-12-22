@@ -3,7 +3,12 @@ import type { ComposerAttachment, NodeKind } from "../../../api/types";
 import { withNotes, type DiffNote } from "../diffNotes";
 
 export interface ComposerAttachmentItem extends ComposerAttachment {
+  status?: "uploading" | "ready" | "error";
+  progress?: number;
+  error?: string;
+  file?: File;
   localPreviewUrl?: string;
+  pastedText?: string;
 }
 
 export interface ComposerMemoryRef {
@@ -13,7 +18,21 @@ export interface ComposerMemoryRef {
   kind?: NodeKind;
 }
 
+export interface ReplyTarget {
+  messageId: string;
+  text: string;
+  author: string;
+  sourceRunId?: string;
+}
+
+export function ready(item: ComposerAttachmentItem) {
+  return !item.status || item.status === "ready";
+}
+
 interface ComposerMediaState {
+  replyBySession: Record<string, ReplyTarget | undefined>;
+  setReplyTarget: (sid: string, target?: ReplyTarget) => void;
+  replaceAttachment: (sid: string, id: string, item: ComposerAttachmentItem) => void;
   attachmentsBySession: Record<string, ComposerAttachmentItem[]>;
   memoryRefsBySession: Record<string, ComposerMemoryRef[]>;
   historyBySession: Record<string, string[]>;
@@ -52,6 +71,7 @@ export function serializeOutgoingPrompt(
   prompt: string,
   notes: DiffNote[],
   memoryRefs: ComposerMemoryRef[],
+  replyTarget?: ReplyTarget,
 ): string {
   let base = prompt;
   if (memoryRefs.length) {
@@ -60,10 +80,26 @@ export function serializeOutgoingPrompt(
       base = base.trim() ? `${base.trimEnd()} ${missing.join(" ")}` : missing.join(" ");
     }
   }
-  return withNotes(base, notes);
+  const body = withNotes(base, notes);
+  if (!replyTarget) return body;
+  const quote = replyTarget.text.replace(/^/gm, "> ");
+  return `> ${replyTarget.author}\n${quote}\n\n${body}`.trimEnd();
 }
 
 export const useComposerMediaStore = create<ComposerMediaState>((set) => ({
+  replyBySession: {},
+  setReplyTarget(sid, target) {
+    set(state => ({ replyBySession: { ...state.replyBySession, [sid]: target } }));
+  },
+  replaceAttachment(sid, id, item) {
+    set(state => {
+      const prev = state.attachmentsBySession[sid];
+      if (!prev?.some(a => a.id === id)) return state;
+      return { attachmentsBySession: {
+        ...state.attachmentsBySession, [sid]: prev.map(a => a.id === id ? item : a),
+      } };
+    });
+  },
   attachmentsBySession: {},
   memoryRefsBySession: {},
   historyBySession: {},
@@ -166,7 +202,9 @@ export const useComposerMediaStore = create<ComposerMediaState>((set) => ({
       const memoryRefsBySession = { ...state.memoryRefsBySession };
       delete attachmentsBySession[sessionId];
       delete memoryRefsBySession[sessionId];
-      return { attachmentsBySession, memoryRefsBySession };
+      const replyBySession = { ...state.replyBySession };
+      delete replyBySession[sessionId];
+      return { attachmentsBySession, memoryRefsBySession, replyBySession };
     });
   },
 
@@ -175,7 +213,7 @@ export const useComposerMediaStore = create<ComposerMediaState>((set) => ({
       for (const items of Object.values(state.attachmentsBySession)) {
         for (const item of items) revokeIfBlob(item.localPreviewUrl);
       }
-      return { attachmentsBySession: {}, memoryRefsBySession: {}, historyBySession: {} };
+      return { replyBySession: {}, attachmentsBySession: {}, memoryRefsBySession: {}, historyBySession: {} };
     });
   },
 }));

@@ -1,7 +1,7 @@
 import type { CheckoutPreflight, CoordinationEventRecord, DiffLineReference } from "./types";
 import type {
   CodeSymbolsImpactResponse, ManagedCheckout, DriftReport, RepoStatusResponse, RepoEntry, RepoFile,
-  GitStatus, GitDiff,
+  GitStatus, GitDiff, GitBranches, SwitchBranchRequest,
 } from "./types";
 import { type Transport } from "./transport";
 
@@ -26,11 +26,26 @@ export function gitApi(http: Transport) {
     return http.request(`/api/repo/files${query.size ? "?" + query : ""}`);
   }
 
+  async function getRepoImage(path: string, canvasId: string) {
+    const query = new URLSearchParams({ path, canvas_id: canvasId });
+    const response = await http.fetchResponse(`/api/repo/image?${query}`);
+    return URL.createObjectURL(await response.blob());
+  }
+
   function getRepoFile(path: string, canvasId?: string, checkoutId?: string): Promise<RepoFile> {
     const query = new URLSearchParams({ path });
     if (canvasId) query.set("canvas_id", canvasId);
     if (checkoutId) query.set("checkout_id", checkoutId);
     return http.request(`/api/repo/file?${query}`);
+  }
+
+  function getGitBranches(canvasId?: string): Promise<GitBranches> {
+    const q = canvasId ? `?canvas_id=${encodeURIComponent(canvasId)}` : "";
+    return http.request(`/api/repo/git/branches${q}`);
+  }
+
+  function checkoutGitBranch(request: SwitchBranchRequest): Promise<GitBranches> {
+    return http.request("/api/repo/git/checkout", { method: "POST", body: JSON.stringify(request) });
   }
 
   function getGitStatus(checkoutId?: string): Promise<GitStatus> {
@@ -159,7 +174,7 @@ export function gitApi(http: Transport) {
   }
 
   return {
-    getCodeSymbols, getRepoFiles, getRepoFile, getGitStatus, getTurnDiff, followUpAttempt, getGitDiff,
+    getRepoImage, getGitBranches, checkoutGitBranch, getCodeSymbols, getRepoFiles, getRepoFile, getGitStatus, getTurnDiff, followUpAttempt, getGitDiff,
     preflightCheckout, commitCheckoutFiles, reconcileCheckoutCandidate, markCheckoutRetested,
     releaseCheckoutExecutor, sendCheckoutFeedback, listCheckouts, getCheckoutDiff, mergeCheckout,
     discardCheckout, getRepoStatus,

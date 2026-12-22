@@ -12,8 +12,10 @@ from typing import Any
 from memcanvas.domain.errors import InvalidReferenceError
 
 from ..attachments import acp_prompt_blocks
+from ..context_usage import acp_context_usage, acp_prompt_usage
 from ..driver import PermissionMode
 from ..events import NormalizedStreamEvent, _object, _text
+from .acp_options import effort_change, model_change
 
 
 class _SessionCancelled(Exception):
@@ -77,6 +79,8 @@ def _update_event(params: dict[str, Any]) -> NormalizedStreamEvent | None:
                 output=_text(update.get("rawOutput", update.get("content"))),
                 ok=update.get("status") == "completed",
             )
+        case "usage_update":
+            return acp_context_usage(update)
     return None
 
 
@@ -106,6 +110,8 @@ async def run_acp_session(
     permission_mode: PermissionMode,
     cancel_event: asyncio.Event,
     resume_session_id: str | None = None,
+    model: str | None = None,
+    reasoning_effort: str | None = None,
     interactions=None,
     record_models=None,
     login_error=None,
@@ -133,6 +139,7 @@ async def run_acp_session(
         await _wait_for_io(_write(writer, **message), cancelled)
 
     session_id = None
+    config_options = []
     request_id, method = 1, "initialize"
     session_params = {"cwd": str(workdir), "mcpServers": []}
     try:
@@ -154,11 +161,11 @@ async def run_acp_session(
                 line = await _wait_for_io(reader.readline(), cancelled)
             if not line:
                 break
-            if login_error and (reason := login_error(line.decode(errors="replace"))):
-                raise InvalidReferenceError(reason)
             try:
                 message = _object(json.loads(line))
             except ValueError:
+                if login_error and (reason := login_error(line.decode(errors="replace"))):
+                    raise InvalidReferenceError(reason) from None
                 continue
             if message.get("jsonrpc") != "2.0":
                 continue
@@ -187,15 +194,16 @@ async def run_acp_session(
                     ):
                         tool = _object(params.get("toolCall"))
                         if tool and _permission_outcome(params, "auto")["outcome"] == "selected":
-                            approved = await _wait_for_io(
-                                interactions.approval(
+                            decision = await _wait_for_io(
+                                interactions.approval_decision(
                                     str(tool.get("toolCallId") or message["id"]),
                                     tool.get("title") or tool.get("kind") or "ACP tool",
                                     _object(tool.get("rawInput")) or tool,
+                                    decline_feedback=False,
                                 ),
                                 cancelled,
                             )
-                            mode = "auto" if approved else "read-only"
+                            mode = "auto" if decision.approved else "read-only"
                     outcome = _permission_outcome(params, mode)
                     await send(id=message["id"], result={"outcome": outcome})
                     if mode != "auto":
@@ -211,10 +219,23 @@ async def run_acp_session(
             if message.get("id") != request_id:
                 continue
             error = message.get("error")
-            if error is not None and method != "session/load":
-                detail = _object(error).get("message") or error
-                raise InvalidReferenceError(f"ACP {method} failed: {_text(detail)}")
+            if error is not None:
+                detail = _text(_object(error).get("message") or error)
+                reason = login_error and login_error(detail)
+                if method in ("session/new", "session/load") and (
+                    _object(error).get("code") == -32000
+                    or "authentication required" in detail.lower()
+                    or "sign in" in detail.lower()
+                ):
+                    reason = reason or (login_error and login_error("Authentication required"))
+                    raise InvalidReferenceError(
+                        reason or "ACP authentication required. Please sign in."
+                    )
+                if reason or method != "session/load":
+                    raise InvalidReferenceError(reason or f"ACP {method} failed: {detail}")
             if method == "session/prompt":
+                if event := acp_prompt_usage(_object(message.get("result"))):
+                    yield event
                 return
             if method == "initialize" and resume_session_id:
                 request_id, method = 2, "session/load"
@@ -228,16 +249,31 @@ async def run_acp_session(
                 await send(id=request_id, method=method, params=session_params)
             else:
                 result = _object(message.get("result"))
-                if record_models:
-                    record_models(result)
-                session_id = result.get("sessionId")
-                if not session_id and method == "session/load":
-                    session_id = resume_session_id
-                if not isinstance(session_id, str) or not session_id:
-                    raise InvalidReferenceError(f"ACP {method} did not return a session ID.")
-                yield NormalizedStreamEvent(kind="session", session_id=session_id)
+                config_options = result.get("configOptions", config_options)
+                change = None
+                if method in ("session/load", "session/new"):
+                    if record_models:
+                        record_models(result)
+                    session_id = result.get("sessionId")
+                    if not session_id and method == "session/load":
+                        session_id = resume_session_id
+                    if not isinstance(session_id, str) or not session_id:
+                        raise InvalidReferenceError(f"ACP {method} did not return a session ID.")
+                    yield NormalizedStreamEvent(kind="session", session_id=session_id)
+                    change = model_change(result, model, reasoning_effort)
+                # Switching models can replace the entire set of effort choices.
+                if not change:
+                    change = effort_change(config_options, reasoning_effort)
+                    reasoning_effort = None
+                request_id += 1
+                if change:
+                    method, params = change
+                    await send(
+                        id=request_id, method=method, params={"sessionId": session_id, **params}
+                    )
+                    continue
                 deadline = None
-                request_id, method = 4, "session/prompt"
+                method = "session/prompt"
                 await send(
                     id=request_id,
                     method=method,

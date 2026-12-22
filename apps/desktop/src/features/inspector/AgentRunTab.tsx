@@ -698,7 +698,7 @@ export function AgentRunTab() {
       {/* Docked Interactive Slot: Option Cards (`ask_user`) or Write Approval (`ApprovalReviewCard`) */}
       {pendingQuestion ? (
         <QuestionOptionCard
-          pending={pendingQuestion}
+          key={pendingQuestion.question_id} canvasId={runScope?.canvasId} pending={pendingQuestion}
           locale={locale}
           onSubmit={answerQuestion}
         />

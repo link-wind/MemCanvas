@@ -6,130 +6,35 @@ import { Message, followUps } from "../chat/Message";
 import { TurnWorkingStatus } from "../chat/TurnWorkingStatus";
 import { JumpToLatestButton } from "../chat/JumpToLatestButton";
 import { MessageRail } from "../chat/MessageRail";
+import { MemoryUpdatedRow } from "../chat/MemoryUpdatedRow";
 import { MemoryReceiptRow } from "../chat/MemoryReceiptRow";
 import { DockedPromptCard } from "../chat/DockedPromptCard";
 import { ChevronRight, GitBranch, PanelRight } from "lucide-react";
 import { useContext, useLayoutEffect, useRef, useState } from "react";
-import type { AgentInboxItem, AgentSession, BotTask } from "../../api/types";
+import type { AgentSession, BotTask } from "../../api/types";
 import { Button, IconButton } from "../../components/ui";
-import { inboxKey, useAgentThreadsStore, type ThreadRun } from "../../stores/useAgentThreadsStore";
+import { useAgentThreadsStore, type ThreadRun } from "../../stores/useAgentThreadsStore";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
-import { AgentProcessView } from "../inspector/AgentTraceList";
-import { ApprovalReviewCard } from "../inspector/ApprovalReviewCard";
-import { TaskQuestionnaire } from "../coordination/TaskQuestionnaire";
+import { PendingMessage } from "../chat/PendingMessage";
+import { InboxPrompt } from "./InboxPrompt";
 import { MarkdownView } from "../inspector/MarkdownView";
-import { QuestionOptionCard } from "../inspector/QuestionOptionCard";
 import { reportError } from "./dispatch";
 import { BoundNodes, ThreadContextDrawer } from "./ThreadContextDrawer";
 import { ThreadComposer } from "./ThreadComposer";
 
-export function InboxPrompt({ item, inline = false }: { item: AgentInboxItem; inline?: boolean }) {
-  const [expanded, setExpanded] = useState(false);
-  const locale = useWorkspaceStore((s) => s.locale);
-  const nodes = useCanvasStore((s) => s.detail?.nodes) ?? [];
-  const { approve, answer, checkReply } = useAgentThreadsStore.getState();
-  const key = inboxKey(item);
-  const reply = useAgentThreadsStore((s) => s.replies[key]);
-  if (item.kind === "decision") {
-    return (
-      <div data-inbox={item.interaction_id} tabIndex={-1}>
-        <TaskQuestionnaire decision={item} zh={locale === "zh"} />
-      </div>
-    );
-  }
-  if (reply)
-    return (
-      <div data-inbox={item.run_id} role="status">
-        {reply === "unknown" ? (
-          <>
-            {locale === "zh" ? "尚未确认答复是否送达" : "Delivery unconfirmed"}
-            <button className="desk-link" onClick={() => void checkReply(key)}>
-              {locale === "zh" ? "核实结果" : "Check outcome"}
-            </button>
-          </>
-        ) : reply === "checking" ? (
-          locale === "zh" ? (
-            "正在核实答复…"
-          ) : (
-            "Checking reply…"
-          )
-        ) : locale === "zh" ? (
-          "正在提交…"
-        ) : (
-          "Sending…"
-        )}
-      </div>
-    );
-  if (inline && !expanded && item.kind === "question" && item.questions.length === 1) {
-    const q = item.questions[0];
-    if (
-      !q.multi_select &&
-      q.options?.length &&
-      q.options.length <= 4 &&
-      q.options.every((o) => !o.description && o.label.length <= 32)
-    ) {
-      return (
-        <div data-inbox={item.run_id}>
-          <p>{q.question}</p>
-          <div className="desk-choices">
-            {q.options.map((o) => (
-              <button
-                key={o.label}
-                onClick={() =>
-                  void answer(item.run_id, {
-                    question_id: item.question_id,
-                    answers: [{ question: q.question, selected: [o.label] }],
-                  }).catch(reportError)
-                }
-              >
-                {o.label}
-              </button>
-            ))}
-            <button onClick={() => setExpanded(true)}>{locale === "zh" ? "其他回答" : "Other answer"}</button>
-          </div>
-        </div>
-      );
-    }
-  }
-  return (
-    <div data-inbox={item.run_id} tabIndex={-1}>
-      {item.kind === "approval" ? (
-        <ApprovalReviewCard
-          page="agents"
-          pending={item}
-          nodes={nodes}
-          locale={locale}
-          onRespond={(approved, reason, all) =>
-            approve(item.run_id, {
-              approval_id: item.approval_id,
-              approved,
-              reason,
-              approve_all_in_run: all,
-            }).catch(reportError)
-          }
-        />
-      ) : (
-        <QuestionOptionCard
-          pending={item}
-          locale={locale}
-          onSubmit={(answers, skipped) =>
-            answer(item.run_id, { question_id: item.question_id, answers, skipped }).catch(reportError)
-          }
-        />
-      )}
-    </div>
-  );
-}
+export { InboxPrompt } from "./InboxPrompt";
 
 function RunPrompt({
   run,
+  rewind,
   task,
   zh,
   sessionId,
 }: {
   sessionId?: string;
   run: ThreadRun;
+  rewind: boolean;
   task?: BotTask;
   zh: boolean;
 }) {
@@ -139,6 +44,7 @@ function RunPrompt({
       <Message
         message={{ id: run.id, text: run.prompt }}
         zh={zh}
+        runId={rewind ? run.id : undefined}
         time={run.startedAt}
         sessionId={sessionId}
       />
@@ -199,6 +105,8 @@ export function AgentsStage({
   const reconnect = useAgentThreadsStore(s => s.reconnect);
   const runs = useStageRuns(session.id)
   const latest = runs.at(-1);
+  const latestAnswer = runs.filter(r => r.result?.final_answer || r.record?.final_answer || r.streamingText).at(-1);
+  const delivery = useAgentThreadsStore(s => s.deliveryBySession[session.id]);
   const sessionId = peek ? composerId : session.archived ? undefined : session.id;
   const messages = runs.flatMap((run) => [
     ...(task?.attempts.some((a) => a.run_id === run.id && a.session_id === run.sessionId)
@@ -210,7 +118,8 @@ export function AgentsStage({
   const activeRunId = useEntityEntry(useAgentThreadsStore, "activeRunBySession", session.id);
   const scroll = useRef<HTMLDivElement>(null);
   const followRef = useRef(true);
-  const prevRunRef = useRef(activeRunId);
+  const snap = delivery?.body.idempotency_key ?? activeRunId;
+  const prevRunRef = useRef(snap);
   const [away, setAway] = useState(false);
   const jumpToLatest = () => {
     followRef.current = true;
@@ -218,9 +127,9 @@ export function AgentsStage({
     if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
   };
   useLayoutEffect(() => {
-    if (activeRunId && activeRunId !== prevRunRef.current) jumpToLatest();
-    prevRunRef.current = activeRunId;
-  }, [activeRunId]);
+    if (snap && snap !== prevRunRef.current) jumpToLatest();
+    prevRunRef.current = snap;
+  }, [snap]);
   useLayoutEffect(() => {
     const pane = scroll.current;
     const content = pane?.firstElementChild;
@@ -263,7 +172,7 @@ export function AgentsStage({
   }, [session.id]);
   return (
     <NoteSender.Provider value={peek ? mainSender : sender}>
-      <main className="flex min-w-0 flex-1 flex-col">
+      <main className="mc-chat-pane flex min-w-0 flex-1 flex-col">
         {!compact && (
           <header className="flex min-h-12 items-center gap-2 border-b border-border-subtle px-5">
             <h1 className="truncate text-sm font-semibold">
@@ -281,61 +190,36 @@ export function AgentsStage({
             </IconButton>
           </header>
         )}
-        <div className="relative flex min-h-0 flex-1 flex-col">
+        <div className="mc-transcript relative flex flex-1 flex-col">
           <div data-thread={session.id} ref={scroll} className="min-h-0 flex-1 overflow-auto">
             <div className="chat-column space-y-6 py-5">
               {runs.map((r) => {
-                const steps =
-                  r.result?.traces ?? (r.liveSteps.length ? r.liveSteps : (r.record?.traces ?? []));
                 const text = r.result?.final_answer || r.record?.final_answer || r.streamingText;
                 return (
                   <article key={r.id} data-run-status={r.status} className="space-y-3">
-                    <RunPrompt run={r} task={task} zh={zh} sessionId={sessionId} />
+                    <RunPrompt run={r} task={task}
+                      rewind={!peek && !activeRunId && r.status !== "running" && (!task || task.kind === "session")
+                        && !r.record?.follow_up_of_attempt_id && !r.record?.artifacts?.coordination_attempt_id} zh={zh} sessionId={sessionId} />
                     <MemoryReceiptRow rowId={r.id} hits={r.record?.memory_hits ?? r.memoryHits} zh={zh} />
                     {followUps(r).map((input) => (
                       <Message key={input.id} message={input} zh={zh} sessionId={sessionId} />
                     ))}
-                    <TurnWorkingStatus runId={r.id} running={r.status === "running"} status={r.status} run={r} zh={zh}>
-                      {r.streamingReasoning || steps.length > 0 ? (
-                        <>
-                          {r.streamingReasoning && (
-                            <details className="mc-disclosure text-ink-muted">
-                              <summary>{zh ? "推理过程" : "Reasoning"}</summary>
-                              <p className="whitespace-pre-wrap">{r.streamingReasoning}</p>
-                            </details>
-                          )}
-                          {!!steps.length && (
-                            <AgentProcessView
-                              steps={steps}
-                              nodes={nodes}
-                              locale={locale}
-                              onFocusTool={(args) => {
-                                if (typeof args.node_id === "string")
-                                  focusCanvasNode(args.node_id, session.canvas_id);
-                              }}
-                            />
-                          )}
-                        </>
-                      ) : null}
-                    </TurnWorkingStatus>
+                    <TurnWorkingStatus runId={r.id} running={r.status === "running"} status={r.status} run={r} zh={zh} />
                     {text && (
                       <Message
                         message={{ id: r.id + ":answer", text }}
                         sessionId={sessionId}
+                        latest={r === latestAnswer}
+                        runId={!peek && r.status !== "running" ? r.id : undefined}
                         time={r.finishedAt ?? r.record?.finished_at ?? undefined}
                         zh={zh}
                       >
-                        {compact && r.status === "running" ? (
-                          <div className="whitespace-pre-wrap break-words text-ink-secondary">{text}</div>
-                        ) : (
-                          <MarkdownView
-                            content={text}
-                            nodes={nodes}
-                            onFocusNode={(id) => focusCanvasNode(id, session.canvas_id)}
-                          />
-                        )}
+                        <MarkdownView streaming={r.status === "running"} content={text}
+                          nodes={nodes} onFocusNode={(id) => focusCanvasNode(id, session.canvas_id)} />
                       </Message>
                     )}
+                    <MemoryUpdatedRow runId={r.id} canvasId={session.canvas_id} zh={zh}
+                      updates={r.result?.coding_summary?.memory_updates ?? r.record?.cost?.coding_summary?.memory_updates} />
                     <InlineTurnDiff
                       runId={r.id}
                       zh={zh}
@@ -379,7 +263,8 @@ export function AgentsStage({
                   </article>
                 );
               })}
-              {!latest && (
+              <PendingMessage sid={session.id} zh={zh} />
+              {!latest && !delivery && (
                 <p className="pt-16 text-center text-ink-muted">
                   {zh ? "输入第一条消息开始会话" : "Send a message to begin."}
                 </p>
@@ -389,10 +274,12 @@ export function AgentsStage({
           <MessageRail messages={messages} viewport={scroll} zh={zh} onJump={() => { followRef.current = false; setAway(true); }} />
           <JumpToLatestButton visible={away} zh={zh} onClick={jumpToLatest} />
         </div>
-        {!peek && <DockedPromptCard items={pending} zh={zh} restoreFocus={!parallel} renderItem={(item) => <InboxPrompt item={item} />} />}
-        {!peek && !session.archived && (
-          <ThreadComposer session={session} compact={compact} parallel={parallel || !!task} />
-        )}
+        <div className="mc-chat-dock">
+          {!peek && <DockedPromptCard items={pending} zh={zh} restoreFocus={!parallel} renderItem={(item) => <InboxPrompt item={item} />} />}
+          {!peek && !session.archived && (
+            <ThreadComposer session={session} compact={compact} parallel={parallel || !!task} />
+          )}
+        </div>
       </main>
       {drawer && <ThreadContextDrawer session={session} run={latest} nodes={bound} />}
     </NoteSender.Provider>

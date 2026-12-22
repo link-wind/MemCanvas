@@ -1,5 +1,7 @@
+import { ImageAnnotator } from "./ImageAnnotator";
+import type { useComposerUploads } from "./useComposerUploads";
 import { FileText, Paperclip, Sparkles, X } from "lucide-react";
-import { useState } from "react";
+import { createPortal } from "react-dom";
 import { Button } from "../../../components/ui";
 import { useAgentThreadsStore } from "../../../stores/useAgentThreadsStore";
 import { useCanvasStore } from "../../../stores/useCanvasStore";
@@ -7,7 +9,7 @@ import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 import { memoryKind } from "../../memory/MemoryActions";
 import type { DiffNote } from "../diffNotes";
 import {
-  EMPTY_ATTACHMENTS,
+  ready, EMPTY_ATTACHMENTS,
   EMPTY_MEMORY_REFS,
   useComposerMediaStore,
   type ComposerAttachmentItem,
@@ -25,7 +27,9 @@ export interface ComposerPillBarProps {
   prompt: string;
   notes: DiffNote[];
   zh: boolean;
-  uploading: boolean;
+  uploads: ReturnType<typeof useComposerUploads>;
+  preview: ComposerAttachmentItem | null;
+  setPreview: (item: ComposerAttachmentItem | null) => void;
   onStartPlanWithRefs?: (ids: string[], goal: string) => void;
 }
 
@@ -35,7 +39,9 @@ export function ComposerPillBar({
   prompt,
   notes,
   zh,
-  uploading,
+  uploads,
+  preview,
+  setPreview,
   onStartPlanWithRefs,
 }: ComposerPillBarProps) {
   const client = useWorkspaceStore((s) => s.client);
@@ -46,7 +52,7 @@ export function ComposerPillBar({
     (s) => s.memoryRefsBySession[sessionId] ?? EMPTY_MEMORY_REFS,
   );
   const detail = useCanvasStore((s) => (s.detail?.canvas.id === canvasId ? s.detail : undefined));
-  const [preview, setPreview] = useState<ComposerAttachmentItem | null>(null);
+
 
   // Also detect any legacy inline @[Title](canvas@HEAD:id) tokens already inside draft text.
   const inlineRefs =
@@ -65,14 +71,16 @@ export function ComposerPillBar({
     ...inlineRefs.map((r) => r.node.id),
   ];
 
-  if (!attachments.length && !memoryRefs.length && !inlineRefs.length && !notes.length && !uploading) {
+  let number = 0;
+  const chips = attachments.filter(item => !item.pastedText || !ready(item));
+  if (!preview && !chips.length && !(memoryRefs.length && onStartPlanWithRefs) && !inlineRefs.length && !notes.length) {
     return null;
   }
 
   function removeAttachment(item: ComposerAttachmentItem) {
     useComposerMediaStore.getState().removeAttachment(sessionId, item.id);
     if (preview?.id === item.id) setPreview(null);
-    void client?.deleteComposerAttachment?.(canvasId, item.id).catch(() => {});
+    if (ready(item)) void client?.deleteComposerAttachment?.(canvasId, item.id).catch(() => {});
   }
 
   function startPlanFromRefs() {
@@ -85,8 +93,8 @@ export function ComposerPillBar({
   return (
     <>
       <div className="mc-pill-bar" data-slot="composer-pill-bar">
-        {attachments.map((item) => {
-          const isImage = item.kind === "image";
+        {chips.map((item) => {
+          const isImage = ready(item) && item.kind === "image";
           const imgSrc =
             item.localPreviewUrl ||
             (isImage && client?.composerAttachmentUrl
@@ -96,16 +104,21 @@ export function ComposerPillBar({
             <div
               key={item.id}
               className={"mc-att-chip" + (isImage ? " is-image" : "")}
+              data-status={item.status ?? "ready"}
               data-attachment={item.id}
             >
               <button
                 type="button"
                 className="mc-att-open"
-                title={item.name}
+                disabled={!ready(item)}
+                title={item.error || item.name}
                 onClick={() => setPreview(item)}
               >
-                {isImage && imgSrc ? (
-                  <img src={imgSrc} alt={item.name} className="mc-att-thumb" />
+                {isImage ? (
+                  <span className="relative shrink-0">
+                    <img src={imgSrc ?? item.url} alt={item.name} className="mc-att-thumb" />
+                    <b className="mc-att-number">#{++number}</b>
+                  </span>
                 ) : item.kind === "text" ? (
                   <FileText size={13} />
                 ) : (
@@ -114,44 +127,20 @@ export function ComposerPillBar({
                 <span className="mc-att-meta">
                   <strong className="truncate">{item.name}</strong>
                   <small>
-                    {item.line_count
+                    {item.status === "uploading" ? <progress aria-label={zh ? "上传中" : "Uploading"} max={1} value={item.progress} />
+                      : item.status === "error" ? (zh ? "上传失败" : "Upload failed") : item.line_count
                       ? `${item.line_count}${zh ? " 行" : "L"} · ${formatBytes(item.size_bytes)}`
                       : formatBytes(item.size_bytes)}
                   </small>
                 </span>
               </button>
+              {item.status === "error" && <button type="button" className="shrink-0 text-accent-link"
+                title={item.error} onClick={() => uploads.retry(item)}>{zh ? "重试" : "Retry"}</button>}
               <button
                 type="button"
                 className="mc-att-remove"
                 aria-label={(zh ? "移除附件 " : "Remove attachment ") + item.name}
                 onClick={() => removeAttachment(item)}
-              >
-                <X size={12} />
-              </button>
-            </div>
-          );
-        })}
-
-        {memoryRefs.map((ref) => {
-          const kindLabel = ref.kind ? memoryKind(ref.kind, zh) : zh ? "记忆" : "Memory";
-          return (
-            <div key={ref.nodeId} className="mc-ref-chip" data-memory-ref={ref.nodeId}>
-              <button
-                type="button"
-                className="mc-att-open"
-                title={ref.title}
-                onClick={() => useWorkspaceStore.getState().focusCanvasNode(ref.nodeId, ref.canvasId)}
-              >
-                <Sparkles size={12} />
-                <span className="truncate">
-                  {kindLabel} · {ref.title}
-                </span>
-              </button>
-              <button
-                type="button"
-                className="mc-att-remove"
-                aria-label={(zh ? "移除引用 " : "Remove reference ") + ref.title}
-                onClick={() => useComposerMediaStore.getState().removeMemoryRef(sessionId, ref.nodeId)}
               >
                 <X size={12} />
               </button>
@@ -203,12 +192,6 @@ export function ComposerPillBar({
           </button>
         ))}
 
-        {uploading && (
-          <span className="mc-att-uploading" role="status">
-            {zh ? "正在添加附件…" : "Attaching…"}
-          </span>
-        )}
-
         {!!totalMemoryIds.length && onStartPlanWithRefs && (
           <Button size="xs" onClick={startPlanFromRefs}>
             {zh ? "带引用起草分工" : "Plan with references"}
@@ -216,7 +199,7 @@ export function ComposerPillBar({
         )}
       </div>
 
-      {preview && (
+      {preview && createPortal(
         <div
           className="mc-att-preview-backdrop"
           role="dialog"
@@ -225,7 +208,7 @@ export function ComposerPillBar({
         >
           <div className="mc-att-preview-card mc-glass-popover" onClick={(e) => e.stopPropagation()}>
             <header className="flex items-center justify-between gap-2 pb-2">
-              <strong className="truncate text-xs">{preview.name}</strong>
+              <strong className="truncate text-xs">{preview.name} · {formatBytes(preview.size_bytes)}{preview.line_count ? " · " + preview.line_count + (zh ? " 行" : " lines") : ""}</strong>
               <button
                 type="button"
                 className="chat-secondary"
@@ -236,22 +219,15 @@ export function ComposerPillBar({
               </button>
             </header>
             {preview.kind === "image" ? (
-              <img
-                src={
-                  preview.localPreviewUrl ||
-                  client?.composerAttachmentUrl?.(canvasId, preview.id) ||
-                  ""
-                }
-                alt={preview.name}
-                className="max-h-[60vh] max-w-full rounded-md object-contain"
-              />
+              <ImageAnnotator item={preview} canvasId={canvasId} zh={zh}
+                save={file => { void uploads.uploadFiles([file]); setPreview(null); }} />
             ) : (
               <pre className="mc-att-preview-text">
-                {preview.preview_text || `${preview.media_type} · ${formatBytes(preview.size_bytes)}`}
+                {preview.pastedText || preview.preview_text || `${preview.media_type} · ${formatBytes(preview.size_bytes)}`}
               </pre>
             )}
           </div>
-        </div>
+        </div>, document.body
       )}
     </>
   );

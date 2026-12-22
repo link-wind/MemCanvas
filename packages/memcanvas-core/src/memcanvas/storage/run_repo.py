@@ -2,116 +2,20 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any, Literal
-
-from pydantic import BaseModel, Field
+from typing import Any
 
 from memcanvas.domain.errors import NotFoundError, RunConflictError
-from memcanvas.storage.sqlite_store import SQLiteStore
 
+from .run_checkouts import ExecutionCheckout, RunCheckouts
+from .run_records import AgentRunRecord, AgentSessionRecord
+from .run_traces import AgentSpanRecord, RunTraces
 
-class ExecutionCheckout(BaseModel):
-    id: str
-    canvas_id: str
-    session_id: str
-    run_id: str | None = None
-    initial_run_id: str | None = None
-    parent_checkout_id: str | None = None
-    origin_sha: str | None = None
-    candidate_tested_sha: str | None = None
-    candidate_test_summary: str | None = None
-    candidate_verified: bool = False
-    repo_root: str
-    worktree_path: str
-    branch_name: str
-    merged_sha: str | None = None
-    base_sha: str
-    target_branch: str
-    status: Literal["ready", "merged", "discarded", "conflict"] = "ready"
-    created_at: str
-    updated_at: str
-
-
-class AgentSpanRecord(BaseModel):
-    id: str
-    run_id: str
-    parent_span_id: str | None = None
-    step: int = 0
-    span_type: str
-    name: str
-    status: str = "ok"
-    started_at: str
-    duration_ms: float = 0.0
-    token_in: int = 0
-    token_out: int = 0
-    attributes: dict[str, Any] = Field(default_factory=dict)
-    error: str | None = None
-
-
-class AgentSessionRecord(BaseModel):
-    id: str
-    canvas_id: str
-    title: str = ""
-    executor: str = "codex"
-    model: str = ""
-    reasoning_effort: str | None = None
-    bound_node_ids: list[str] = Field(default_factory=list)
-    archived: bool = False
-    external_session: dict[str, str] = Field(default_factory=dict)
-    compacted_summary: str = ""
-    compacted_until_run_id: str | None = None
-    turn_count: int = 0
-    created_at: str
-    updated_at: str
-
-
-class AgentRunRecord(BaseModel):
-    memory_hits: list[dict[str, Any]] = Field(default_factory=list)
-    follow_up_of_attempt_id: str | None = None
-    id: str
-    canvas_id: str
-    session_id: str | None = None
-    idempotency_key: str | None = None
-    checkout_id: str | None = None
-    artifacts: dict[str, Any] = Field(default_factory=dict)
-    proposal_id: str | None = None
-    proposal_status: str | None = None
-    owner_instance_id: str | None = None
-    actor_id: str
-    model: str
-    prompt: str
-    status: str = "running"
-    final_answer: str = ""
-    steps_taken: int = 0
-    terminated_reason: str = ""
-    cost: dict[str, Any] = Field(default_factory=dict)
-    traces: list[dict[str, Any]] = Field(default_factory=list)
-    config: dict[str, Any] = Field(default_factory=dict)
-    created_at: str
-    finished_at: str | None = None
-
-
-def _iso_to_unix_nano(iso_ts: str) -> int:
-    dt = datetime.fromisoformat(iso_ts)
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=UTC)
-    return int(dt.timestamp() * 1_000_000_000)
-
-
-def _otlp_attr(key: str, value: Any) -> dict[str, Any]:
-    if isinstance(value, bool):
-        return {"key": key, "value": {"boolValue": value}}
-    if isinstance(value, int):
-        return {"key": key, "value": {"intValue": str(value)}}
-    if isinstance(value, float):
-        return {"key": key, "value": {"doubleValue": value}}
-    if isinstance(value, (dict, list)):
-        return {"key": key, "value": {"stringValue": json.dumps(value, ensure_ascii=False)}}
-    return {"key": key, "value": {"stringValue": str(value)}}
+__all__ = [
+    "AgentRunRecord", "AgentSessionRecord", "AgentSpanRecord", "ExecutionCheckout", "RunRepository"
+]
 
 
 # Frozen legacy rows can still say "running". They have no live process in this runtime.
@@ -122,15 +26,14 @@ _ACTIVE_RUN = """status='running'
         AND s.executor='builtin' AND json_extract(agent_runs.config_json,'$.mode') IS NOT 'code')"""
 
 
-class RunRepository:
-    """Repository for durable agent runs, step/tool spans, and OTLP trace export."""
-
-    def __init__(self, store: SQLiteStore) -> None:
-        self._store = store
+class RunRepository(RunCheckouts, RunTraces):
+    """Run lifecycle, retained plan projections and session history."""
 
     def get_plan(self, plan_id: str) -> dict[str, Any]:
         conn = self._store._conn
-        plan = conn.execute("SELECT * FROM orchestration_plans WHERE id=? AND plan_kind='legacy'", (plan_id,)).fetchone()
+        plan = conn.execute(
+            "SELECT * FROM orchestration_plans WHERE id=? AND plan_kind='legacy'", (plan_id,)
+        ).fetchone()
         if not plan:
             raise NotFoundError("Plan not found.")
         rows = conn.execute(
@@ -157,275 +60,6 @@ class RunRepository:
             "ORDER BY created_at DESC", (canvas_id,),
         )
         return [row[0] for row in rows]
-
-    def is_migration_applied(self, name: str) -> bool:
-        with self._store._lock:
-            row = self._store._conn.execute(
-                "SELECT 1 FROM workbench_migrations WHERE name=?", (name,)
-            ).fetchone()
-            if not row:
-                return False
-            if name == "checkout_lease_v1":
-                ddl = self._store._conn.execute(
-                    "SELECT sql FROM sqlite_master WHERE type='table' AND name='execution_checkouts'"
-                ).fetchone()
-                return bool(ddl and "ON DELETE CASCADE" not in ddl[0].upper())
-            return True
-
-    def create_checkout(self, record: ExecutionCheckout) -> None:
-        with self._store.transaction() as conn:
-            run = self.get_run(record.run_id) if record.run_id else None
-            session = self.get_session(record.session_id)
-            if run is not None and (
-                run.session_id != session.id
-                or session.canvas_id != record.canvas_id
-                or run.canvas_id != record.canvas_id
-                or run.checkout_id
-            ):
-                raise RunConflictError("Checkout does not match an available run.")
-            if session.canvas_id != record.canvas_id:
-                raise RunConflictError("Checkout session does not match canvas.")
-            data = record.model_dump()
-            data["candidate_verified"] = int(bool(record.candidate_verified))
-            conn.execute(
-                """INSERT INTO execution_checkouts
-                   (id, canvas_id, session_id, run_id, initial_run_id, parent_checkout_id,
-                    origin_sha, candidate_tested_sha, candidate_test_summary, candidate_verified,
-                    repo_root, worktree_path, branch_name, base_sha, target_branch, status,
-                    created_at, updated_at)
-                   VALUES (:id,:canvas_id,:session_id,:run_id,:initial_run_id,:parent_checkout_id,
-                           :origin_sha,:candidate_tested_sha,:candidate_test_summary,
-                           :candidate_verified,:repo_root,:worktree_path,:branch_name,:base_sha,
-                           :target_branch,:status,
-                           :created_at,:updated_at)""",
-                data,
-            )
-            if run is not None:
-                conn.execute("UPDATE agent_runs SET checkout_id=? WHERE id=?", (record.id, run.id))
-                conn.execute(
-                    "UPDATE plan_item_attempts SET checkout_id=? WHERE run_id=?", (record.id, run.id)
-                )
-
-    def acquire_checkout_lease(
-        self,
-        *,
-        lease_id: str,
-        checkout_id: str,
-        role: Literal["writer", "reader"] = "writer",
-        task_id: str | None = None,
-        item_id: str | None = None,
-        attempt_id: str | None = None,
-        run_id: str | None = None,
-        owner_instance_id: str | None = None,
-    ) -> dict[str, Any]:
-        now_iso = datetime.now(UTC).isoformat()
-        with self._store.transaction() as conn:
-            if role == "writer" and conn.execute(
-                "SELECT id FROM checkout_leases WHERE checkout_id=? AND status='active' AND role='writer'",
-                (checkout_id,),
-            ).fetchone():
-                raise RunConflictError(
-                    "Worktree already has an exclusive writer lease.",
-                    details={"reason": "checkout_leased", "checkout_id": checkout_id},
-                )
-            conn.execute(
-                """INSERT INTO checkout_leases
-                   (id, checkout_id, task_id, item_id, attempt_id, run_id, owner_instance_id,
-                    role, status, acquired_at)
-                   VALUES (?,?,?,?,?,?,?,?,'active',?)""",
-                (
-                    lease_id,
-                    checkout_id,
-                    task_id,
-                    item_id,
-                    attempt_id,
-                    run_id,
-                    owner_instance_id,
-                    role,
-                    now_iso,
-                ),
-            )
-            row = conn.execute("SELECT * FROM checkout_leases WHERE id=?", (lease_id,)).fetchone()
-            return dict(row)
-
-    def release_checkout_lease(
-        self, checkout_id: str, *, lease_id: str | None = None, run_id: str | None = None
-    ) -> int:
-        now_iso = datetime.now(UTC).isoformat()
-        with self._store.transaction() as conn:
-            if lease_id:
-                cur = conn.execute(
-                    "UPDATE checkout_leases SET status='released', released_at=? "
-                    "WHERE id=? AND checkout_id=? AND status='active'",
-                    (now_iso, lease_id, checkout_id),
-                )
-            elif run_id:
-                cur = conn.execute(
-                    "UPDATE checkout_leases SET status='released', released_at=? "
-                    "WHERE checkout_id=? AND run_id=? AND status='active'",
-                    (now_iso, checkout_id, run_id),
-                )
-            else:
-                cur = conn.execute(
-                    "UPDATE checkout_leases SET status='released', released_at=? "
-                    "WHERE checkout_id=? AND status='active'",
-                    (now_iso, checkout_id),
-                )
-            return cur.rowcount
-
-    def list_checkout_leases(
-        self, checkout_id: str, *, active_only: bool = False
-    ) -> list[dict[str, Any]]:
-        with self._store._lock:
-            rows = self._store._conn.execute(
-                "SELECT * FROM checkout_leases WHERE checkout_id=? AND (?=0 OR status='active') "
-                "ORDER BY acquired_at DESC",
-                (checkout_id, int(active_only)),
-            ).fetchall()
-        return [dict(r) for r in rows]
-
-    def create_git_operation(self, op: dict[str, Any]) -> dict[str, Any]:
-        now_iso = datetime.now(UTC).isoformat()
-        with self._store.transaction() as conn:
-            conn.execute(
-                """INSERT INTO git_operations
-                   (id, checkout_id, canvas_id, op_type, status, target_branch,
-                    expected_source_sha, expected_target_sha, resulting_sha,
-                    selected_files_json, drift_status, details_json, created_at, updated_at)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (
-                    op["id"],
-                    op["checkout_id"],
-                    op["canvas_id"],
-                    op["op_type"],
-                    op.get("status", "pending"),
-                    op.get("target_branch"),
-                    op.get("expected_source_sha"),
-                    op.get("expected_target_sha"),
-                    op.get("resulting_sha"),
-                    json.dumps(op.get("selected_files", []), ensure_ascii=False),
-                    op.get("drift_status"),
-                    json.dumps(op.get("details", {}), ensure_ascii=False),
-                    now_iso,
-                    now_iso,
-                ),
-            )
-            return self.get_git_operation(op["id"])
-
-    def update_git_operation(
-        self,
-        op_id: str,
-        *,
-        status: str | None = None,
-        resulting_sha: str | None = None,
-        drift_status: str | None = None,
-        details: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        now_iso = datetime.now(UTC).isoformat()
-        with self._store.transaction() as conn:
-            conn.execute(
-                """UPDATE git_operations
-                   SET status=COALESCE(?,status),
-                       resulting_sha=COALESCE(?,resulting_sha),
-                       drift_status=COALESCE(?,drift_status),
-                       details_json=COALESCE(?,details_json),
-                       updated_at=?
-                   WHERE id=?""",
-                (
-                    status,
-                    resulting_sha,
-                    drift_status,
-                    json.dumps(details, ensure_ascii=False) if details is not None else None,
-                    now_iso,
-                    op_id,
-                ),
-            )
-            return self.get_git_operation(op_id)
-
-    def get_git_operation(self, op_id: str) -> dict[str, Any]:
-        with self._store._lock:
-            row = self._store._conn.execute(
-                "SELECT * FROM git_operations WHERE id=?", (op_id,)
-            ).fetchone()
-        if not row:
-            raise NotFoundError("Git operation not found.")
-        data = dict(row)
-        data["selected_files"] = json.loads(data.pop("selected_files_json"))
-        data["details"] = json.loads(data.pop("details_json"))
-        return data
-
-    def list_git_operations(self, checkout_id: str) -> list[dict[str, Any]]:
-        with self._store._lock:
-            rows = self._store._conn.execute(
-                "SELECT * FROM git_operations WHERE checkout_id=? ORDER BY created_at DESC",
-                (checkout_id,),
-            ).fetchall()
-        out = []
-        for row in rows:
-            d = dict(row)
-            d["selected_files"] = json.loads(d.pop("selected_files_json"))
-            d["details"] = json.loads(d.pop("details_json"))
-            out.append(d)
-        return out
-
-    def mark_checkout_retested(
-        self, checkout_id: str, tested_sha: str, summary: str = ""
-    ) -> None:
-        with self._store.transaction() as conn:
-            conn.execute(
-                "UPDATE execution_checkouts SET candidate_tested_sha=?, candidate_test_summary=?, "
-                "candidate_verified=1, updated_at=? WHERE id=?",
-                (tested_sha, summary, datetime.now(UTC).isoformat(), checkout_id),
-            )
-
-    def get_checkout(
-        self, checkout_id: str, *, repo_root: str, canvas_id: str | None = None
-    ) -> ExecutionCheckout:
-        with self._store._lock:
-            row = self._store._conn.execute(
-                "SELECT * FROM execution_checkouts WHERE id=? AND repo_root=? "
-                "AND (? IS NULL OR canvas_id=?) AND status!='discarded'",
-                (checkout_id, repo_root, canvas_id, canvas_id),
-            ).fetchone()
-        if row is None:
-            raise NotFoundError("Managed checkout not found in this workspace.")
-        return ExecutionCheckout(**dict(row))
-
-    def list_checkouts(
-        self, *, repo_root: str, canvas_id: str | None = None
-    ) -> list[ExecutionCheckout]:
-        with self._store._lock:
-            rows = self._store._conn.execute(
-                "SELECT * FROM execution_checkouts WHERE repo_root=? AND status!='discarded' "
-                "AND (? IS NULL OR canvas_id=?) ORDER BY created_at DESC",
-                (repo_root, canvas_id, canvas_id),
-            ).fetchall()
-        return [ExecutionCheckout(**dict(row)) for row in rows]
-
-    def update_checkout_status(
-        self,
-        record: ExecutionCheckout,
-        status: Literal["merged", "discarded", "conflict"],
-        *,
-        merged_sha: str | None = None,
-    ) -> None:
-        with self._store.transaction() as conn:
-            changed = conn.execute(
-                "UPDATE execution_checkouts SET status=?, merged_sha=COALESCE(?,merged_sha), "
-                "updated_at=? "
-                "WHERE id=? AND repo_root=? AND canvas_id=? AND status=?",
-                (
-                    status,
-                    merged_sha,
-                    datetime.now(UTC).isoformat(),
-                    record.id,
-                    record.repo_root,
-                    record.canvas_id,
-                    record.status,
-                ),
-            )
-            if not changed.rowcount:
-                raise RunConflictError("Checkout changed. Refresh and retry.")
 
     def recover_orphaned_runs(
         self,
@@ -462,152 +96,6 @@ class RunRepository:
                     (now_iso, owner),
                 )
             return recovered
-
-    def create_session(
-        self,
-        session_id: str,
-        canvas_id: str,
-        *,
-        title: str = "",
-        executor: str = "codex",
-        model: str = "",
-        reasoning_effort: str | None = None,
-        bound_node_ids: list[str] | None = None,
-        archived: bool = False,
-        external_session: dict[str, str] | None = None,
-    ) -> AgentSessionRecord:
-        now_iso = datetime.now(UTC).isoformat()
-        rec = AgentSessionRecord(
-            id=session_id,
-            canvas_id=canvas_id,
-            title=title,
-            executor=executor,
-            model=model,
-            reasoning_effort=reasoning_effort,
-            bound_node_ids=bound_node_ids or [],
-            archived=archived,
-            external_session=external_session or {},
-            compacted_summary="",
-            compacted_until_run_id=None,
-            turn_count=0,
-            created_at=now_iso,
-            updated_at=now_iso,
-        )
-        with self._store.transaction() as conn:
-            conn.execute(
-                """
-                INSERT INTO agent_sessions (
-                    id, canvas_id, title, compacted_summary, compacted_until_run_id,
-                    turn_count, created_at, updated_at, executor, model, reasoning_effort,
-                    bound_node_ids_json, archived, external_session_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    rec.id,
-                    rec.canvas_id,
-                    rec.title,
-                    rec.compacted_summary,
-                    rec.compacted_until_run_id,
-                    rec.turn_count,
-                    rec.created_at,
-                    rec.updated_at,
-                    rec.executor,
-                    rec.model,
-                    rec.reasoning_effort,
-                    json.dumps(rec.bound_node_ids),
-                    rec.archived,
-                    json.dumps(rec.external_session),
-                ),
-            )
-        return rec
-
-    def get_session(self, session_id: str) -> AgentSessionRecord:
-        with self._store._lock:
-            row = self._store._conn.execute(
-                "SELECT * FROM agent_sessions WHERE id = ?", (session_id,)
-            ).fetchone()
-        if row is None:
-            raise NotFoundError(
-                f"Agent session '{session_id}' not found",
-                details={"session_id": session_id},
-            )
-        return self._row_to_session(row)
-
-    def list_sessions(
-        self, canvas_id: str, limit: int = 20, *, include_archived: bool = False,
-        exclude_bot_homes: bool = False,
-    ) -> list[AgentSessionRecord]:
-        with self._store._lock:
-            rows = self._store._conn.execute(
-                """
-                SELECT * FROM agent_sessions
-                WHERE canvas_id = ? AND (? OR archived = 0)
-                  AND (NOT ? OR NOT EXISTS (
-                      SELECT 1 FROM workbench_bots b WHERE b.home_session_id = agent_sessions.id
-                  ))
-                ORDER BY updated_at DESC
-                LIMIT ?
-                """,
-                (canvas_id, include_archived, exclude_bot_homes, limit),
-            ).fetchall()
-        return [self._row_to_session(r) for r in rows]
-
-    def update_session(
-        self,
-        session_id: str,
-        *,
-        title: str | None = None,
-        compacted_summary: str | None = None,
-        compacted_until_run_id: str | None = None,
-        turn_count: int | None = None,
-        executor: str | None = None,
-        model: str | None = None,
-        reasoning_effort: str | None = None,
-        bound_node_ids: list[str] | None = None,
-        archived: bool | None = None,
-        external_session: dict[str, str] | None = None,
-    ) -> AgentSessionRecord:
-        with self._store.transaction() as conn:
-            conn.execute(
-                """UPDATE agent_sessions SET
-                   title=COALESCE(?,title), compacted_summary=COALESCE(?,compacted_summary),
-                   compacted_until_run_id=COALESCE(?,compacted_until_run_id),
-                   turn_count=COALESCE(?,turn_count), executor=COALESCE(?,executor),
-                   model=COALESCE(?,model), bound_node_ids_json=COALESCE(?,bound_node_ids_json),
-                   reasoning_effort=NULLIF(COALESCE(?,reasoning_effort),''),
-                   archived=COALESCE(?,archived),
-                   external_session_json=COALESCE(?,external_session_json),
-                   updated_at=? WHERE id=?""",
-                (
-                    title,
-                    compacted_summary,
-                    compacted_until_run_id,
-                    turn_count,
-                    executor,
-                    model,
-                    json.dumps(bound_node_ids) if bound_node_ids is not None else None,
-                    reasoning_effort,
-                    archived,
-                    json.dumps(external_session) if external_session is not None else None,
-                    datetime.now(UTC).isoformat(),
-                    session_id,
-                ),
-            )
-            return self.get_session(session_id)
-
-    def delete_session(self, session_id: str) -> None:
-        """Delete an empty session. Sessions with history can be archived instead."""
-        with self._store.transaction() as conn:
-            self.get_session(session_id)
-            if conn.execute(
-                "SELECT 1 FROM agent_runs WHERE session_id=? LIMIT 1", (session_id,)
-            ).fetchone():
-                raise RunConflictError("Archive sessions with run history.")
-            if conn.execute(
-                "SELECT 1 FROM plan_node_runs WHERE session_id=?1 UNION ALL SELECT 1 FROM plan_item_attempts WHERE session_id=?1", (session_id,)
-            ).fetchone():
-                raise RunConflictError("Session belongs to a retained plan.")
-            conn.execute("DELETE FROM agent_sessions WHERE id=?", (session_id,))
 
     def find_idempotent_run(self, session_id: str, key: str) -> AgentRunRecord | None:
         row = self._store._conn.execute(
@@ -756,7 +244,10 @@ class RunRepository:
         """Explicitly remove a terminal run and its spans, never an active execution."""
         with self._store.transaction() as conn:
             run = self.get_run(run_id)
-            if conn.execute("SELECT 1 FROM plan_node_runs WHERE run_id=?1 UNION ALL SELECT 1 FROM plan_item_attempts WHERE run_id=?1", (run_id,)).fetchone():
+            if conn.execute(
+                "SELECT 1 FROM plan_node_runs WHERE run_id=?1 UNION ALL "
+                "SELECT 1 FROM plan_item_attempts WHERE run_id=?1", (run_id,)
+            ).fetchone():
                 raise RunConflictError("Run belongs to a retained plan.")
             if (
                 run.status == "running"
@@ -766,7 +257,7 @@ class RunRepository:
                 ).fetchone()
             ):
                 raise RunConflictError("Finish the run and release its checkout lease first.")
-            if run.session_id:
+            if run.session_id and run.status != "rewound":
                 if conn.execute(
                     f"SELECT 1 FROM agent_runs WHERE session_id=? AND {_ACTIVE_RUN} LIMIT 1",
                     (run.session_id,),
@@ -780,22 +271,11 @@ class RunRepository:
                     (datetime.now(UTC).isoformat(), run.session_id),
                 )
             conn.execute(
-                "UPDATE execution_checkouts SET initial_run_id=COALESCE(initial_run_id, run_id) WHERE run_id=?",
+                "UPDATE execution_checkouts SET initial_run_id=COALESCE(initial_run_id, run_id) "
+                "WHERE run_id=?",
                 (run_id,),
             )
             conn.execute("DELETE FROM agent_runs WHERE id=?", (run_id,))
-
-    def get_run(self, run_id: str) -> AgentRunRecord:
-        with self._store._lock:
-            row = self._store._conn.execute(
-                "SELECT * FROM agent_runs WHERE id = ?", (run_id,)
-            ).fetchone()
-        if row is None:
-            raise NotFoundError(
-                f"Agent run '{run_id}' not found",
-                details={"run_id": run_id},
-            )
-        return self._row_to_run(row)
 
     def list_runs(
         self,
@@ -803,8 +283,9 @@ class RunRepository:
         limit: int = 30,
         *,
         session_id: str | None = None,
+        include_rewound: bool = False,
     ) -> list[AgentRunRecord]:
-        filters = []
+        filters = [] if include_rewound else ["status != 'rewound'"]
         params: list[Any] = []
         if canvas_id is not None:
             filters.append("canvas_id = ?")
@@ -814,186 +295,7 @@ class RunRepository:
             params.append(session_id)
         where = "WHERE " + " AND ".join(filters) if filters else ""
         rows = self._store._conn.execute(
-            f"SELECT * FROM agent_runs {where} ORDER BY created_at DESC LIMIT ?",
+            f"SELECT * FROM agent_runs {where} ORDER BY created_at DESC, rowid DESC LIMIT ?",
             (*params, limit),
         ).fetchall()
         return [self._row_to_run(r) for r in rows]
-
-    def record_span(self, span: AgentSpanRecord) -> AgentSpanRecord:
-        with self._store.transaction() as conn:
-            conn.execute(
-                """
-                INSERT INTO agent_spans (
-                    id, run_id, parent_span_id, step, span_type, name, status,
-                    started_at, duration_ms, token_in, token_out, attributes_json, error
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    span.id,
-                    span.run_id,
-                    span.parent_span_id,
-                    span.step,
-                    span.span_type,
-                    span.name,
-                    span.status,
-                    span.started_at,
-                    span.duration_ms,
-                    span.token_in,
-                    span.token_out,
-                    json.dumps(span.attributes, ensure_ascii=False),
-                    span.error,
-                ),
-            )
-        return span
-
-    def list_spans(self, run_id: str) -> list[AgentSpanRecord]:
-        with self._store._lock:
-            rows = self._store._conn.execute(
-                """
-                SELECT * FROM agent_spans
-                WHERE run_id = ?
-                ORDER BY step ASC, started_at ASC
-                """,
-                (run_id,),
-            ).fetchall()
-        return [
-            AgentSpanRecord(
-                id=r["id"],
-                run_id=r["run_id"],
-                parent_span_id=r["parent_span_id"],
-                step=r["step"],
-                span_type=r["span_type"],
-                name=r["name"],
-                status=r["status"],
-                started_at=r["started_at"],
-                duration_ms=r["duration_ms"],
-                token_in=r["token_in"],
-                token_out=r["token_out"],
-                attributes=json.loads(r["attributes_json"]),
-                error=r["error"],
-            )
-            for r in rows
-        ]
-
-    def export_otlp_json(self, run_id: str) -> dict[str, Any]:
-        """Export a run and its child spans as standard OpenTelemetry OTLP/JSON."""
-        run = self.get_run(run_id)
-        spans = self.list_spans(run_id)
-        trace_id = hashlib.sha256(run.id.encode()).hexdigest()[:32]
-        root_span_id = hashlib.sha256(f"{run.id}:root".encode()).hexdigest()[:16]
-
-        start_ns = _iso_to_unix_nano(run.created_at)
-        end_ns = _iso_to_unix_nano(run.finished_at) if run.finished_at else start_ns
-
-        otlp_spans: list[dict[str, Any]] = [
-            {
-                "traceId": trace_id,
-                "spanId": root_span_id,
-                "name": f"memcanvas.agent_run:{run.canvas_id}",
-                "kind": 1,
-                "startTimeUnixNano": str(start_ns),
-                "endTimeUnixNano": str(max(start_ns, end_ns)),
-                "attributes": [
-                    _otlp_attr("memcanvas.run_id", run.id),
-                    _otlp_attr("memcanvas.canvas_id", run.canvas_id),
-                    _otlp_attr("gen_ai.request.model", run.model),
-                    _otlp_attr("memcanvas.steps_taken", run.steps_taken),
-                    _otlp_attr("memcanvas.terminated_reason", run.terminated_reason),
-                    _otlp_attr("gen_ai.usage.input_tokens", int(run.cost.get("prompt_tokens", 0))),
-                    _otlp_attr(
-                        "gen_ai.usage.output_tokens", int(run.cost.get("completion_tokens", 0))
-                    ),
-                    _otlp_attr(
-                        "memcanvas.cost_usd", float(run.cost.get("estimated_cost_usd", 0.0))
-                    ),
-                ],
-                "status": {"code": 2 if run.status == "failed" else 1},
-            }
-        ]
-
-        for sp in spans:
-            sp_start = _iso_to_unix_nano(sp.started_at)
-            sp_end = sp_start + int(max(0.0, sp.duration_ms) * 1_000_000)
-            span_id = hashlib.sha256(sp.id.encode("utf-8")).hexdigest()[:16]
-            attrs = [
-                _otlp_attr("memcanvas.step", sp.step),
-                _otlp_attr("memcanvas.span_type", sp.span_type),
-                _otlp_attr("gen_ai.usage.input_tokens", sp.token_in),
-                _otlp_attr("gen_ai.usage.output_tokens", sp.token_out),
-            ]
-            for k, v in sp.attributes.items():
-                attrs.append(_otlp_attr(k, v))
-            if sp.error:
-                attrs.append(_otlp_attr("error.message", sp.error))
-
-            otlp_spans.append(
-                {
-                    "traceId": trace_id,
-                    "spanId": span_id,
-                    "parentSpanId": root_span_id,
-                    "name": f"memcanvas.{sp.span_type}.{sp.name}",
-                    "kind": 1,
-                    "startTimeUnixNano": str(sp_start),
-                    "endTimeUnixNano": str(sp_end),
-                    "attributes": attrs,
-                    "status": {
-                        "code": 2 if sp.status in {"error", "failed"} else 1,
-                        "message": sp.error or "",
-                    },
-                }
-            )
-
-        return {
-            "resourceSpans": [
-                {
-                    "resource": {
-                        "attributes": [
-                            _otlp_attr("service.name", "memcanvas"),
-                            _otlp_attr("service.version", "0.3.0"),
-                        ]
-                    },
-                    "scopeSpans": [
-                        {
-                            "scope": {"name": "memcanvas.runtime", "version": "0.3.0"},
-                            "spans": otlp_spans,
-                        }
-                    ],
-                }
-            ]
-        }
-
-    @staticmethod
-    def _row_to_session(row: Any) -> AgentSessionRecord:
-        fields = dict(row)
-        for name in ("bound_node_ids", "external_session"):
-            fields[name] = json.loads(fields.pop(f"{name}_json"))
-        return AgentSessionRecord(**fields)
-
-    @staticmethod
-    def _row_to_run(row: Any) -> AgentRunRecord:
-        keys = row.keys()
-        return AgentRunRecord(
-            memory_hits=json.loads(row["memory_hits_json"] or "[]") if "memory_hits_json" in keys else [],
-            follow_up_of_attempt_id=row["follow_up_of_attempt_id"] if "follow_up_of_attempt_id" in keys else None,
-            id=row["id"],
-            canvas_id=row["canvas_id"],
-            session_id=row["session_id"] if "session_id" in keys else None,
-            actor_id=row["actor_id"],
-            idempotency_key=row["idempotency_key"],
-            checkout_id=row["checkout_id"],
-            artifacts=json.loads(row["artifacts_json"]),
-            proposal_id=row["proposal_id"],
-            proposal_status=row["proposal_status"],
-            owner_instance_id=row["owner_instance_id"],
-            model=row["model"],
-            prompt=row["prompt"],
-            status=row["status"],
-            final_answer=row["final_answer"],
-            steps_taken=row["steps_taken"],
-            terminated_reason=row["terminated_reason"],
-            cost=json.loads(row["cost_json"]),
-            traces=json.loads(row["traces_json"]),
-            config=json.loads(row["config_json"]),
-            created_at=row["created_at"],
-            finished_at=row["finished_at"],
-        )

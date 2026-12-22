@@ -78,7 +78,7 @@ async function sample(browser, gitDelayMs) {
     await page.addInitScript(() => {
       window.composerFocus = new Promise(resolve => {
         const observer = new MutationObserver(() => {
-          const field = document.querySelector(".desk-main textarea");
+          const field = document.querySelector(".desk-main .mc-prompt");
           if (!field || field.disabled || field.readOnly || !field.getClientRects().length) return;
           field.focus();
           if (document.activeElement !== field) return;
@@ -95,7 +95,7 @@ async function sample(browser, gitDelayMs) {
         new Promise((_, reject) => setTimeout(() => reject(Error("Composer unavailable")), 10000)),
       ]));
       await page.keyboard.insertText("测量输入");
-      assert.equal(await page.locator(".desk-main textarea:visible").first().inputValue(), "测量输入");
+      assert.equal(await page.locator(".desk-main .mc-prompt:visible").first().textContent(), "测量输入");
       const typed = performance.now();
       if (!firstGitReply)
         await page.waitForResponse(r => new URL(r.url()).pathname === "/api/workspace/repo-status" && r.ok(),

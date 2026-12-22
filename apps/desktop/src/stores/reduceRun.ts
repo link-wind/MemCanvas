@@ -18,6 +18,8 @@ export function reduceRun(run: ThreadRun, ev: AgentStreamEvent): ThreadRun {
     next.codexTurn = { ...run.codexTurn, accepted_inputs: [...run.codexTurn.accepted_inputs, String(p.text)] };
   } else if (ev.event_type === "step.started") {
     next.streamingText = "";
+    next.streamingReasoning = "";
+    next.reasoningStart = next.reasoningDuration = undefined;
     next.liveSteps = [...run.liveSteps, {
       step: ev.step, compiled_tokens: Number(p.compiled_tokens ?? 0),
       expansion_hint_count: Number(p.expansion_hint_count ?? 0), assistant_content: "", tool_calls: [],
@@ -26,7 +28,8 @@ export function reduceRun(run: ThreadRun, ev: AgentStreamEvent): ThreadRun {
     const delta = String(p.content ?? "");
     next.streamingText = (next.streamingText + delta).slice(-128_000);
     if (run.streamingText.length + delta.length > 128_000) next.gap = true;
-    next.streamingReasoning = (next.streamingReasoning + String(p.reasoning ?? "")).slice(-128_000);
+    if (p.reasoning && !run.streamingReasoning) next.reasoningStart = Date.now();
+    next.streamingReasoning = (next.streamingReasoning + String(p.reasoning ?? "")).slice(0, 32768);
     if (delta) next.liveSteps = run.liveSteps.map(s => s.step === ev.step
       ? { ...s, assistant_content: (s.assistant_content + delta).slice(-128_000) } : s);
   } else if (ev.event_type === "tool.called" || ev.event_type === "tool.completed") {
@@ -40,7 +43,10 @@ export function reduceRun(run: ThreadRun, ev: AgentStreamEvent): ThreadRun {
       error: typeof p.error === "string" ? p.error : undefined,
       summary: p.summary as Record<string, unknown> | undefined,
     };
-    next.liveSteps = run.liveSteps.map(s => {
+    const steps = run.liveSteps.length ? run.liveSteps : [{
+      step: ev.step, compiled_tokens: 0, expansion_hint_count: 0, assistant_content: "", tool_calls: [],
+    }];
+    next.liveSteps = steps.map(s => {
       if (s.step !== ev.step) return s;
       const calls = [...s.tool_calls];
       const index = call.call_id ? calls.findIndex(c => c.call_id === call.call_id) : -1;
@@ -53,6 +59,10 @@ export function reduceRun(run: ThreadRun, ev: AgentStreamEvent): ThreadRun {
     next.status = ev.event_type.slice(4);
     next.result = p.result as AgentRunResult | undefined;
     if (p.error) next.error = String(p.error);
+  }
+  if (next.reasoningStart != null && (p.content || ev.event_type.startsWith("tool.") || next.status !== "running")) {
+    next.reasoningDuration = Date.now() - next.reasoningStart;
+    next.reasoningStart = undefined;
   }
   return next;
 }

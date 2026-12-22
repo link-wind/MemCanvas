@@ -1,4 +1,4 @@
-import { ComposerCommands } from "../chat/composer/ComposerAutocompleteMenu";
+import { ComposerBots, ComposerCommands } from "../chat/composer/ComposerAutocompleteMenu";
 import { useComposerMediaStore } from "../chat/composer/useComposerMediaStore";
 import { useAgentThreadsStore } from "../../stores/useAgentThreadsStore";
 import { ArrowLeft, FolderOpen } from "lucide-react";
@@ -108,6 +108,7 @@ function Desktop({ view, request }: { view: BotView; request: Request }) {
   ) : undefined;
   return (
     <div ref={root} data-overlay-root="" className={"desk" + (isMacTauri() ? " desk-mac" : "")}>
+      <ComposerBots.Provider value={view}>
       <ComposerCommands.Provider value={actions}>
         <div className="desk-body">
           <ResizablePaneShell
@@ -143,6 +144,7 @@ function Desktop({ view, request }: { view: BotView; request: Request }) {
           </ResizablePaneShell>
         </div>
       </ComposerCommands.Provider>
+      </ComposerBots.Provider>
       {sheet && (
         <DeskDialog
           key={sheet.kind}

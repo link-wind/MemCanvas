@@ -847,3 +847,101 @@
 }
 .desk-waiting strong { font-size: 13px; font-weight: 500; }
 .desk-waiting .desk-request > small { flex: none; }
+
+/* Project memory shares the desk surface and chat contrast tokens. */
+.desk-context:has(.memory-mode) { flex-wrap: wrap; }
+.memory-mode {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--chat-fill);
+}
+.memory-mode button, .memory-filters button, .memory-actions button {
+  padding: 4px 9px;
+  font-size: 12px;
+  line-height: 1.45;
+  border-radius: 6px;
+  color: var(--muted);
+}
+.memory-mode button[aria-pressed=true] {
+  background: var(--color-surface);
+  color: var(--fg);
+  box-shadow: 0 1px 3px var(--color-border-default);
+}
+.memory-scroll { flex: 1; min-height: 0; min-width: 0; overflow: auto; container-type: inline-size; }
+.memory-list {
+  width: 100%;
+  max-width: 48rem;
+  padding: clamp(14px, 4cqw, 32px) clamp(10px, 3cqw, 24px) 48px;
+  margin-inline: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-wrap: anywhere;
+}
+.memory-list :is(input, select, textarea) { min-width: 0; color: var(--fg); background: transparent; }
+.memory-list select { font-size: 12px; color: var(--secondary); padding: 4px 2px; }
+.memory-list option { background: var(--color-surface); }
+.memory-bar, .memory-tools, .memory-filters, .memory-actions, .memory-refs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted);
+}
+.memory-bar, .memory-edit :is(input, textarea) {
+  padding: 8px 11px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 10px;
+  background: var(--color-surface);
+}
+.memory-bar { flex: 1; flex-wrap: nowrap; gap: 8px; }
+.memory-bar:focus-within { border-color: var(--color-accent-link); }
+.memory-bar input { flex: 1; outline: none; }
+.memory-bar input::placeholder { color: var(--muted); }
+.memory-bar > :is(svg, button) { flex: none; }
+.memory-tools { font-size: 12px; }
+.memory-tools .memory-bar { padding-block: 6px; border-color: transparent; background: var(--chat-fill); }
+.memory-tools .memory-bar:focus-within { border-color: var(--color-accent-link); }
+.memory-filters { gap: 4px; margin-top: -4px; }
+.memory-filters button { border-radius: 20px; }
+.memory-mode button:hover, .memory-list button:not(.desk-primary):hover,
+.memory-filters button[aria-pressed=true] { color: var(--fg); background: var(--chat-fill); }
+.memory-inset { border: var(--rule); border-radius: 13px; }
+.memory-inset article { padding: 14px 16px; scroll-margin-block: 12px; user-select: text; }
+.memory-inset article + article { border-top: var(--rule); }
+.memory-inset article[data-highlight=true] { background: var(--shell-reference-bg); border-radius: 12px; }
+.memory-inset h3 { font-size: 14px; font-weight: 550; line-height: 1.65; }
+.memory-inset p { color: var(--secondary); white-space: pre-wrap; line-height: 1.65; margin-top: 5px; }
+.memory-inset .memory-tools, .memory-refs { margin-top: 8px; }
+.memory-actions { margin-left: auto; gap: 1px; }
+.memory-actions button { padding: 3px 6px; }
+.memory-category, .memory-refs span, .memory-drift {
+  display: inline-block;
+  max-width: 100%;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 450;
+  line-height: 1.5;
+  background: var(--chat-fill);
+  color: var(--secondary);
+}
+.memory-category { margin-right: 7px; vertical-align: 1px; }
+.memory-refs .mc-repo-link { white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.memory-inset .memory-drift { margin-top: 7px; }
+.memory-list .memory-drift, .memory-list button.memory-drift[aria-pressed=true] {
+  background: var(--color-warning-bg);
+  color: var(--color-warning-ink);
+}
+.memory-filters .memory-drift[aria-pressed=true] { box-shadow: inset 0 0 0 1px currentColor; }
+.memory-edit { display: flex; flex-direction: column; gap: 7px; }
+.memory-edit textarea { resize: vertical; }
+@container (width < 400px) {
+  .memory-inset article { padding: 12px; }
+  .memory-bar { padding-inline: 7px; gap: 4px; }
+  .memory-filters button { padding-inline: 7px; }
+}

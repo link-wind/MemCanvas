@@ -6,6 +6,8 @@ import os
 import sys
 from pathlib import Path
 
+from phase4_transcript import handle_turn
+
 if sys.argv[1:] == ["--version"]:
     print("codex-cli 0.177.4-fixture")
     sys.exit()
@@ -21,8 +23,14 @@ if sys.argv[1:2] == ["exec"] and "--ephemeral" in sys.argv:
         assert rows[0]["key"] == "b" and rows[0]["action"] == "retry"
         assert rows[0]["affected"] == ["c"]
         assert any("Evidence A" in row["summary"] for row in rows)
-        print(json.dumps({"summary": "打包检查已交付，仍缺引擎启动测量。",
-                          "observations": [{"key": "b", "note": "先核对失败记录，再单独重试引擎测量。"}]}))
+        print(
+            json.dumps(
+                {
+                    "summary": "打包检查已交付，仍缺引擎启动测量。",
+                    "observations": [{"key": "b", "note": "先核对失败记录，再单独重试引擎测量。"}],
+                }
+            )
+        )
         sys.exit()
     assert "Propose read-only tasks" in prompt
     print(json.dumps({"items": [{
@@ -105,53 +113,38 @@ assert turn["params"]["threadId"] == thread
 scope = {"threadId": thread, "turnId": "turn"}
 event("item/agentMessage/delta", itemId="old", turnId="expired", delta="ignore")
 text = turn["params"]["input"][0]["text"]
+if handle_turn(text, turn, send, event, readonly, request):
+    sys.exit()
 if "R4_FOLDER_READ" not in text and mode not in (
     "local", "fixture-a", "fixture-b", "fixture/plan", "p3", "p4-implement", "p4-test"
 ):
     event("item/agentMessage/delta", itemId="preface", delta="ready ")
 send(id=turn["id"], result={"turn": {"id": "turn"}})
+if "PHASE3_REVIEW" in text:
+    from phase3_prompts import codex_prompts
+
+    codex_prompts(send, scope, receive)
+    finish()
+    sys.exit()
 if "R4_FOLDER_READ" in text:
     assert readonly and not Path(".git").exists()
     answer = Path("policy.txt").read_text()
     event("item/completed", item={"type": "agentMessage", "id": "reply", "text": answer})
     event("turn/completed", turn={"id": "turn", "status": "completed"})
     sys.exit()
-if mode == "orca-queue" or any(k in text for k in ("ORCA_WAIT", "ORCA_LONG", "ORCA_MIX", "ORCA_MEDIA")):
+if mode == "orca-queue" or any(
+    k in text for k in ("ORCA_WAIT", "ORCA_LONG", "ORCA_MIX", "ORCA_MEDIA")
+):
     from codex_orca_modes import handle_orca_turn
 
-    handle_orca_turn(mode=mode, text=text, cwd=cwd, readonly=readonly, turn=turn, send=send, event=event)
+    handle_orca_turn(
+        mode=mode, text=text, cwd=cwd, readonly=readonly, turn=turn, send=send, event=event
+    )
     sys.exit()
 if mode == "local":
-    import time
+    from codex_local_stream import stream_local
 
-    root = Path(os.environ["MC_FIXTURE_ROOT"])
-    probe = next((p for p in ("压力 A", "验证压力 B") if p in text), None)
-    question = "验证交互并确认下一步" in text or probe == "验证压力 B"
-    if question:
-        send(id=601, method="item/tool/requestUserInput", params={
-            **scope, "itemId": "call", "questions": [{"id": "choice", "question": "是否继续检查？",
-            "options": [{"label": "继续"}, {"label": "暂停"}]}],
-        })
-        assert receive()["id"] == 601
-    if probe:
-        def wait_for_marker(name):
-            deadline = time.monotonic() + 75
-            while not (root / name).exists():
-                assert time.monotonic() < deadline
-                time.sleep(.04)
-        wait_for_marker("start-streams")
-        for i in range(1, 10001):
-            event("item/agentMessage/delta", itemId="load", delta=f"{probe[-1]}{i:05d}\n")
-            if i % 20 == 0:
-                time.sleep(.04)
-        wait_for_marker("finish-streams")
-    elif not question:
-        for i in range(1200):
-            event("item/agentMessage/delta", itemId="load",
-                  delta=f"界面检查 · 进程 {os.getpid()} · 采样 {i} {int(time.time()*1000)}\n")
-            time.sleep(.05)
-    event("item/agentMessage/delta", itemId="end", delta=f"{probe[-1]} 输出结束" if probe else "检查结束")
-    event("turn/completed", turn={"id": "turn", "status": "completed"})
+    stream_local(text, scope, send, receive, event)
     sys.exit()
 if mode in ("p4-implement", "p4-test") or "复核原订单" in text:
     import time
@@ -163,7 +156,9 @@ if mode in ("p4-implement", "p4-test") or "复核原订单" in text:
         answer = "已收到订单行批注"
     elif "Read-only follow-up." in text:
         assert readonly and params["approvalPolicy"] == "never"
-        assert request["method"] == "thread/resume" and thread == (root / "tester-thread").read_text()
+        assert (
+            request["method"] == "thread/resume" and thread == (root / "tester-thread").read_text()
+        )
         # A resumed peer uses its saved turn, even when cwd is back at the repo root.
         lines = (root / thread).read_text().splitlines()
         number = lines.index("assert orders == original") + 1
@@ -217,8 +212,15 @@ if mode.startswith("p2-") or "lineTextFingerprint" in turn["params"]["input"][0]
             assert request["method"] == "thread/start"
             assert "P2 original" in text and "P2 delivery" in text and "prior_exchanges" in text
         assert params["config"]["features.default_mode_request_user_input"] is False
-        send(id="nested", method="item/tool/requestUserInput",
-             params={**scope, "itemId": "ask", "questions": [{"id": "again", "question": "Escalate?"}]})
+        send(
+            id="nested",
+            method="item/tool/requestUserInput",
+            params={
+                **scope,
+                "itemId": "ask",
+                "questions": [{"id": "again", "question": "Escalate?"}],
+            },
+        )
         assert receive()["result"]["answers"] == {}
         answer = "P2 answer · orders.py:9"
     elif "lineTextFingerprint" in text:
@@ -239,7 +241,9 @@ if mode.startswith("p2-") or "lineTextFingerprint" in turn["params"]["input"][0]
     event("turn/completed", turn={"id": "turn", "status": "completed"})
     sys.exit()
 if mode.startswith("relay-"):
-    question = "抛异常时是否保持原订单不变？" if mode == "relay-rule" else "能否修改范围外的 secrets.py？"
+    question = (
+        "抛异常时是否保持原订单不变？" if mode == "relay-rule" else "能否修改范围外的 secrets.py？"
+    )
     send(id="relay", method="item/tool/requestUserInput",
          params={**scope, "itemId": "ask", "questions": [{"id": "rule", "question": question}]})
     reply = receive()
@@ -262,7 +266,11 @@ if mode == "fixture/plan":
         answer = "E2E Evidence B attempt 2: sidecar warmup measured."
     else:
         assert "M2_ITEM_A" in text
-        answer = "决策：首屏不等待 Git 状态刷新。" if "启动约定" in text else "E2E Evidence A: startup bundle verified cleanly."
+        answer = (
+            "决策：首屏不等待 Git 状态刷新。"
+            if "启动约定" in text
+            else "E2E Evidence A: startup bundle verified cleanly."
+        )
     event("item/agentMessage/delta", itemId="reply", delta=answer)
     event("item/completed", item={"type": "agentMessage", "id": "reply", "text": answer})
     event("turn/completed", turn={"id": "turn", "status": "completed"})

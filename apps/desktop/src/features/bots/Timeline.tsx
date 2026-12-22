@@ -1,4 +1,5 @@
-import { AdoptAnswer } from "./AdoptAnswer";
+import { PendingMessage } from "../chat/PendingMessage";
+import { MemoryUpdatedRow } from "../chat/MemoryUpdatedRow";
 import { useRef } from "react";
 import type { BotEvent } from "../../api/types";
 import { replaceRecordEntries, useEntityEntry } from "../../stores/keyed";
@@ -62,7 +63,10 @@ export function Timeline({
   const reconnect = useAgentThreadsStore(s => s.reconnect);
   const { focusCanvasNode, showDeskTool } = useWorkspaceStore.getState();
   const nodes = useCanvasStore((s) => s.detail?.nodes);
-  const { rows, messages, ownerOf, groups } = timelineRows(view, bot, tasks, runsById, inbox);
+  const rewound = useAgentThreadsStore(s => s.rewoundBySession[bot.home_session_id]);
+  const delivery = useAgentThreadsStore(s => s.deliveryBySession[bot.home_session_id]);
+  const { rows, messages, ownerOf, groups } = timelineRows(view, bot, tasks, runsById, inbox, rewound);
+  const latest = rows.filter(row => row.summary && !ownerOf(row)).at(-1);
   // timelineRows rebuilds arrays when a token arrives. Keep unrelated task
   // groups referentially stable so memoized task cards can skip that update.
   const previous = useRef<Record<string, BotEvent[]>>({});
@@ -79,12 +83,12 @@ export function Timeline({
       visible={visible}
       count={rows.length + tasks.length + inbox.length}
       last={rows.at(-1)}
-      snapKey={activeHomeRunId}
+      snapKey={delivery?.body.idempotency_key ?? activeHomeRunId}
       messages={messages}
       more={view.before ? more : undefined}
       zh={zh}
     >
-      {!inlineGoal && !rows.length && !tasks.length && !inbox.length && (
+      {!delivery && !inlineGoal && !rows.length && !tasks.length && !inbox.length && (
         <div className="desk-welcome">
           <h1>{zh ? "想让这个项目完成什么？" : "What should this project accomplish?"}</h1>
           <p>
@@ -180,6 +184,7 @@ export function Timeline({
                 {r.prompt && (
                   <Message
                     message={{ id: r.id, text: r.prompt }}
+                    runId={!activeHomeRunId && r.status !== "running" && !r.follow_up_of_attempt_id ? r.id : undefined}
                     time={r.created_at}
                     sessionId={sessionId}
                     zh={zh}
@@ -192,6 +197,7 @@ export function Timeline({
                 <TurnWorkingStatus
                   runId={r.id}
                   run={run}
+                  saved={r}
                   running={r.status === "running"}
                   status={r.status}
                   startedAt={r.created_at}
@@ -201,19 +207,21 @@ export function Timeline({
                 {r.summary && (
                   <Message
                     message={{ id: r.id + ":answer", text: r.summary }}
+                    runId={r.status !== "running" ? r.id : undefined}
+                    latest={r === latest}
                     time={r.finished_at ?? undefined}
                     sessionId={sessionId}
                     zh={zh}
                   >
                     <MarkdownView
+                      streaming={r.status === "running"}
                       content={r.summary}
                       nodes={nodes ?? []}
                       onFocusNode={(id) => focusCanvasNode(id, bot.canvas_id)}
                     />
                   </Message>
                 )}
-                {r.status === "completed" && r.summary &&
-                  <AdoptAnswer run={r.id} content={r.summary} zh={zh} />}
+                <MemoryUpdatedRow canvasId={bot.canvas_id} runId={r.id} updates={r.memory_updates} zh={zh} />
                 {r.status !== "running" && (!r.summary || r.status !== "completed") && (
                   <small role="status" className="desk-meta">
                     <Status status={r.status} zh={zh} />
@@ -234,6 +242,7 @@ export function Timeline({
           </article>
         );
       })}
+      <PendingMessage sid={bot.home_session_id} zh={zh} />
       {inlineGoal}
       {inbox.map(([key, item]) => (
         <CalmCard key={key} questionId={key}>

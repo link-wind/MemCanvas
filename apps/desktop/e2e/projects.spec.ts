@@ -6,7 +6,7 @@ import { test } from "./engine";
 
 test.use({ empty: true });
 
-test("R4 plain folders, read-only answer adoption and A → B → A", async ({
+test("R4 plain folders, read-only auto memory and A → B → A", async ({
   page, request, engine: { url, root },
 }) => {
   expect((await (await request.get(url + "/api/workspace")).json()).canvas_count).toBe(0);
@@ -16,7 +16,7 @@ test("R4 plain folders, read-only answer adoption and A → B → A", async ({
   async function add(name: string) {
     const path = join(root, name);
     await mkdir(path);
-    await writeFile(join(path, "policy.txt"), name + " 的规则是保留所有版本。");
+    await writeFile(join(path, "policy.txt"), "决策：" + name + " 的规则是保留所有版本。");
     await button("添加项目").click();
     await page.getByLabel("本地项目文件夹").fill(path);
     await button("打开项目").click();
@@ -30,11 +30,10 @@ test("R4 plain folders, read-only answer adoption and A → B → A", async ({
   await draft.fill("R4_FOLDER_READ 请只读分析 policy.txt");
   await button("运行").click();
   await expect(page.locator(".desk-story")).toContainText("Alpha 的规则是保留所有版本");
-  await button("采纳为项目记忆").click();
-  await expect(page.getByText("已记住 · v1")).toBeVisible();
+  await expect(button("已自动记住 1 条项目记忆")).toBeVisible();
   await draft.fill("Alpha 未发送");
   await add("Beta");
-  await expect(draft).toHaveValue("");
+  await expect(draft).toHaveText("");
   await expect(page.locator(".desk-story")).not.toContainText("Alpha");
   await draft.fill("Beta 草稿");
   const projects = await (await request.get(url + "/api/projects")).json();
@@ -46,7 +45,7 @@ test("R4 plain folders, read-only answer adoption and A → B → A", async ({
   expect((await get(a.id, "sessions"))[0].id).not.toBe((await get(b.id, "sessions"))[0].id);
   await button("切换项目").click();
   await page.getByRole("menuitemradio", { name: /Alpha/ }).click();
-  await expect(draft).toHaveValue("Alpha 未发送");
+  await expect(draft).toHaveText("Alpha 未发送");
   for (const [width, height] of [[1024, 680], [1440, 900]]) {
     await page.setViewportSize({ width, height });
     for (const colorScheme of ["light", "dark"] as const) {

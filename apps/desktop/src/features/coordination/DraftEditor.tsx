@@ -194,7 +194,7 @@ export function DraftEditor(model: NonNullable<ReturnType<typeof useTaskActions>
                         <input
                           className="coord-input"
                           value={item.model}
-                          placeholder={t("使用 CLI 默认模型", "CLI default model")}
+                          placeholder={t("自动选择模型", "Auto-select model")}
                           onChange={(e) => updateItem(idx, { model: e.target.value })}
                         />
                       </label>

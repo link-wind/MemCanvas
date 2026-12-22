@@ -1,4 +1,5 @@
 import type {
+  AddMemory, EditMemory, MemoryItems, SavedMemory, ForgetResult, ForgottenMemory, RestoreResult,
   AutomationResultRecord, AutomationRuleRecord, MemoryCandidateRecord, MemoryVersionCompareResponse,
   ModuleIndexResponse, Receipt,
 } from "./types";
@@ -249,7 +250,32 @@ export function memoryApi(http: Transport) {
     return http.request(`/api/automation-rules/${encodeURIComponent(ruleId)}/results?limit=${limit}`);
   }
 
+  const memory = (cid: string) => `/api/canvases/${encodeURIComponent(cid)}/memory`;
   return {
+    listMemoryItems(cid: string): Promise<MemoryItems> {
+      return http.request(memory(cid) + "/items");
+    },
+    addMemoryItem(cid: string, body: AddMemory): Promise<SavedMemory> {
+      return http.request(memory(cid) + "/items", { method: "POST", body: JSON.stringify(body) });
+    },
+    updateMemoryItem(cid: string, id: string, body: EditMemory): Promise<SavedMemory> {
+      return http.request(memory(cid) + "/items/" + encodeURIComponent(id), {
+        method: "PATCH", body: JSON.stringify(body),
+      });
+    },
+    forgetMemoryItem(cid: string, id: string, runId?: string): Promise<ForgetResult> {
+      return http.request(memory(cid) + "/items/" + encodeURIComponent(id) + "/forget", {
+        method: "POST", body: JSON.stringify({ run_id: runId }),
+      });
+    },
+    listForgottenMemories(cid: string): Promise<ForgottenMemory[]> {
+      return http.request(memory(cid) + "/forgotten");
+    },
+    restoreForgottenMemory(cid: string, id: string): Promise<RestoreResult> {
+      return http.request(memory(cid) + "/forgotten/" + encodeURIComponent(id) + "/restore", {
+        method: "POST",
+      });
+    },
     adoptAnswer(projectId: string, run_id: string, content: string): Promise<Receipt> {
       return http.request("/api/projects/" + encodeURIComponent(projectId) + "/memory", {
         method: "POST", body: JSON.stringify({ run_id, content }),

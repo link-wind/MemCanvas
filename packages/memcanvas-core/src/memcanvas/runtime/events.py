@@ -13,6 +13,7 @@ AgentEventType = Literal[
     "tool.interaction_resolved",
     "coding.turn_ready",
     "coding.input_accepted",
+    "coding.context_usage",
     "tool.called",
     "tool.completed",
     "run.completed",
@@ -44,5 +45,6 @@ class UserQuestionResponse(BaseModel):
     """Structured answer returned from an interactive `ask_user` option card."""
 
     question_id: str
+    attachment_context: str = ""
     answers: list[dict[str, Any]] = Field(default_factory=list)
     skipped: bool = False

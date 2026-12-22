@@ -14,6 +14,16 @@ from .sessions import (
 from .workspace import DriftReport
 
 
+class AutoMemoryUpdate(TypedDict):
+    node_id: str
+    action: Literal["added", "updated"]
+    kind: str
+    category: Literal["decision", "constraint", "convention", "architecture"]
+    title: str
+    content: str
+    forgotten: bool
+
+
 class MemoryHit(TypedDict):
     node_id: str
     canvas_id: str
@@ -69,6 +79,9 @@ class CodingSummaryDriftReport(TypedDict):
 
 
 class CodingSummary(TypedDict):
+    memory_updates: NotRequired[list[AutoMemoryUpdate]]
+    reasoning_text: NotRequired[str]
+    reasoning_duration_ms: NotRequired[int | None]
     requested_effort: NotRequired[str | None]
     resolved_effort: NotRequired[str | None]
     reasoning_effort: NotRequired[str | None]
@@ -140,6 +153,7 @@ class PersistedAgentRun(TypedDict):
 
 class AgentRunDetailPendingApprovalsItem(TypedDict):
     approval_id: str
+    decline_feedback: NotRequired[bool]
     call_id: str
     name: str
     args: dict[str, Any]
@@ -156,6 +170,10 @@ class AgentRunDetail(TypedDict):
     spans: NotRequired[list[AgentRunDetailSpansItem]]
     codex_turn: NotRequired[CodexTurn | None]
     event_seq: NotRequired[int]
+    streaming_reasoning: NotRequired[str]
+    streaming_tools: NotRequired[list[AgentTraceToolCall]]
+    reasoning_active: NotRequired[bool]
+    reasoning_duration_ms: NotRequired[int | None]
     streaming_text: NotRequired[str]
     gap: NotRequired[bool]
     run: PersistedAgentRun

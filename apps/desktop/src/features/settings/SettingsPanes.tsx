@@ -2,11 +2,7 @@ import { Check, ChevronRight, Terminal } from "lucide-react";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 
 import { downloadBlob, type MemCanvasApiClient } from "../../api/client";
-import type {
-  CanvasMarkdownExport,
-  CodingAgentId,
-  CodingPreferences,
-} from "../../api/types";
+import type { CanvasMarkdownExport, CodingAgentId, CodingPreferences } from "../../api/types";
 import {
   Button,
   Input,
@@ -20,6 +16,8 @@ import {
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import { useModalStore } from "../../stores/useModalStore";
 import { useWorkspaceStore, type DefaultEntryPage } from "../../stores/useWorkspaceStore";
+
+import { loginCommands } from "../modelCatalog";
 
 export type Translate = (zh: string, en: string) => string;
 type TabProps = { api: MemCanvasApiClient; t: Translate };
@@ -140,7 +138,8 @@ export function CodingTab({ api, t }: TabProps) {
         .map(([id, path]) => [id, path.trim()])
         .filter(([, path]) => path));
       const workspaceDir = useWorkspaceStore.getState().workspace?.workspace_dir;
-      const saved = await api.updateCodingPreferences({ ...draft, cli_overrides });
+      const { preferred_coding_agent, auto_sync_drift_after_code_run } = draft;
+      const saved = await api.updateCodingPreferences({ preferred_coding_agent, auto_sync_drift_after_code_run, cli_overrides });
       const isCurrentWorkspace = () => {
         const current = useWorkspaceStore.getState();
         return current.client === api && current.workspace?.workspace_dir === workspaceDir;
@@ -223,9 +222,10 @@ export function CodingTab({ api, t }: TabProps) {
                     value={draft.cli_overrides[id] ?? ""}
                     placeholder={agent?.executable ?? t("自动发现", "Auto-discover")}
                     onChange={e => setDraft({ ...draft, cli_overrides: { ...draft.cli_overrides, [id]: e.target.value } })} />
-                  {(id === "codex" || id === "claude" || id === "gemini") && <p className={hint}>
-                    {t("终端登录命令", "Sign in from a terminal")} <code>{id === "codex" ? "codex login" : id === "claude" ? "claude auth login" : "gemini"}</code>
-                    {id === "codex" ? t(" · 对话默认使用 App Server", " · Chats use App Server by default") : id === "gemini" ? t(" · 对话使用 ACP 协议", " · Chats use ACP") : ""}
+                  {id !== "custom" && id !== "dsh" && <p className={hint}>
+                    {t("终端登录命令", "Sign in from a terminal")} <code>{loginCommands[id]}</code>
+                    {id === "codex" && t(" · 对话默认使用 App Server", " · Chats use App Server by default")}
+                    {(id === "agy" || id === "gemini") && t(" · 对话默认使用 ACP 协议", " · Chats use ACP by default")}
                   </p>}
                 </div>
               </details>

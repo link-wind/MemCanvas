@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from contextlib import aclosing
 from pathlib import Path
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 from memcanvas.runtime import AgentEvent
-from memcanvas.storage.run_repo import AgentRunRecord, AgentSessionRecord
+from memcanvas.storage.run_repo import AgentRunRecord, AgentSessionRecord, AgentSpanRecord
 from memcanvas.workspace import MemCanvasWorkspace
 
 from memcanvas_server.coding.attachments import ResolvedAttachment, codex_exec_image_args
+from memcanvas_server.coding.auto_memory import capture_turn_memory
 from memcanvas_server.coding.catalog.identity import catalog_identity
 from memcanvas_server.coding.checkout import (
     ExecutionEnv,
@@ -45,6 +48,7 @@ async def execute_run(
     model: str | None,
     direct_packet: CodingTaskPacket | None,
     rules,
+    history,
     resolved_attachments: list[ResolvedAttachment] = (),  # type: ignore[assignment]
     attachments_section: str = "",
     resume_session_id: str | None,
@@ -83,6 +87,7 @@ async def execute_run(
                     canvas_id,
                     prompt=prompt,
                     ambient_rules=rules,
+                    conversation_history=history,
                     attachments_section=attachments_section,
                     focused_node_id=focused_node_id,
                     working_budget=working_budget,
@@ -131,6 +136,19 @@ async def execute_run(
             def on_peer_event(event: AgentEvent) -> None:
                 if event.event_type == "coding.turn_ready" and active.turn:
                     remember_thread(active.turn.thread_id)
+                if event.event_type == "tool.interaction_resolved" and event.payload.get("reason"):
+                    # The live SSE replay is bounded. Keep feedback in the local run trace.
+                    ws.runs.record_span(
+                        AgentSpanRecord(
+                            id=uuid4().hex,
+                            run_id=run_id,
+                            step=event.step,
+                            span_type="interaction",
+                            name=event.event_type,
+                            started_at=event.timestamp,
+                            attributes=event.payload,
+                        )
+                    )
                 runtime._dispatch(active, event)
 
             interactions = Interactions(
@@ -234,6 +252,21 @@ async def execute_run(
                                 for path in result["coding_summary"].get("changed_files", [])
                                 if path in env.before_text
                             }
+                            if (
+                                event.event_type == "run.completed"
+                                and not (artifact_seed or {}).get("coordination_attempt_id")
+                                and not follow_up_of_attempt_id
+                            ):
+                                try:
+                                    summary = result["coding_summary"]
+                                    summary["memory_updates"] = await asyncio.to_thread(
+                                        capture_turn_memory, ws, ws_dir, canvas_id=canvas_id,
+                                        actor_id=actor_id, run_id=run_id, prompt=prompt,
+                                        final_answer=result["final_answer"],
+                                        changed_files=summary.get("changed_files", []),
+                                    )
+                                except Exception:
+                                    logging.getLogger(__name__).exception("Memory capture failed")
                             external = result["coding_summary"].get("external_session_id")
                             if external:
                                 remember_thread(external)
@@ -250,6 +283,17 @@ async def execute_run(
                                 },
                                 traces=result["traces"],
                             )
+                            if result["coding_summary"].get("memory_updates") and hasattr(
+                                runtime._state, "hub"
+                            ):
+                                try:
+                                    for name in ("bot.updated", "memory.auto_updated"):
+                                        runtime._state.hub.publish_raw({
+                                            "event_type": name, "canvas_id": canvas_id,
+                                            "payload": {"run_id": run_id},
+                                        })
+                                except Exception:
+                                    logging.getLogger(__name__).exception("Memory refresh failed")
                         runtime._dispatch(active, event)
                 return True
 
@@ -273,6 +317,7 @@ async def execute_run(
                     canvas_id,
                     prompt=replay_prompt,
                     ambient_rules=rules,
+                    conversation_history=history,
                     working_budget=working_budget,
                     read_only=True,
                     read_only_folder=root if non_git else None,

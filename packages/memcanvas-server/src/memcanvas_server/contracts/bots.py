@@ -3,8 +3,8 @@
 from typing import Any, Literal, NotRequired, TypedDict
 
 from .artifacts import MemoryReceipt
-from .runs import ChangedFileStat, MemoryHit
-from .sessions import AgentInboxItem
+from .runs import AutoMemoryUpdate, ChangedFileStat, MemoryHit
+from .sessions import AgentInboxItem, AgentTraceToolCall
 
 
 class WorkbenchBot(TypedDict):
@@ -58,6 +58,10 @@ class BotTask(TypedDict):
 
 
 class BotEvent(TypedDict):
+    reasoning_text: NotRequired[str | None]
+    reasoning_duration_ms: NotRequired[int | None]
+    tool_calls: NotRequired[list[AgentTraceToolCall]]
+    memory_updates: NotRequired[list[AutoMemoryUpdate]]
     memory_hits: NotRequired[list[MemoryHit]]
     changed_file_stats: NotRequired[list[ChangedFileStat]]
     follow_up_of_attempt_id: NotRequired[str | None]

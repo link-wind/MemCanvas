@@ -1,26 +1,96 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 from memcanvas.domain.errors import InvalidReferenceError
 
+from ..account_utils import _PROBE_ERRORS, _label
+from ..antigravity_models import LEVELS, variant
 from ..driver import AgentDriver, DriverCapabilities, PermissionMode
 from ..events import NormalizedStreamEvent, _object, _session, _text
+
+_SIGNED_IN = re.compile(r"signed in as\s+([^\s()]+)(?:\s*\(([^)]+)\))?", re.I)
 
 
 class AntigravityAdapter(AgentDriver):
     capabilities = DriverCapabilities(
-        native_resume=True, writable_modes=("ask", "auto"), transports=("stream-json", "acp")
+        native_resume=True,
+        approvals=True,
+        account_probe=True,
+        folder_read_only=True,
+        context_usage=True,
+        writable_modes=("ask", "auto"),
+        transports=("acp", "stream-json"),
+        effort_transports=("acp", "stream-json"),
     )
     id = "agy"
     name = "Antigravity CLI"
-    description = "Antigravity headless mode with streaming JSON input and output."
+    description = "Antigravity CLI over ACP or streaming JSON."
     supports_model_override = True
     supports_dangerous_auto = True
-    acp_permissions = ("ask", "auto")
-    permission_notes = "ACP uses the CLI's configured model and sandbox."
+    acp_permissions = ("read-only", "ask", "auto")
+    acp_supports_model_override = True
+    account_args = ("login", "--status")
+    account_stderr = True
+
+    def process_env(self, env):
+        return {
+            **super().process_env(env),
+            "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
+            "NO_BROWSER": "true",
+        }
+
+    def login_error(self, line: str) -> str | None:
+        cues = (
+            "please sign in",
+            "not signed in",
+            "authentication required",
+            "antigravity.google/oauth-callback",
+        )
+        text = line.lower()
+        if any(cue in text for cue in cues):
+            return "需要登录 Antigravity CLI，请先在终端运行 agy login 完成认证。"
+        return None
+
+    async def probe_account(self, process):
+        try:
+            summary: dict[str, Any] = {"status": "signed_in"}
+            async with asyncio.timeout(6):
+                while line := await process.stdout.readline():
+                    raw = line.decode(errors="replace").strip()
+                    text = raw.lower()
+                    if "sign in" in text or self.login_error(text):
+                        return {"status": "signed_out"}
+                    if match := _SIGNED_IN.search(raw):
+                        if email := _label(match[1]):
+                            summary["email"] = email
+                        if plan := _label(match[2]):
+                            summary["plan"] = plan
+                return {"status": "signed_out"} if await process.process.wait() else summary
+        except _PROBE_ERRORS:
+            return {"status": "unavailable"}
+
+    def acp_launch_options(self, model, resume):
+        return {"model": model}
+
+    def exec_effort(self, argv, model, reasoning_effort):
+        if reasoning_effort not in LEVELS:
+            return argv, None
+        argv = list(argv)
+        if parts := variant(model or ""):
+            family, separator, level = parts
+            if level == reasoning_effort:
+                return argv, reasoning_effort
+            index = argv.index("--model") + 1
+            if separator == ":":
+                argv[index] = f"{family}:{reasoning_effort}"
+                return argv, reasoning_effort
+            argv[index] = family
+        return [*argv, "--effort", reasoning_effort], reasoning_effort
 
     def build_acp_command(
         self,
@@ -28,8 +98,9 @@ class AntigravityAdapter(AgentDriver):
         *,
         permission_mode: PermissionMode = "ask",
         allow_dangerous_auto: bool = False,
+        model: str | None = None,
     ) -> list[str]:
-        self.validate_options("acp", permission_mode, None)
+        self.validate_options("acp", permission_mode, model)
         executable = self.executable()
         if not executable:
             raise InvalidReferenceError(f"{self.name} CLI is unavailable.")

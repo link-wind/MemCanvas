@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import NotRequired, TypedDict
@@ -128,3 +129,58 @@ def _change_paths(item: _DirtyFile) -> tuple[str, ...]:
 
 def _change_label(item: _DirtyFile) -> str:
     return " -> ".join(_change_paths(item))
+
+
+def local_branches(root: Path) -> tuple[list[str], str | None]:
+    # short may include a "heads/" prefix on a tag collision. Strip only the
+    # exact refs/heads/ prefix for the identity we accept back from clients.
+    refs = _git(
+        root, "for-each-ref", "--format=%(refname:short)%00%(HEAD)%00%(refname)", "refs/heads"
+    )
+    if refs is None:
+        raise InvalidReferenceError("Unable to list local Git branches.")
+    branches = []
+    current = None
+    for line in refs.split("\n"):
+        if line:
+            _, marker, ref = line.split("\0")
+            branch = ref.removeprefix("refs/heads/")
+            branches.append(branch)
+            if marker == "*":
+                current = branch
+    # Unborn branches have no local ref yet.
+    if current is None:
+        symbolic = _git(root, "symbolic-ref", "-q", "HEAD")
+        if symbolic:
+            current = symbolic.rstrip("\n").removeprefix("refs/heads/")
+    return branches, current
+
+
+def switch_local_branch(root: Path, branch: str) -> None:
+    if (
+        not branch
+        or branch.startswith("-")
+        or ".." in branch
+        or re.search(r"[\x00-\x1f\x7f]", branch)
+        or re.fullmatch(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?", branch)
+        or branch not in local_branches(root)[0]
+    ):
+        raise ValueError("Choose an existing local branch.")
+    # Do not run repository hooks or guess a tracking branch if the ref vanished.
+    if (
+        _git(
+            root,
+            "-c",
+            "core.hooksPath=" + os.devnull,
+            "-c",
+            "checkout.guess=false",
+            "switch",
+            "--",
+            branch,
+        )
+        is None
+    ):
+        raise InvalidReferenceError(
+            "Cannot switch branches. Check for conflicting local changes or another worktree "
+            "using this branch."
+        )

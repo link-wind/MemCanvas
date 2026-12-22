@@ -7,12 +7,13 @@ from memcanvas.domain.errors import InvalidReferenceError, PermissionDeniedError
 from memcanvas.engine.repo_sync import bind_workspace_repo
 from memcanvas.storage.project_repo import ownership, project, project_scope, register
 from pydantic import BaseModel, Field
+from typing_extensions import TypedDict
 
 from memcanvas_server.bot_home import HomeRequest, bot_home
-from memcanvas_server.schemas import CreateCanvasRequest
+from memcanvas_server.contracts.canvas import EdgeModel, NodeModel
 from memcanvas_server.contracts.workspace import CanvasModel
-from memcanvas_server.contracts.canvas import NodeModel, EdgeModel
-from typing_extensions import TypedDict
+from memcanvas_server.routers import memory_items
+from memcanvas_server.schemas import CreateCanvasRequest
 
 
 class ProjectMemory(TypedDict):
@@ -78,12 +79,13 @@ def open_project(state, pid=None, registration=None):
                 if ownership(db, cid) != item["id"]:
                     raise HTTPException(409, "Invalid project graph")
                 bot_home(ws, cid, HomeRequest(workspace_dir=str(state.workspace_dir)),
-                         default_agent=state.coding_preferences().preferred_coding_agent)
+                         prefs=state.coding_preferences())
                 return project(db, item["id"])
 
 
 def router(state, lock):
     api = APIRouter(prefix="/api/projects")
+    api.include_router(memory_items.router(state, project=True))
 
     @api.get("")
     def projects() -> list[Project]:
@@ -147,7 +149,8 @@ def router(state, lock):
                 node, rev = ws.canvas.upsert_node(
                     "human", cid, expected_rev=ws.store.get_canvas(cid).working_rev,
                     kind="decision", title=req.content.strip().splitlines()[0][:80],
-                    content=req.content, metadata={"adopted_run": run.id, "provenance": "human_decision"},
+                    content=req.content,
+                    metadata={"adopted_run": run.id, "provenance": "human_decision"},
                 )
                 snapshot, _ = ws.canvas.commit_snapshot(
                     "human", cid, expected_rev=rev, commit_msg="Adopt reviewed answer"

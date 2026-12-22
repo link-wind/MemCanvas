@@ -1,3 +1,4 @@
+import { fileIcon } from "./composer/editorPills";
 import { ChevronRight } from "lucide-react";
 import { useChatDisclosure } from "./useChatDisclosure";
 import { Fragment, useEffect, useContext, useMemo, useState } from "react";
@@ -28,9 +29,13 @@ function Summary({
   open: boolean;
   toggle: () => void;
 }) {
+  const Icon = fileIcon(label);
+  const slash = label.lastIndexOf("/");
   return (
     <button type="button" className="chat-line chat-stat" aria-expanded={open} onClick={toggle} title={label}>
-      <span dir="auto">{label}</span>
+      {files.length === 1 && <Icon size={14} />}
+      <span dir="auto">{label.slice(slash + 1)}</span>
+      {slash > 0 && <span className="text-ink-muted">{label.slice(0, slash)}</span>}
       <b>+{files.reduce((n, f) => n + f.additions, 0)}</b>
       <i>-{files.reduce((n, f) => n + f.deletions, 0)}</i>
       <ChevronRight size={13} />
@@ -48,6 +53,15 @@ function FilePatch({ file, runId, sessionId, worker, taskId, zh }: Target & { fi
   const [busy, setBusy] = useState(false);
   const sender = useContext(NoteSender);
   const lines = useMemo(() => parsePatch(patch?.diff ?? ""), [patch]);
+  const hunks = useMemo(() => {
+    const headers = new Map<number, string>();
+    let index = 0;
+    for (const line of (patch?.diff ?? "").split("\n")) {
+      if (line.startsWith("@@ ")) headers.set(index, line);
+      else if (headers.size && /^[ +-]/.test(line)) index++;
+    }
+    return headers;
+  }, [patch]);
   const notes = useAgentThreadsStore((s) => s.notesBySession[sessionId ?? ""]) ?? [];
   const mine = notes.filter((n) => n.runId === runId && n.path === file.path);
   const store = useAgentThreadsStore.getState();
@@ -161,6 +175,7 @@ function FilePatch({ file, runId, sessionId, worker, taskId, zh }: Target & { fi
           <div className="chat-patch">
             {lines.map(({ line, side, text }, i) => (
               <Fragment key={i}>
+                {hunks.has(i) && <div className="mc-hunk">{hunks.get(i)}</div>}
                 <button
                   className={"chat-code " + side}
                   disabled={!sessionId || busy}

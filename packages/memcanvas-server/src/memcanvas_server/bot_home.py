@@ -9,6 +9,7 @@ from memcanvas.workspace import MemCanvasWorkspace
 from pydantic import BaseModel, Field
 
 from .coding.adapters import CodingAgentId
+from .schemas import CodingPreferences
 
 
 class HomeRequest(BaseModel, extra="forbid"):
@@ -26,10 +27,22 @@ class HomeRequest(BaseModel, extra="forbid"):
     limit: int = Field(40, ge=1, le=100)
 
 
-def _create(ws, conn, cid, name, role, executor, coordinator=False):
+def _defaults(prefs: CodingPreferences, bot=None, executor=None):
+    bot = bot or {}
+    agent = bot.get("default_agent") or prefs.last_used_agent or prefs.preferred_coding_agent
+    if executor and executor != agent:
+        agent, bot = executor, {}
+    return {
+        "executor": agent,
+        "model": bot.get("default_model") or prefs.last_used_models.get(agent, ""),
+        "reasoning_effort": bot.get("default_effort") or prefs.last_used_efforts.get(agent),
+    }
+
+
+def _create(ws, conn, cid, name, role, prefs, coordinator=False):
     sid = f"sess_{uuid4().hex}"
     bot = f"bot_{uuid4().hex}"
-    ws.runs.create_session(sid, cid, title=name, executor=executor)
+    ws.runs.create_session(sid, cid, title=name, **_defaults(prefs))
     conn.execute(
         """INSERT INTO workbench_bots(id,canvas_id,home_session_id,name,role,coordinator)
            VALUES (?,?,?,?,?,?)""",
@@ -38,9 +51,10 @@ def _create(ws, conn, cid, name, role, executor, coordinator=False):
     return bot
 
 
-def create_bot_session(ws, cid, req, preferred):
+def create_bot_session(ws, cid, req, prefs):
     """Link a new conversation atomically, without changing an existing linked chat."""
-    values = req.model_dump(exclude={"bot_id"}, exclude_unset=True)
+    values = req.model_dump(exclude={"bot_id", "executor"}, exclude_unset=True)
+    bot = None
     if req.bot_id is not None:
         ws.scope.require("human", cid, "write")
         bot = ws.coordination.one(
@@ -49,12 +63,7 @@ def create_bot_session(ws, cid, req, preferred):
         )
         if not bot:
             raise HTTPException(404, "Bot unavailable")
-        agent = bot["default_agent"] or preferred
-        if not req.executor or req.executor == agent:
-            values["executor"] = agent
-            values.setdefault("model", bot["default_model"] or "")
-            values.setdefault("reasoning_effort", bot["default_effort"])
-    values["executor"] = values.get("executor") or preferred
+    values = {**_defaults(prefs, bot, req.executor), **values}
     session = ws.runs.create_session(f"sess_{uuid4().hex}", cid, **values)
     if req.bot_id:
         ws.coordination.insert(
@@ -63,14 +72,23 @@ def create_bot_session(ws, cid, req, preferred):
     return session.model_dump()
 
 
-def patch_session_options(ws, sid, req):
+def patch_session_options(state, sid, req):
+    ws = state.workspace
     values = req.model_dump(exclude_none=True)
     if req.executor and req.executor != ws.runs.get_session(sid).executor:
-        values.setdefault("model", "")
-        values.setdefault("reasoning_effort", "")
+        prefs = state.coding_preferences()
+        values.setdefault("model", prefs.last_used_models.get(req.executor, ""))
+        values.setdefault("reasoning_effort", prefs.last_used_efforts.get(req.executor, ""))
     if "reasoning_effort" in req.model_fields_set:
         values["reasoning_effort"] = req.reasoning_effort or ""
-    return ws.runs.update_session(sid, **values).model_dump()
+    session = ws.runs.update_session(sid, **values)
+    if req.executor or (req.model or "").strip() or (req.reasoning_effort or "").strip():
+        agent = req.executor or session.executor
+        if agent == "builtin":
+            prefs = state.coding_preferences()
+            agent = prefs.last_used_agent or prefs.preferred_coding_agent
+        state.record_last_used_model(agent, model=req.model, effort=req.reasoning_effort)
+    return session.model_dump()
 
 
 def _tasks(conn, cid):
@@ -99,6 +117,7 @@ def _tasks(conn, cid):
     rows = conn.execute(
         """SELECT t.*,s.title,s.created_at,s.updated_at,
                   COALESCE((SELECT status FROM agent_runs r WHERE r.session_id=s.id
+                            AND r.status!='rewound'
                             AND r.canvas_id=s.canvas_id
                             ORDER BY r.rowid DESC LIMIT 1),'ready') status
            FROM workbench_tasks t JOIN agent_sessions s ON s.id=t.source_id
@@ -124,7 +143,8 @@ def _coordination(ws, cid, pending):
                c.snapshot_version,c.accepted_node_id,c.test_summary,c.source_commit_sha,
                json_extract(a.handoff_json,'$.changed_files') AS source_refs_json,
                v.working_rev AS current_working_rev
-        FROM memory_candidates c JOIN plan_item_attempts a ON a.id=c.attempt_id AND a.run_id=c.run_id
+        FROM memory_candidates c JOIN plan_item_attempts a ON a.id=c.attempt_id
+          AND a.run_id=c.run_id
         JOIN canvases v ON v.id=c.canvas_id
         WHERE c.canvas_id=? AND c.status IN ('accepted','pending') AND a.status='verified'
           AND c.kind!='evidence' AND length(c.content)<=240 ORDER BY c.created_at""", cid):
@@ -133,7 +153,8 @@ def _coordination(ws, cid, pending):
     # Revised plans can carry an earlier execution. Keep it current while
     # excluding superseded rows and previous retries from task attention.
     active_items = {row["item_id"]: row for row in repo.rows("""
-        SELECT coalesce(i.carried_item_id, i.id) AS item_id, i.position, i.title, i.depends_on_item_ids_json
+        SELECT coalesce(i.carried_item_id, i.id) AS item_id, i.position, i.title,
+               i.depends_on_item_ids_json
         FROM coordination_tasks t JOIN plan_items i ON i.plan_id=t.active_plan_id
         WHERE t.canvas_id=?""", cid)}
     for task in repo.rows("""SELECT t.*, d.status AS draft_status FROM coordination_tasks t
@@ -156,11 +177,14 @@ def _coordination(ws, cid, pending):
                         if dep in latest and latest[dep]["status"] != "verified"
                     ]
         yield dict(**task,kind="task",number=task["task_number"],source_id=tid,task_id=tid,
-                   attempts=attempts,session_ids=[a["session_id"] for a in attempts if a["session_id"]],
+                   attempts=attempts,
+                   session_ids=[a["session_id"] for a in attempts if a["session_id"]],
                    pending_decision_count=sum(d.get("task_id")==tid for d in pending))
 
 
-def bot_home(ws: MemCanvasWorkspace, cid: str, req: HomeRequest, live=(), *, default_agent: str) -> dict[str, Any]:
+def bot_home(
+    ws: MemCanvasWorkspace, cid: str, req: HomeRequest, live=(), *, prefs: CodingPreferences
+) -> dict[str, Any]:
     from memcanvas_server.orchestration.inbox import unified
 
     with ws.store.transaction() as conn:
@@ -185,7 +209,7 @@ def bot_home(ws: MemCanvasWorkspace, cid: str, req: HomeRequest, live=(), *, def
         default = next((b["id"] for b in catalog.values() if b["coordinator"]), None)
         if not default:
             ws.scope.require("human", cid, "write")
-            default = _create(ws, conn, cid, "Scout", "", default_agent, True)
+            default = _create(ws, conn, cid, "Scout", "", prefs, True)
             catalog = bots()
         if writable:
             conn.execute(
@@ -214,11 +238,12 @@ def bot_home(ws: MemCanvasWorkspace, cid: str, req: HomeRequest, live=(), *, def
         if req.action in ("create", "edit") and not name:
             raise HTTPException(422, "A bot name is required")
         if req.action == "create":
-            selected = _create(ws, conn, cid, name, req.role.strip(), default_agent)
+            selected = _create(ws, conn, cid, name, req.role.strip(), prefs)
         elif req.action == "edit":
             conn.execute(
                 "UPDATE workbench_bots SET name=?,role=? WHERE id=?",
-                (name, req.role.strip() if "role" in req.model_fields_set else bot["role"], selected),
+                (name, req.role.strip() if "role" in req.model_fields_set else bot["role"],
+                 selected),
             )
             ws.runs.update_session(bot["home_session_id"], title=name)
         elif req.action == "link":
@@ -239,18 +264,18 @@ def bot_home(ws: MemCanvasWorkspace, cid: str, req: HomeRequest, live=(), *, def
             )
         if defaults and req.action in ("create", "edit"):
             current = bots()[selected]
-            if "default_agent" in defaults and defaults["default_agent"] != current["default_agent"]:
+            if defaults.get("default_agent", current["default_agent"]) != current["default_agent"]:
                 defaults.setdefault("default_model", None)
                 defaults.setdefault("default_effort", None)
             route = {**current, **defaults}
             conn.execute(
-                "UPDATE workbench_bots SET default_agent=?,default_model=?,default_effort=? WHERE id=?",
+                "UPDATE workbench_bots SET default_agent=?,default_model=?,default_effort=? "
+                "WHERE id=?",
                 (route["default_agent"], route["default_model"], route["default_effort"], selected),
             )
-            ws.runs.update_session(
-                current["home_session_id"], executor=route["default_agent"] or default_agent,
-                model=route["default_model"] or "", reasoning_effort=route["default_effort"] or "",
-            )
+            options = _defaults(prefs, route)
+            options["reasoning_effort"] = options["reasoning_effort"] or ""
+            ws.runs.update_session(current["home_session_id"], **options)
         pending = [d for d in unified(ws,live) if d["canvas_id"]==cid]
         tasks = _tasks(conn, cid) + list(_coordination(ws,cid,pending))
         tasks.sort(key=lambda t:t["number"])
@@ -261,7 +286,10 @@ def bot_home(ws: MemCanvasWorkspace, cid: str, req: HomeRequest, live=(), *, def
         if req.action == "archive":
             if bot["coordinator"]:
                 raise HTTPException(409, "The project coordinator must remain available")
-            busy = [str(t["number"]) for t in owned if t["status"] in ("running", "paused") or (t["kind"]=="task" and t["status"] not in ("completed","cancelled"))]
+            busy = [
+                str(t["number"]) for t in owned if t["status"] in ("running", "paused")
+                or (t["kind"] == "task" and t["status"] not in ("completed", "cancelled"))
+            ]
             active = conn.execute(
                 "SELECT id,session_id FROM agent_runs WHERE canvas_id=? AND status='running'",
                 (cid,),
@@ -278,21 +306,28 @@ def bot_home(ws: MemCanvasWorkspace, cid: str, req: HomeRequest, live=(), *, def
         rows=conn.execute(f"""
             SELECT l.cursor,r.id,r.session_id,r.status,r.created_at,r.finished_at,r.checkout_id,
                 CASE WHEN r.session_id=? THEN r.prompt ELSE '' END AS prompt,
-                substr(r.final_answer,1,1200) AS summary,r.terminated_reason,p.task_id,
+                substr(r.final_answer,1,65536) AS summary,r.terminated_reason,p.task_id,
                 NULL AS message_type,NULL AS event_id,NULL AS event_cursor,NULL AS payload_json,
                 json_extract(r.cost_json,'$.coding_summary.changed_file_stats') AS stats_json,
-                r.follow_up_of_attempt_id,r.memory_hits_json
+                r.follow_up_of_attempt_id,r.memory_hits_json,
+                json_extract(r.cost_json,'$.coding_summary.memory_updates') AS updates_json,
+                json_extract(r.cost_json,'$.coding_summary.reasoning_text') AS reasoning_text,
+                json_extract(r.cost_json,'$.coding_summary.reasoning_duration_ms')
+                    AS reasoning_duration_ms,
+                r.traces_json
             FROM workbench_timeline l JOIN agent_runs r ON r.id=l.run_id
             LEFT JOIN plan_item_attempts a ON a.run_id=r.id OR a.id=r.follow_up_of_attempt_id
             LEFT JOIN orchestration_plans p ON p.id=a.plan_id
-            WHERE r.canvas_id=? AND r.session_id IN ({ids}) AND (? IS NULL OR l.cursor<?)
+            WHERE r.canvas_id=? AND r.status!='rewound' AND r.session_id IN ({ids})
+                AND (? IS NULL OR l.cursor<?)
             UNION ALL
             SELECT l.cursor,e.event_id,coalesce(a.session_id,t.source_session_id),
                 e.delivery_status,e.created_at,NULL,a.checkout_id,'',substr(e.content,1,1200),'',
                 e.task_id,e.message_type,e.event_id,e.cursor,
                 CASE WHEN (e.message_type='memory_context' AND e.sender_kind='system')
                     OR e.message_type IN ('agent_qa','follow_up','coordinator.review',
-                    'progress','completion_report','escalation') THEN e.payload_json END,NULL,NULL,NULL
+                    'progress','completion_report','escalation') THEN e.payload_json END,
+                NULL,NULL,NULL,NULL,NULL,NULL,NULL
             FROM workbench_timeline l JOIN coordination_events e ON e.event_id=l.event_id
             JOIN coordination_tasks t ON t.id=e.task_id
             LEFT JOIN plan_item_attempts a ON a.id=e.attempt_id
@@ -307,6 +342,12 @@ def bot_home(ws: MemCanvasWorkspace, cid: str, req: HomeRequest, live=(), *, def
             entry = dict(row)
             if (hits := entry.pop("memory_hits_json")) is not None:
                 entry["memory_hits"] = json.loads(hits)
+            if updates := entry.pop("updates_json"):
+                entry["memory_updates"] = json.loads(updates)
+            if traces := entry.pop("traces_json"):
+                entry["tool_calls"] = [
+                    call for trace in json.loads(traces) for call in trace.get("tool_calls", [])
+                ]
             stats = entry.pop("stats_json")
             if stats:
                 entry["changed_file_stats"] = json.loads(stats)
@@ -320,7 +361,8 @@ def bot_home(ws: MemCanvasWorkspace, cid: str, req: HomeRequest, live=(), *, def
             "inbox":pending,
             "pending_decision_count":len(pending),
             "sessions":[dict(row) for row in conn.execute(
-                f"SELECT id,title,executor,model,reasoning_effort,archived FROM agent_sessions WHERE canvas_id=? "
+                "SELECT id,title,executor,model,reasoning_effort,archived FROM agent_sessions "
+                "WHERE canvas_id=? "
                 f"AND id IN ({ids}) ORDER BY rowid",(cid,*sessions))],
             "workspace_id": workspace_id,
             "canvas_id": cid,

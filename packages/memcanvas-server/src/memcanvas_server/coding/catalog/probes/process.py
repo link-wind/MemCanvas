@@ -7,6 +7,7 @@ import tempfile
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
+from ...events import _discard_stdout
 from ..identity import probe_env
 from ..models import AgentModelOption
 
@@ -55,10 +56,12 @@ class Peer:
         self.env = env
         self.diagnostic = bytearray()
 
-    async def drain_errors(self):
+    async def drain_errors(self, check_error=None):
         # Drain independently so a noisy app-server cannot block protocol replies.
         while chunk := await self.process.stderr.read(8192):
             self.diagnostic.extend(chunk[: 8192 - len(self.diagnostic)])
+            if check_error:
+                check_error(self.diagnostic.decode(errors="replace"))
             self.stdout.remaining -= len(chunk)
             if self.stdout.remaining < 0:
                 return
@@ -78,7 +81,7 @@ class Peer:
 
 
 async def _finish(process, errors):
-    from ...runner import _discard_stdout, _terminate_group
+    from ...runner import _terminate_group
 
     if errors:
         errors.cancel()
@@ -98,7 +101,7 @@ async def _finish(process, errors):
 
 
 @asynccontextmanager
-async def isolated(driver, command, *, account=False, capture_error=False):
+async def isolated(driver, command, *, account=False, capture_error=False, check_error=None):
     env = probe_env(driver)
     stderr = asyncio.subprocess.PIPE if capture_error else asyncio.subprocess.DEVNULL
     if account and driver.account_stderr:
@@ -127,7 +130,7 @@ async def isolated(driver, command, *, account=False, capture_error=False):
                 raise
             peer = Peer(process, env)
             if capture_error:
-                errors = asyncio.create_task(peer.drain_errors())
+                errors = asyncio.create_task(peer.drain_errors(check_error))
                 peer.errors = errors
             yield peer
         finally:

@@ -4,8 +4,12 @@ import { CanvasSlot } from "../../components/CanvasSurface";
 import { ErrorBoundary } from "../../components/ErrorBoundary";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import { MemoryActions } from "../memory/MemoryActions";
+import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import { CanvasTools } from "./CanvasPanels";
 import type { DeskNavigation } from "./useDeskNavigation";
+const ProjectMemoryListView = lazy(() =>
+  import("../memory/ProjectMemoryListView").then(m => ({ default: m.ProjectMemoryListView })),
+);
 const RepoPage = lazy(() => import("../repo/RepoPage").then((m) => ({ default: m.RepoPage })));
 function LinkedCanvas({ cid, zh, children }: { cid: string; zh: boolean; children: ReactNode }) {
   const loading = useCanvasStore((s) => s.loadingCanvas);
@@ -34,6 +38,8 @@ function LinkedCanvas({ cid, zh, children }: { cid: string; zh: boolean; childre
 }
 
 export function CanvasOverlayHost({ desk }: { desk: DeskNavigation }) {
+  const mode = useWorkspaceStore(s => s.memoryViewMode);
+  const setMode = useWorkspaceStore(s => s.setMemoryViewMode);
   const { view, deskTool, sessionsById, zh, t, bot, cid, boardId, archived } = desk;
   const { activeTaskId, setSeedGoal, currentTask, closed, draftTarget, setActiveTaskId, setDraftSeedNodes } =
     desk.plan;
@@ -59,10 +65,27 @@ export function CanvasOverlayHost({ desk }: { desk: DeskNavigation }) {
                   ? bot.name
                   : sessionsById[active]?.title}
           </span>
-          {deskTool === "canvas" && <CanvasTools zh={zh} />}
+          {deskTool === "canvas" && (
+            <div className="memory-mode" role="group" aria-label={t("记忆视图", "Memory view")}>
+              <button type="button" aria-pressed={mode === "list"} onClick={() => setMode("list")}>
+                {t("清单", "List")}
+              </button>
+              <button type="button" aria-pressed={mode === "graph"} onClick={() => setMode("graph")}>
+                {t("空间图谱", "Graph")}
+              </button>
+            </div>
+          )}
+          {deskTool === "canvas" && mode === "graph" && <CanvasTools zh={zh} />}
         </div>
       )}
-      {deskTool === "canvas" && (
+      {deskTool === "canvas" && mode === "list" && (
+        <ErrorBoundary fallbackTitle={t("项目记忆", "Project memory")}>
+          <Suspense fallback={<p role="status" className="desk-note m-auto">{t("正在加载…", "Loading…")}</p>}>
+            <ProjectMemoryListView key={boardId} canvasId={boardId} zh={zh} />
+          </Suspense>
+        </ErrorBoundary>
+      )}
+      {deskTool === "canvas" && mode === "graph" && (
         <div className="desk-linked-canvas">
           <LinkedCanvas cid={boardId} zh={zh}>
             {boardId !== cid ? (

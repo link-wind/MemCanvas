@@ -13,7 +13,9 @@ if TYPE_CHECKING:
 
 
 class NormalizedStreamEvent(BaseModel):
-    kind: Literal["delta", "reasoning", "tool_called", "tool_completed", "session", "error"]
+    kind: Literal[
+        "delta", "reasoning", "tool_called", "tool_completed", "session", "error", "context_usage"
+    ]
     text: str = ""
     tool_name: str = ""
     call_id: str = ""
@@ -22,6 +24,9 @@ class NormalizedStreamEvent(BaseModel):
     ok: bool = True
     session_id: str | None = None
     final: bool = False
+    context_tokens: int | None = None
+    context_window: int | None = None
+    usage: dict[str, int] = Field(default_factory=dict)
 
 
 def _object(value: Any) -> dict[str, Any]:
@@ -125,31 +130,42 @@ def _conversation_frame(frame: dict[str, Any]) -> list[NormalizedStreamEvent]:
 
 
 async def _stream_json_output(
-    process: asyncio.subprocess.Process, adapter: AgentDriver, cancel_event: asyncio.Event
+    process: asyncio.subprocess.Process,
+    adapter: AgentDriver,
+    cancel_event: asyncio.Event,
+    auth_failure: asyncio.Future[str] | None = None,
 ) -> AsyncIterator[NormalizedStreamEvent]:
     assert process.stdout is not None
     cancel_task = asyncio.create_task(cancel_event.wait())
+    stops = {cancel_task}
+    if auth_failure is not None:
+        stops.add(auth_failure)
     read_task = asyncio.create_task(process.stdout.readline())
     try:
         while not cancel_event.is_set():
-            done, _ = await asyncio.wait(
-                {read_task, cancel_task}, return_when=asyncio.FIRST_COMPLETED
-            )
-            if cancel_task in done:
+            done, _ = await asyncio.wait({read_task, *stops}, return_when=asyncio.FIRST_COMPLETED)
+            if stops.intersection(done):
                 break
             line = read_task.result()
             if not line:
                 # A child can close stdout while continuing to run.
                 wait_task = asyncio.create_task(process.wait())
                 try:
-                    await asyncio.wait(
-                        {wait_task, cancel_task}, return_when=asyncio.FIRST_COMPLETED
-                    )
+                    await asyncio.wait({wait_task, *stops}, return_when=asyncio.FIRST_COMPLETED)
                 finally:
                     wait_task.cancel()
                     await asyncio.gather(wait_task, return_exceptions=True)
                 break
-            for item in adapter.parse_line(line.decode("utf-8", errors="replace")):
+            text = line.decode("utf-8", errors="replace")
+            if auth_failure is not None and not text.lstrip().startswith("{"):
+                if reason := adapter.login_error(text):
+                    auth_failure.set_result(reason)
+                    break
+            for item in adapter.parse_line(text):
+                if item.kind == "error" and auth_failure is not None:
+                    if reason := adapter.login_error(item.text):
+                        auth_failure.set_result(reason)
+                        return
                 yield item
             read_task = asyncio.create_task(process.stdout.readline())
     finally:
@@ -180,3 +196,8 @@ async def _stderr_tail(reader: asyncio.StreamReader, login_error, auth_failure) 
     if auth_failure.done():
         return auth_failure.result()
     return tail.decode("utf-8", errors="replace")[-4096:]
+
+
+async def _discard_stdout(reader: asyncio.StreamReader) -> None:
+    while await reader.read(65536):
+        pass

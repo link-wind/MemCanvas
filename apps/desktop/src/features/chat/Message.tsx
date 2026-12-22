@@ -1,6 +1,8 @@
-import { Copy, Pin, Quote } from "lucide-react";
-import { useState, type ReactNode } from "react";
-import { useAgentThreadsStore, type ThreadRun } from "../../stores/useAgentThreadsStore";
+import { forkTurn, rewindTurn } from "../../stores/threadDelivery";
+import { ArrowUp, GitFork, RotateCcw, Copy, Pin, Quote } from "lucide-react";
+import { useRef, useState, type ReactNode } from "react";
+import { useComposerMediaStore } from "./composer/useComposerMediaStore";
+import type { ThreadRun } from "../../stores/useAgentThreadsStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import { reportError } from "../agents/dispatch";
 import type { MessageAnchor } from "./MessageRail";
@@ -21,32 +23,50 @@ export function followUps(run?: ThreadRun): MessageAnchor[] {
 
 export function Message({
   message,
+  runId,
+  latest,
   sessionId,
   time,
   children,
   zh,
 }: {
   message: MessageAnchor;
+  runId?: string;
+  latest?: boolean;
   sessionId?: string;
   time?: string;
   children?: ReactNode;
   zh: boolean;
 }) {
   const [pinned, setPinned] = useState(false);
-  const user = !children;
+  const user = children == null;
+  const root = useRef<HTMLDivElement>(null);
+  const [busy, setBusy] = useState(false);
+  const label = user ? zh ? "回滚到此消息" : "Rewind" : zh ? "分叉会话" : "Fork";
+  async function changeHistory() {
+    if (!sessionId || !runId || busy) return;
+    setBusy(true);
+    try {
+      await (user ? rewindTurn : forkTurn)(sessionId, runId);
+    } catch (error) {
+      reportError(error);
+    } finally {
+      setBusy(false);
+    }
+  }
   const date = time && new Date(time);
   const copy = async () => {
     await navigator.clipboard.writeText(message.text);
     useWorkspaceStore.getState().pushToast(zh ? "已复制" : "Copied", "info");
   };
+  const author = user ? (zh ? "你" : "You") : "Agent";
   const quote = () => {
-    if (!sessionId) return;
-    const store = useAgentThreadsStore.getState();
-    const draft = store.draftsBySession[sessionId];
-    store.setDraft(sessionId, (draft ? draft + "\n" : "") + message.text.replace(/^/gm, "> ") + "\n");
+    if (sessionId) useComposerMediaStore.getState().setReplyTarget(sessionId, {
+      messageId: message.id, text: message.text, author,
+    });
   };
   return (
-    <div className="chat-message" data-message={message.id} data-pinned={pinned}>
+    <div ref={root} className="chat-message" data-latest={latest} data-message={message.id} data-author={author} data-pinned={pinned}>
       {children ?? <p className="desk-user">{message.text}</p>}
       <div className="chat-actions" data-user={user}>
         {date && Number.isFinite(+date) && (
@@ -74,6 +94,15 @@ export function Message({
         >
           <Pin size={13} />
         </button>
+        {sessionId && runId && <button type="button" aria-label={label} title={label} disabled={busy}
+          onClick={() => void changeHistory()}>
+          {user ? <RotateCcw size={14} /> : <GitFork size={14} />}
+        </button>}
+        {!user && (message.text.length >= 800 || message.text.split("\n").length > 16) &&
+          <button type="button" aria-label={zh ? "回到回复顶部" : "Scroll to top"}
+            onClick={() => root.current?.scrollIntoView({ behavior: "smooth", block: "start" })}>
+            <ArrowUp size={14} />
+          </button>}
       </div>
     </div>
   );

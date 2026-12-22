@@ -23,6 +23,7 @@ from memcanvas_server.coding.checkout import (
 from memcanvas_server.coding.codex_app_server import CodexAppServer
 from memcanvas_server.coding.dialects.claude_session import ClaudeSession
 from memcanvas_server.coding.driver import DriverCapabilities
+from memcanvas_server.coding.reasoning import Reasoning
 
 
 @dataclass
@@ -36,6 +37,7 @@ class ActiveRun:
     pending_questions: dict[str, asyncio.Future[UserQuestionResponse]] = field(default_factory=dict)
     pending_question_meta: dict[str, dict[str, Any]] = field(default_factory=dict)
     subscribers: set[asyncio.Event] = field(default_factory=set)
+    reasoning: Reasoning = field(default_factory=Reasoning)
     max_events: int = 1024
     event_log: list[tuple[int, AgentEvent]] = field(default_factory=list)
     next_seq: int = 0
@@ -94,6 +96,12 @@ class SessionRuntime:
             self._active.pop(rid, None)
 
     def _record_event(self, active: ActiveRun, event: AgentEvent) -> None:
+        if event.event_type == "step.started":
+            active.reasoning = Reasoning()
+        elif event.event_type == "llm.delta" and (text := event.payload.get("reasoning")):
+            active.reasoning.append(text)
+        elif event.event_type in {"tool.called", "tool.completed"} or event.payload.get("content"):
+            active.reasoning.finish()
         active.next_seq += 1
         entry = (active.next_seq, event)
         active.event_log.append(entry)
@@ -149,12 +157,32 @@ class SessionRuntime:
         if not active or active.done:
             return {}
         chunks = []
+        calls = {}
         for _, event in active.event_log:
             if event.event_type == "step.started":
                 chunks.clear()
+                calls.clear()
+            elif event.event_type in {"tool.called", "tool.completed"}:
+                data = event.payload
+                running = event.event_type == "tool.called"
+                calls[data.get("call_id")] = {
+                    **data,
+                    "ok": running or bool(data.get("ok")),
+                    "status": "running" if running else "ok" if data.get("ok") else "error",
+                    "token_cost": data.get("token_cost", 0),
+                }
             elif event.event_type == "llm.delta":
                 chunks.append(str(event.payload.get("content") or ""))
-        return {"streaming_text": "".join(chunks), "gap": len(active.event_log) < active.next_seq}
+        return {
+            "streaming_text": "".join(chunks),
+            "streaming_reasoning": active.reasoning.text,
+            "streaming_tools": list(calls.values()),
+            "reasoning_duration_ms": active.reasoning.elapsed(),
+            "reasoning_active": (
+                active.reasoning.duration_ms is None and active.reasoning.started is not None
+            ),
+            "gap": len(active.event_log) < active.next_seq,
+        }
 
     def event_seq(self, run_id: str) -> int:
         active = self._active.get(run_id)
@@ -181,7 +209,9 @@ class SessionRuntime:
             or not turn.allow_steer
             or active.cancel_event.is_set()
         ):
-            raise ValueError("Live steering is unavailable for this turn. Queue the message instead.")
+            raise ValueError(
+                "Live steering is unavailable for this turn. Queue the message instead."
+            )
         if turn.turn_id != turn_id or not text.strip():
             raise ValueError("No matching active turn or empty input")
         await turn.steer(text.strip())
@@ -297,6 +327,7 @@ class SessionRuntime:
         *,
         answers: list[dict[str, Any]],
         skipped: bool = False,
+        attachment_context: str = "",
     ) -> bool:
         active = self._active.get(run_id)
         if active is None:
@@ -326,6 +357,7 @@ class SessionRuntime:
         fut.set_result(
             UserQuestionResponse(
                 question_id=question_id,
+                attachment_context=attachment_context,
                 answers=answers,
                 skipped=skipped,
             )

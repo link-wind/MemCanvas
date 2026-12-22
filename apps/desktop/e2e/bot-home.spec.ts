@@ -75,7 +75,7 @@ for (const width of [1440, 1024])
       await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
       await page.goto(url);
       const scout = page.locator("[data-bot]").first();
-      const home = page.locator(".desk-main textarea:visible").first();
+      const home = page.locator(".desk-main .mc-prompt:visible").first();
       await expect(home).toBeVisible();
       await capture("empty");
       requests.length = 0;
@@ -87,12 +87,12 @@ for (const width of [1440, 1024])
       ).toEqual([]);
       await home.fill("主对话草稿");
       await home.dispatchEvent("keydown", { key: "Enter", isComposing: true });
-      await expect(home).toHaveValue("主对话草稿");
+      await expect(home).toHaveText("主对话草稿");
       await button("引用文件或节点").click();
       await page.getByRole("dialog").getByRole("textbox").fill("没有的文件");
       await expect(page.getByText("没有匹配的记录")).toBeVisible();
       await page.keyboard.press("Escape");
-      await expect(home).toHaveValue("主对话草稿");
+      await expect(home).toHaveText("主对话草稿");
       await button("新建 Bot").click();
       await page.getByRole("dialog").getByRole("textbox", { name: "名称" }).fill("Review");
       await button("保存").click();
@@ -101,11 +101,11 @@ for (const width of [1440, 1024])
       await expect(page.locator(".desk-owner")).toContainText("Review");
       await home.fill("审阅草稿");
       await scout.click();
-      await expect(home).toHaveValue("主对话草稿");
+      await expect(home).toHaveText("主对话草稿");
       await page.locator(".desk-side").getByText("检查界面", { exact: true }).click();
       await home.fill("子会话草稿");
       await button("关闭标签").click();
-      await expect(home).toHaveValue("主对话草稿");
+      await expect(home).toHaveText("主对话草稿");
       await button("编辑 Bot").click();
       const dialog = page.getByRole("dialog");
       const anchor = dialog.getByRole("button", { name: /关联独立会话/ });
@@ -190,7 +190,7 @@ for (const width of [1440, 1024])
       await expect(pane("alpha")).toContainText(/\d{13}/);
       for (const id of ["alpha", "beta"])
         await pane(id)
-          .locator("textarea")
+          .locator(".mc-prompt")
           .last()
           .fill(id + "草稿");
       const handle = split.getByRole("separator");
@@ -203,7 +203,7 @@ for (const width of [1440, 1024])
       const delays: number[] = [];
       for (let i = 0; i < 20; i++) {
         const tick = performance.now();
-        await pane("alpha").locator("textarea").last().pressSequentially("x");
+        await pane("alpha").locator(".mc-prompt").last().pressSequentially("x");
         delays.push(+(performance.now() - tick).toFixed(2));
       }
       const rss = Number(execFileSync("ps", ["-o", "rss=", "-p", String(child.pid)], { encoding: "utf8" }));
@@ -214,13 +214,13 @@ for (const width of [1440, 1024])
       await page.keyboard.press("Escape");
       await expect(split).toHaveCount(0);
       await expect(scout).toBeFocused();
-      await expect(home).toHaveValue("主对话草稿");
+      await expect(home).toHaveText("主对话草稿");
       await expect(page.locator(".desk-work").first()).toHaveAttribute("open", "");
       await expect(question).toHaveCount(0);
       await scout.click({ button: "right" });
       await menu.getByText("并排查看").click();
-      await expect(pane("beta").locator("textarea").last()).toHaveValue("beta草稿");
-      await expect(pane("alpha").locator("textarea").last()).toHaveValue("alpha草稿" + "x".repeat(20));
+      await expect(pane("beta").locator(".mc-prompt").last()).toHaveText("beta草稿");
+      await expect(pane("alpha").locator(".mc-prompt").last()).toHaveText("alpha草稿" + "x".repeat(20));
       await page.keyboard.press("Escape");
       const checkWidth = async (theme: "dark" | "light") => {
         const dimensions = await page.evaluate(() => ({
@@ -256,6 +256,10 @@ for (const width of [1440, 1024])
       await recovered.getByRole("button", { name: /检查界面/ }).click();
       await expect(recovered).toContainText(/\d{13}/);
       await page.locator(".desk-tabs").getByRole("button", { name: "并排查看" }).click();
+      const recoveredDraft = pane("alpha").locator(".mc-prompt").last();
+      await expect(recoveredDraft).toHaveText("alpha草稿" + "x".repeat(20));
+      await recoveredDraft.fill("");
+      await split.getByRole("separator").focus();
       await pane("alpha").getByRole("button", { name: "停止", exact: true }).click();
       await expect(pane("alpha").getByRole("button", { name: "停止", exact: true })).toHaveCount(0);
       await page.keyboard.press("Escape");
@@ -277,9 +281,10 @@ for (const width of [1440, 1024])
       await button("保存").click();
       await expect(split).toHaveCount(0);
       await expect(page.locator('.desk-tab[data-active="true"]')).toContainText("验证新会话");
-      await expect(home).toHaveValue("");
+      await expect(home).toHaveText("");
       await button("关闭标签").click();
       await button("项目记忆").click();
+      await button("空间图谱").click();
       await expect(page.locator(".react-flow")).toBeVisible();
       await button("Bot 主页").click();
       await expect(home).toBeVisible();

@@ -103,9 +103,15 @@ export function useApprovalReview({
   const args = pending.args || {};
   const codex = pending.name === "codex.command" || pending.name === "codex.fileChange";
 
+  const driverApproval = codex || pending.decline_feedback !== undefined;
+  const localNote = driverApproval && !pending.decline_feedback;
+  const noteLabel = localNote
+    ? (locale === "zh" ? "可选备注，仅保存在本地记录" : "Optional note, saved locally only")
+    : (locale === "zh" ? "可选纠正说明，将随拒绝发给 Agent" : "Optional feedback sent to Agent on rejection");
+
   // Keyboard shortcut: Cmd/Ctrl + Enter approves immediately when reject box is closed
   useEffect(() => {
-    if (codex) return;
+    if (driverApproval) return;
     const onKey = (e: KeyboardEvent) => {
       if (useWorkspaceStore.getState().activePage !== page) return;
       if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !rejectOpen && !submitting) {
@@ -118,7 +124,7 @@ export function useApprovalReview({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [codex, onRespond, page, rejectOpen, submitting]);
+  }, [driverApproval, onRespond, page, rejectOpen, submitting]);
 
   const handleAction = async (approved: boolean, approveAll = false) => {
     if (submitting) return;
@@ -265,7 +271,7 @@ export function useApprovalReview({
     };
   }, [codex, pending.name, args, nodeTitleById, canvases, locale]);
   return {
-    pending, nodes, locale, t, canvases, setHoveredNodeId, edits, showJson, setShowJson,
+    driverApproval, localNote, noteLabel, pending, nodes, locale, t, canvases, setHoveredNodeId, edits, showJson, setShowJson,
     expandedReview, setExpandedReview, artifactTab, setArtifactTab, lightboxOpen, setLightboxOpen,
     expandedRow, setExpandedRow, editingRow, setEditingRow, rejectOpen, setRejectOpen, rejectReason,
     setRejectReason, submitting, activeNodeOverrides, editedCount, updateNodeOverride, resetAllEdits,

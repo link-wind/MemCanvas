@@ -2,7 +2,7 @@ import { useAgentCatalogEntry } from "../../stores/useCatalogStore";
 import type { CodingAgentId } from "../../api/types";
 import { Input, SelectMenu } from "../../components/ui";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
-import { resolveModel } from "../modelCatalog";
+import { rememberedModel, resolveModel } from "../modelCatalog";
 
 export type BotDefaults = {
   default_agent: CodingAgentId | null;
@@ -20,12 +20,13 @@ export function BotDefaultsFields({
   zh: boolean;
 }) {
   const agents = useWorkspaceStore((s) => s.codingAgents);
-  const preferred = useWorkspaceStore((s) => s.preferredCodingAgent);
+  const preferred = useWorkspaceStore((s) => s.lastUsedAgent ?? s.preferredCodingAgent);
   const t = (cn: string, en: string) => (zh ? cn : en);
   const effectiveAgent = value.default_agent ?? preferred;
   const entry = useAgentCatalogEntry(effectiveAgent);
   const models = entry?.models ?? [];
-  const selectedModel = resolveModel(entry, value.default_model);
+  const lastModel = useWorkspaceStore(s => s.lastUsedModels[effectiveAgent]);
+  const selectedModel = resolveModel(entry, value.default_model || rememberedModel(entry, lastModel));
   const efforts = selectedModel?.efforts ?? [];
   const custom = value.default_model && !selectedModel ? value.default_model : null;
 
@@ -41,7 +42,7 @@ export function BotDefaultsFields({
           ariaLabel={t("默认执行器", "Default agent")}
           value={value.default_agent ?? ""}
           options={[
-            { value: "", label: t("沿用项目默认", "Project default") },
+            { value: "", label: t("自动（上次所选）", "Auto (last used)") },
             ...agents.map((a) => ({
               value: a.id,
               label: a.name + (a.available ? "" : t("（未检测到）", " (unavailable)")),
@@ -63,7 +64,7 @@ export function BotDefaultsFields({
           ariaLabel={t("默认模型", "Default model")}
           value={value.default_model ?? ""}
           options={[
-            { value: "", label: t("沿用 CLI 默认", "CLI default") },
+            { value: "", label: t("自动（上次所选）", "Auto (last used)") },
             ...(custom ? [{ value: custom, label: custom }] : []),
             ...models.map((m) => ({ value: m.id, label: m.label || m.id })),
           ]}
@@ -82,7 +83,7 @@ export function BotDefaultsFields({
           <Input
             aria-label={t("自定义模型 ID", "Custom model ID")}
             className="max-w-44"
-            placeholder={t("沿用 CLI 默认", "CLI default")}
+            placeholder={t("自动（上次所选）", "Auto (last used)")}
             value={value.default_model ?? ""}
             onChange={(e) =>
               onChange({ ...value, default_model: e.target.value.trim() || null, default_effort: null })

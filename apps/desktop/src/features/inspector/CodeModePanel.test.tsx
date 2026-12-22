@@ -51,8 +51,8 @@ const agents: CodingAgentInfo[] = ([
   supports_read_only: id !== "dsh" && id !== "custom",
   supports_model_override: id !== "dsh" && id !== "custom",
   supports_dangerous_auto: id !== "dsh" && id !== "custom",
-  acp_supported_permissions: id === "agy" ? ["ask", "auto"] : [],
-  acp_supports_model_override: false, permission_notes: null,
+  acp_supported_permissions: id === "agy" ? ["read-only", "ask", "auto"] : [],
+  acp_supports_model_override: id === "agy", permission_notes: null,
 }));
 
 const stale: DriftItem = {
@@ -262,6 +262,7 @@ describe("Code Mode Copilot", () => {
     await waitFor(() => expect(useInspectorStore.getState().agentRunning).toBe(false));
     expect(client.streamCodingAgent).toHaveBeenCalledWith(canvasId, expect.objectContaining({
       prompt: "Fix parsing", coding_agent: id, focused_node_id: nodeId,
+      transport: id === "agy" ? "acp" : "stream-json",
       permission_mode: permission, allow_dangerous_auto: id === "agy", model: id === "dsh" ? undefined : "cli-model",
     }), expect.any(Function), expect.any(AbortSignal));
     expect(client.lintCanvas).toHaveBeenCalledWith(canvasId);

@@ -88,9 +88,12 @@ async function stopServer(child: ChildProcess) {
 
 async function openFullEditor(page: Page) {
   await page.getByRole("button", { name: /^(项目记忆|Project memory|返回画布|Back to canvas)$/ }).click();
+  const graph = page.getByRole("button", { name: /^(空间图谱|Graph)$/ });
   // Empty workspaces open the full editor directly. Existing projects open a linked tab.
   const full = page.getByRole("button", { name: /^(完整编辑器|Full editor)$/ });
   const menu = page.getByRole("button", { name: /Workspace menu|工作区菜单/ });
+  await expect(graph.or(full).or(menu)).toBeVisible();
+  if (await graph.isVisible()) await graph.click();
   await expect(full.or(menu)).toBeVisible();
   if (await full.isVisible()) {
     await expect(page.locator(".desk-linked-canvas .react-flow")).toBeVisible();
@@ -410,9 +413,11 @@ test("repository canvas, workspace settings, drift and a live coding run", async
     const stage = page.getByRole("main");
     const picker = stage.getByRole("button", { name: /^Select model,/ });
     await picker.click();
-    await stage.getByRole("button", { name: "Custom CLI", exact: true }).click();
-    await stage.getByRole("button", { name: /^Follow CLI default/ }).click();
+    await page.getByRole("button", { name: "Custom CLI", exact: true }).click();
+    const customAgent = page.getByRole("button", { name: "Use Custom CLI" });
+    if (!(await picker.getAttribute("aria-label"))?.includes("Custom CLI")) await customAgent.click();
     await expect(picker).toHaveAccessibleName(/Custom CLI/);
+    await page.keyboard.press("Escape");
     await writeFile(source, "value = 4\n");
     await rm(releaseFile);
     const message = stage.getByRole("textbox", { name: "Message" });
@@ -430,7 +435,7 @@ test("repository canvas, workspace settings, drift and a live coding run", async
     await files.click();
     await writeFile(releaseFile, "");
     await agents.click();
-    await expect(message).toHaveValue("Unsent review");
+    await expect(message).toHaveText("Unsent review");
     const completed = stage.getByRole("article").last();
     await expect(completed).toHaveAttribute("data-run-status", "completed");
     await expect(completed.getByRole("button", {name: /^Worked for \d+s$/})).toHaveAttribute("aria-expanded", "false");
@@ -479,10 +484,9 @@ test("repository canvas, workspace settings, drift and a live coding run", async
     const rail = page.getByRole("navigation", { name: "Workbench" });
     await rail.getByRole("button", { name: "Agents" }).click();
     const stage = page.getByRole("main");
-    await stage.getByRole("button", { name: "More options" }).click();
-    await stage.getByText("Session runtime settings…", { exact: true }).click();
-    await stage.getByRole("button", { name: "Execution location" }).click();
-    await page.getByRole("menuitemradio", { name: "Isolated worktree" }).click();
+    await stage.getByRole("button", { name: /^Select model,/ }).click();
+    await page.getByText("Session runtime settings…", { exact: true }).click();
+    await page.getByRole("button", { name: "Isolated worktree" }).click();
     await page.keyboard.press("Escape");
     await stage.getByRole("textbox", { name: "Message" }).fill(codingPrompt);
     const launch = page.waitForRequest(req => req.method() === "POST" && req.url().endsWith("/coding/runs"));

@@ -214,7 +214,7 @@ def test_account_registry_and_contract(tmp_path):
         with TestClient(create_app(tmp_path / "ws", auto_seed_demo=False)) as client:
             api = client.app.openapi()
             agents = set(account_agents())
-            assert agents == {"another_cli", "codex", "claude", "gemini"}
+            assert agents == {"another_cli", "codex", "claude", "gemini", "agy"}
             assert set(client.get("/api/coding-agents").json()["account_agents"]) == agents
             path = api["paths"]["/api/coding-agents/{agent}/account"]
             assert set(path["get"]["parameters"][0]["schema"]["enum"]) == agents
@@ -326,7 +326,7 @@ send(type="result",result="ready answered",session_id="thread",
     summary = run["cost"]["coding_summary"]
     assert summary["external_session_id"] == "thread" and summary["accepted_inputs"] == ["more"]
     assert summary["usage"]["input_tokens"] == 120
-    assert summary["packet_budget"]["context_tokens"] == 100
+    assert summary["packet_budget"]["context_tokens"] == 95
     assert summary["packet_budget"]["context_window"] == 200000
     assert not client.get("/api/agent/inbox").json()
     events = [
@@ -460,8 +460,8 @@ def test_gemini_acp_approval_hot_update_and_native_resume(desk, tmp_path, monkey
         assert run["cost"]["coding_summary"]["external_session_id"] == "native"
         sid = run["session_id"]
         row = entries(client)["gemini"]
-        assert row["source"] == "live" and row["models"][0]["efforts"] == []
-        assert row["models"][0]["default_effort"] is None
+        assert row["source"] == "live" and row["models"][0]["efforts"] == ["low", "high"]
+        assert row["models"][0]["default_effort"] == "high"
         assert not client.get("/api/agent/inbox").json()
 
 

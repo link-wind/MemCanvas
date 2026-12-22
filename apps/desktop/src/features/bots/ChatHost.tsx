@@ -118,7 +118,7 @@ export function ChatHost({ desk }: { desk: DeskNavigation }) {
             </Suspense>
           </aside>
         )}
-        <div className="desk-pane" hidden={!main} inert={!!activeTaskId} aria-hidden={!!activeTaskId}>
+        <div className="desk-pane mc-chat-pane" hidden={!main} inert={!!activeTaskId} aria-hidden={!!activeTaskId}>
           <Timeline
             peek={setPeek}
             reading={reading.current}
@@ -157,7 +157,7 @@ export function ChatHost({ desk }: { desk: DeskNavigation }) {
             visible={activePage === "bots" && !deskTool && main && !monitor && !activeTaskId}
           />
           {!archived && home && view.writable && (
-            <>
+            <div className="mc-chat-dock">
               <ComposerDock tasks={tasks} inbox={otherPrompts} zh={zh} peek={setPeek} />
               <DockedPromptCard
                 items={homePrompts}
@@ -174,7 +174,7 @@ export function ChatHost({ desk }: { desk: DeskNavigation }) {
                   setSeedGoal(goal);
                 }}
               />
-            </>
+            </div>
           )}
           {archived && <p className="desk-note">{t("已归档，仅供查阅", "Archived · read only")}</p>}
         </div>

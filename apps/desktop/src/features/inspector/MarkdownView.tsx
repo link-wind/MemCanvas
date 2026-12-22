@@ -1,5 +1,7 @@
 import { Check, Copy, CornerDownRight } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
+import { repoLinks } from "../chat/RepoLink";
+import { memo, useEffect, useRef, useMemo, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -9,6 +11,7 @@ import { isTauriRuntime, openExternalUrl } from "../../platform/bridge";
 
 interface MarkdownViewProps {
   content: string;
+  streaming?: boolean;
   nodes?: NodeModel[];
   onFocusNode?: (nodeId: string) => void;
   onHoverNode?: (nodeId: string | null) => void;
@@ -72,13 +75,46 @@ function CodeBlock({ children, className }: { children: ReactNode; className?: s
   );
 }
 
-export function MarkdownView({
+const noNodes: NodeModel[] = [];
+
+export function MarkdownView({ streaming, content, ...props }: MarkdownViewProps) {
+  const [shown, setShown] = useState(content);
+  const latest = useRef(content);
+  const frame = useRef<number | null>(null);
+  const lastPaint = useRef(-Infinity);
+  const focus = useRef(props.onFocusNode);
+  focus.current = props.onFocusNode;
+  const onFocusNode = useMemo(() => (id: string) => focus.current?.(id), []);
+  useEffect(() => {
+    latest.current = content;
+    if (!streaming || frame.current != null || shown === content) return;
+    const tick = (now: number) => {
+      if (now - lastPaint.current < 48) {
+        frame.current = requestAnimationFrame(tick);
+        return;
+      }
+      frame.current = null;
+      lastPaint.current = now;
+      setShown(latest.current);
+    };
+    frame.current = requestAnimationFrame(tick);
+  }, [streaming, content, shown]);
+  useEffect(() => () => {
+    if (frame.current != null) cancelAnimationFrame(frame.current);
+    frame.current = null;
+  }, [streaming]);
+  return <MarkdownBody {...props} onFocusNode={props.onFocusNode && onFocusNode} content={streaming && content.startsWith(shown) ? shown : content} />;
+}
+
+const MarkdownBody = memo(function MarkdownBody({
   content,
-  nodes = [],
+  nodes = noNodes,
   onFocusNode,
   onHoverNode,
   className,
 }: MarkdownViewProps) {
+  const bound = useWorkspaceStore(s => !!s.workspace?.repo_root);
+  const links = bound ? repoLinks : (value: ReactNode) => value;
   const processed = useMemo(
     () => linkifyNodeRefs(content, nodes),
     [content, nodes]
@@ -105,7 +141,7 @@ export function MarkdownView({
               {children}
             </h3>
           ),
-          p: ({ children }) => <p className="my-2 leading-[22px] [overflow-wrap:anywhere] first:mt-0 last:mb-0">{children}</p>,
+          p: ({ children }) => <p className="my-2 leading-[22px] [overflow-wrap:anywhere] first:mt-0 last:mb-0">{links(children)}</p>,
           ul: ({ children }) => (
             <ul className="my-2 list-disc space-y-1.5 pl-5 text-[14px] leading-[22px]">{children}</ul>
           ),
@@ -114,7 +150,7 @@ export function MarkdownView({
               {children}
             </ol>
           ),
-          li: ({ children }) => <li className="text-ink-primary [overflow-wrap:anywhere]">{children}</li>,
+          li: ({ children }) => <li className="text-ink-primary [overflow-wrap:anywhere]">{links(children)}</li>,
           blockquote: ({ children }) => (
             <blockquote className="my-2.5 border-l-2 border-accent-link/50 bg-surface-subtle py-1.5 pl-3 pr-2 text-[13.5px] leading-[21px] text-ink-secondary">
               {children}
@@ -168,7 +204,7 @@ export function MarkdownView({
             }
             return (
               <code className="rounded-sm border border-border-subtle bg-surface px-1.5 py-0.5 font-mono text-[12.5px] text-ink-primary [overflow-wrap:anywhere]">
-                {children}
+                {links(children)}
               </code>
             );
           },
@@ -239,4 +275,4 @@ export function MarkdownView({
       </ReactMarkdown>
     </div>
   );
-}
+});

@@ -112,11 +112,14 @@ def build_coding_task_packet(
     read_only_folder: Path | None = None,
     read_only: bool = False,
     ambient_rules: str = "",
+    conversation_history: str = "",
     attachments_section: str = "",
 ) -> CodingTaskPacket:
     bound = load_workspace_repo_root(workspace_dir)
     repo_root = read_only_folder or workdir or bound
-    if read_only_folder is None and (bound is None or repo_root is None or not _is_git_repo(repo_root)):
+    if read_only_folder is None and (
+        bound is None or repo_root is None or not _is_git_repo(repo_root)
+    ):
         raise InvalidReferenceError("Code Mode requires a bound Git repository.")
 
     canvas = workspace.canvas.get_canvas(actor_id, canvas_id)
@@ -149,7 +152,8 @@ def build_coding_task_packet(
             if not (exported_caveat or workspace.scope.has_role(actor_id, ref.canvas_id, "read")):
                 return ""
             node = workspace.store.resolve_node_ref(uri)
-            return _summary(node) if node.status == "active" and workspace.store.accepted_source(node) else ""
+            active = node.status == "active" and workspace.store.accepted_source(node)
+            return _summary(node) if active else ""
         except (InvalidReferenceError, NotFoundError):
             return ""
 
@@ -252,11 +256,15 @@ def build_coding_task_packet(
     redline_text = "\n".join(redlines)
     instruction = ("Analyze only. Do not change files or request write permissions."
                    if read_only else "Apply changes in the current checkout.")
+    history = (
+        f"## Prior Conversation History\n\n{conversation_history}\n\n"
+        if conversation_history else ""
+    )
     rendered = (
         f"# Coding task for {canvas.title}\n\n"
         f"Canvas `{canvas_id}`, revision {canvas.working_rev}. "
         f"{instruction}\n\n"
-        f"## User Task\n\n{prompt}\n\n"
+        f"{history}## User Task\n\n{prompt}\n\n"
         f"{f'{attachments_section}\n' if attachments_section else ''}"
         f"## Target Module & Code Refs\n\n"
         f"{f'Focus: {_summary(focus)} (`{focus.id}`).' if focus else 'Focus: canvas-wide.'}\n"

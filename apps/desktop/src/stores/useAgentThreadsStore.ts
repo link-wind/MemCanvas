@@ -1,104 +1,23 @@
+import { draftAction } from "../features/chat/composer/imeGuard";
 import { reduceRun } from "./reduceRun";
 import { replaceRecordEntries } from "./keyed";
 import { runtimeSync } from "../runtime/runtimeSync";
-import type { DiffNote } from "../features/chat/diffNotes";
+import { launching, threadStream } from "./threadStream";
+import { outputSnapshot } from "./threadDelivery";
+import { decisionKey, type Threads, type ThreadRun, type ReplyState, type EventListener } from "./threadTypes";
+export { decisionKey, type ThreadRun, type LiveStep } from "./threadTypes";
 import { scope, streams as controllers, resetRegistry } from "../runtime/runRegistry";
 import { create } from "zustand";
 import type { MemCanvasApiClient } from "../api/client";
-import type {
-  AgentInboxItem, PendingDecisionItem, AgentQuestionItem, AgentRunResult, AgentSession,
-  AgentStreamEvent, AgentTraceToolCall, CodexTurn, QueuedTurnItem, CodingRunRequest, CodingTransport, CodingPermissionMode, PersistedAgentRun, ServerEvent,
-} from "../api/types";
+import type { AgentSession, AgentInboxItem, PendingDecisionItem, AgentQuestionItem, AgentStreamEvent } from "../api/types";
 import { useWorkspaceStore } from "./useWorkspaceStore";
 
-export interface LiveStep {
-  step: number;
-  compiled_tokens: number;
-  expansion_hint_count: number;
-  assistant_content: string;
-  tool_calls: AgentTraceToolCall[];
-}
-
-export interface ThreadRun {
-  memoryHits?: PersistedAgentRun["memory_hits"];
-  codexTurn?: CodexTurn;
-  context?: { context_tokens: number; context_window: number };
-  error?: string;
-  startedAt?: string;
-  finishedAt?: string;
-  id: string;
-  sessionId: string;
-  canvasId: string;
-  prompt: string;
-  mode: "agent" | "coding";
-  status: string;
-  lastSeq: number;
-  streamingText: string;
-  streamingReasoning: string;
-  liveSteps: LiveStep[];
-  result?: AgentRunResult;
-  record?: PersistedAgentRun;
-  disconnected?: boolean;
-  gap?: boolean;
-}
-
-type EventListener = (event: AgentStreamEvent) => void;
-type Approval = Parameters<MemCanvasApiClient["approveAgentTool"]>[1];
-type Answer = Parameters<MemCanvasApiClient["answerAgentQuestion"]>[1];
-interface ComposerOptions {
-  location?: CodingRunRequest["execution_location"];
-  transport?: CodingTransport;
-  permission?: CodingPermissionMode;
-  model?: string;
-  reasoning_effort?: string | null;
-}
-
-type ReplyState = "sending" | "checking" | "unknown" | "closed" | "resolved" | "rejected";
-type DecisionReply = Parameters<MemCanvasApiClient["resolveTaskDecision"]>[2];
-
-export function decisionKey(item: PendingDecisionItem) {
-  return JSON.stringify([item.canvas_id, item.task_id, item.attempt_id, item.interaction_id, item.version]);
-}
-
-interface Threads {
-  queueBySession: Record<string, QueuedTurnItem[]>;
-  refreshQueue(sessionId: string): Promise<void>;
-  lastRunBySession: Record<string, string>;
-  notesBySession: Record<string, DiffNote[]>;
-  editNotes(id: string, update: (notes: DiffNote[]) => DiffNote[]): void;
-  replies: Record<string, ReplyState>;
-  decide(item: PendingDecisionItem, body: DecisionReply): Promise<void>;
-  checkReply(key: string, decision?: PendingDecisionItem): Promise<void>;
-  composerBySession: Record<string, ComposerOptions>;
-  configure(sessionId: string, options: ComposerOptions): void;
-  sessionsById: Record<string, AgentSession>;
-  runsById: Record<string, ThreadRun>;
-  activeRunBySession: Record<string, string>;
-  draftsBySession: Record<string, string>;
-  inboxById: Record<string, AgentInboxItem>;
-  setDraft(sessionId: string, text: string): void;
-  loadHistory(canvasId: string, sessionId?: string): Promise<void>;
-  loadSessions(canvasId: string): Promise<void>;
-  createSession(canvasId: string, data: Partial<AgentSession>): Promise<AgentSession | undefined>;
-  updateSession(id: string, data: Partial<AgentSession>): Promise<void>;
-  launch(canvasId: string, mode: "coding", body: CodingRunRequest,
-    listener?: EventListener, onAccepted?: () => void): Promise<void>;
-  reconnect(runId: string, listener?: EventListener): Promise<void>;
-  refreshInbox(): Promise<void>;
-  recoverRun(runId: string): Promise<void>;
-  approve(runId: string, data: Approval): Promise<void>;
-  answer(runId: string, data: Answer): Promise<void>;
-  handleServerEvent(event: ServerEvent): void;
-  reset(): void;
-}
-
-const launching = new Set<ReturnType<MemCanvasApiClient["launchRun"]>>();
 let inboxRevision = 0;
 const queueRevisions = new Map<string, number>();
 const sessionRevisions = new Map<string, number>();
 
 function empty() {
-  return { lastRunBySession: {}, queueBySession: {}, notesBySession: {}, replies: {}, composerBySession: {}, sessionsById: {}, runsById: {}, activeRunBySession: {}, draftsBySession: {}, inboxById: {} };
+  return { deliveryBySession: {}, rewoundBySession: {}, lastRunBySession: {}, queueBySession: {}, notesBySession: {}, replies: {}, composerBySession: {}, sessionsById: {}, runsById: {}, activeRunBySession: {}, draftsBySession: {}, inboxById: {} };
 }
 
 export function inboxKey(item: AgentInboxItem) {
@@ -108,6 +27,7 @@ export function inboxKey(item: AgentInboxItem) {
 
 export const useAgentThreadsStore = create<Threads>((set, get) => {
   function bind(run: ThreadRun) {
+    if (run.status === "rewound" || get().rewoundBySession[run.sessionId]?.has(run.id)) return;
     const activeRunBySession = { ...get().activeRunBySession };
     if (run.status === "running") activeRunBySession[run.sessionId] = run.id;
     else if (activeRunBySession[run.sessionId] === run.id) delete activeRunBySession[run.sessionId];
@@ -141,7 +61,7 @@ export const useAgentThreadsStore = create<Threads>((set, get) => {
         if (snapshot.run.status !== "running") {
           bind({ ...local, record: snapshot.run, status: snapshot.run.status });
         } else if (snapshot.streaming_text != null && snapshot.event_seq === local.lastSeq) {
-          bind({ ...local, streamingText: snapshot.streaming_text.slice(-128_000), codexTurn: snapshot.codex_turn ?? undefined });
+          bind({ ...local, ...outputSnapshot(snapshot), streamingText: snapshot.streaming_text.slice(-128_000), codexTurn: snapshot.codex_turn ?? undefined });
         }
       }).catch(() => {});
       void get().refreshInbox().catch(() => {});
@@ -152,6 +72,7 @@ export const useAgentThreadsStore = create<Threads>((set, get) => {
     let item: AgentInboxItem | undefined;
     if (ev.event_type === "tool.approval_required") {
       item = { ...ids, kind: "approval", approval_id: String(p.approval_id), name: String(p.name),
+        decline_feedback: typeof p.decline_feedback === "boolean" ? p.decline_feedback : undefined,
         args: (p.args as Record<string, unknown>) ?? {} };
     } else if (ev.event_type === "tool.question_required") {
       item = { ...ids, kind: "question", question_id: String(p.question_id),
@@ -264,9 +185,7 @@ export const useAgentThreadsStore = create<Threads>((set, get) => {
     editNotes(id, update) {
       set(state => ({ notesBySession: { ...state.notesBySession, [id]: update(state.notesBySession[id] ?? []) } }));
     },
-    setDraft(id, text) {
-      set({ draftsBySession: { ...get().draftsBySession, [id]: text } });
-    },
+    setDraft: draftAction(set),
     async loadHistory(canvasId, sessionId) {
       const { client, current } = scope();
       if (!client?.listAgentRuns) return;
@@ -311,89 +230,7 @@ export const useAgentThreadsStore = create<Threads>((set, get) => {
       const session = await client.updateSession(id, data);
       if (current()) saveSession(session);
     },
-    async launch(canvasId, mode, body, listener, onAccepted) {
-      const { client, current } = scope();
-      if (!client) return;
-      const init = (id: string, sessionId: string, status: string, memoryHits?: ThreadRun["memoryHits"]) => {
-        bind({ id, memoryHits, sessionId, canvasId, mode, prompt: body.prompt, status, startedAt: new Date().toISOString(),
-          lastSeq: 0, liveSteps: [], streamingText: "", streamingReasoning: "" });
-      };
-      // Older desktop clients only expose the combined launch/stream methods.
-      if (!client.launchRun) {
-        const controller = new AbortController();
-        let key = crypto.randomUUID() as string;
-        controllers.set(key, controller);
-        const onEvent = (ev: AgentStreamEvent) => {
-          if (!current() || controller.signal.aborted) return;
-          if (key !== ev.run_id) {
-            if (get().runsById[key]) return;
-            controllers.delete(key);
-            key = ev.run_id;
-            controllers.set(key, controller);
-            onAccepted?.();
-            init(key, body.session_id ?? key, "running");
-          }
-          receive(ev, listener);
-        };
-        try {
-          await client.streamCodingAgent(canvasId, body, onEvent, controller.signal);
-        } finally {
-          if (controllers.get(key) === controller) controllers.delete(key);
-        }
-        return;
-      }
-      const request = client.launchRun(canvasId, mode, {
-        ...body, idempotency_key: body.idempotency_key ?? crypto.randomUUID(),
-      });
-      launching.add(request);
-      let response;
-      try {
-        response = await request;
-      } finally {
-        launching.delete(request);
-      }
-      const { run_id: id, session_id: sid, status } = response;
-      if (!current()) return;
-      onAccepted?.();
-      if (controllers.has(id)) return;
-      if (!get().runsById[id]) init(id, sid, status, response.memory_hits);
-      if (!get().sessionsById[sid]) void get().loadSessions(canvasId).catch(() => {});
-      if (get().draftsBySession[sid] === body.prompt) get().setDraft(sid, "");
-      if (status === "running") await get().reconnect(id, listener);
-      else await get().recoverRun(id);
-    },
-    async reconnect(id, listener) {
-      const { client, current } = scope();
-      if (!client || get().runsById[id]?.status !== "running") return;
-      if (controllers.has(id)) return;
-      const controller = new AbortController();
-      controllers.set(id, controller);
-      const valid = () => current() && controllers.get(id) === controller;
-      try {
-        let failures = 0;
-        while (valid() && get().runsById[id]?.status === "running") {
-          const cursor = get().runsById[id].lastSeq;
-          try {
-            await client.streamRunEvents(id, cursor, ev => {
-              if (valid() && ev.run_id === id) receive(ev, listener);
-            }, controller.signal);
-          } catch (error) {
-            if (!valid()) return;
-            if (failures >= 3) throw error;
-          }
-          if (!valid() || get().runsById[id].status !== "running") return;
-          if (get().runsById[id].lastSeq > cursor) failures = 0;
-          if (++failures > 3) return;
-          await new Promise(resolve => setTimeout(resolve, 250 * failures));
-        }
-      } finally {
-        if (valid()) {
-          controllers.delete(id);
-          const run = get().runsById[id];
-          if (run.status === "running") bind({ ...run, disconnected: true });
-        }
-      }
-    },
+    ...threadStream(get, bind, receive),
     async recoverRun(id) {
       const { client, current } = scope();
       // A run.started broadcast can outrun the POST response. Let the launching
@@ -402,7 +239,8 @@ export const useAgentThreadsStore = create<Threads>((set, get) => {
       if (!client || !current() || controllers.has(id)) return;
       const before = get().runsById[id];
       const revision = inboxRevision;
-      const { run, pending_approvals, pending_questions, event_seq, streaming_text, gap, codex_turn } = await client.getAgentRun(id);
+      const snapshot = await client.getAgentRun(id);
+      const { run, pending_approvals, pending_questions, event_seq, streaming_text, gap, codex_turn } = snapshot;
       if (!current() || controllers.has(id) || !run.session_id || get().runsById[id] !== before) return;
       const ids = { run_id: id, session_id: run.session_id, canvas_id: run.canvas_id };
       const inboxById = { ...get().inboxById };
@@ -418,7 +256,7 @@ export const useAgentThreadsStore = create<Threads>((set, get) => {
         mode: run.config?.mode === "code" ? "coding" : "agent", status: run.status,
         lastSeq: streaming_text != null ? event_seq ?? 0 : old?.lastSeq ?? event_seq ?? 0,
         gap: gap || old?.gap, liveSteps: old?.liveSteps ?? [], codexTurn: codex_turn ?? undefined,
-        streamingText: streaming_text ?? old?.streamingText ?? "", streamingReasoning: old?.streamingReasoning ?? "" });
+        streamingText: streaming_text ?? old?.streamingText ?? "", ...outputSnapshot(snapshot) });
       if (run.status === "running") void get().reconnect(id).catch(() => {});
     },
     async refreshInbox() {

@@ -28,6 +28,7 @@ class GeminiAdapter(AgentDriver):
     supports_model_override = True
     capabilities = DriverCapabilities(
         transports=("acp", "stream-json"),
+        effort_transports=("acp",),
         native_resume=True,
         approvals=True,
         account_probe=True,

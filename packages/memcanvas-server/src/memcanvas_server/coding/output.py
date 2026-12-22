@@ -20,12 +20,14 @@ from memcanvas_server.coding.adapters import (
 from memcanvas_server.coding.checkout import ExecutionEnv
 from memcanvas_server.coding.codex_app_server import CodexAppServer
 from memcanvas_server.coding.packet import CodingTaskPacket
+from memcanvas_server.coding.reasoning import Reasoning
 
 
 class _Output:
     def __init__(self, run_id: str, on_span: Callable[[AgentSpanRecord], None]) -> None:
         self.run_id = run_id
         self.on_span = on_span
+        self.reasoning = Reasoning()
         self.parts: list[str] = []
         self.final_answer: str | None = None
         self.session_id: str | None = None
@@ -33,9 +35,13 @@ class _Output:
         self.terminal_error = ""
         self.pending: dict[str, tuple[str, dict[str, Any], str, float]] = {}
         self.tools: list[dict[str, Any]] = []
+        self.context: dict[str, int] = {}
+        self.usage: dict[str, int] = {}
+        self.model = ""
 
     def started(self, adapter, env, packet, transport, started_at, model=None, effort=None):
         self.requested_effort = effort
+        self.model = model or ""
         run_id, context = self.run_id, packet.compiled_context
         yield AgentEvent(
             run_id=run_id,
@@ -123,6 +129,12 @@ class _Output:
         return AgentEvent(run_id=self.run_id, event_type="tool.completed", step=1, payload=payload)
 
     def consume(self, item: NormalizedStreamEvent) -> list[AgentEvent]:
+        if item.kind == "reasoning" and item.text:
+            self.reasoning.append(item.text)
+        elif item.kind in {"tool_called", "tool_completed", "error"} or (
+            item.kind == "delta" and item.text
+        ):
+            self.reasoning.finish()
         if item.kind == "session":
             self.session_id = item.session_id or self.session_id
         elif item.kind == "error":
@@ -139,7 +151,7 @@ class _Output:
             ]
         elif item.kind in {"delta", "reasoning"} and item.text:
             text = item.text
-            if item.final:
+            if item.final and item.kind == "delta":
                 self.final_answer = text
                 streamed = "".join(self.parts)
                 if streamed.rstrip().endswith(text.rstrip()):
@@ -161,6 +173,26 @@ class _Output:
                     },
                 )
             ]
+        elif item.kind == "context_usage":
+            if item.usage:
+                self.usage.update(item.usage)
+            if item.context_tokens and item.context_window:
+                prev = (self.context.get("context_tokens"), self.context.get("context_window"))
+                nxt = (item.context_tokens, item.context_window)
+                self.context["context_tokens"], self.context["context_window"] = nxt
+                if nxt != prev:
+                    return [
+                        AgentEvent(
+                            run_id=self.run_id,
+                            event_type="coding.context_usage",
+                            step=1,
+                            payload={
+                                "context_tokens": item.context_tokens,
+                                "context_window": item.context_window,
+                            },
+                        )
+                    ]
+            return []
         elif item.kind in {"tool_called", "tool_completed"}:
             call_id = item.call_id
             if not call_id and item.kind == "tool_completed":
@@ -222,8 +254,11 @@ class _Output:
             )
         )
 
+        self.reasoning.finish()
         summary = {
             **diff,
+            "reasoning_text": self.reasoning.text,
+            "reasoning_duration_ms": self.reasoning.duration_ms,
             "requested_effort": self.requested_effort,
             "resolved_effort": None,
             "coding_agent": adapter.id,
@@ -237,27 +272,32 @@ class _Output:
             "execution_location": "worktree" if env.checkout_id else "direct",
             "drift_report": None if env.checkout_id else drift_report,
         }
+        if self.context:
+            summary["packet_budget"].update(self.context)
         if codex is not None:
             summary.update(
                 reasoning_effort=codex.reasoning_effort,
                 resolved_effort=codex.resolved_effort,
                 turn_id=codex.turn_id, resolved_model=codex.model, accepted_inputs=codex.accepted
             )
-        usage = {}
+        usage = dict(self.usage)
         if claude is not None:
             if claude.fallback:
                 summary.update(control_fallback=claude.fallback)
             else:
-                usage = claude.usage
+                usage.update(claude.usage)
                 summary.update(
                     reasoning_effort=claude.reasoning_effort,
                     resolved_effort=claude.resolved_effort,
                     turn_id=claude.turn_id,
                     resolved_model=claude.model,
                     accepted_inputs=claude.accepted,
-                    usage=usage,
                 )
                 summary["packet_budget"].update(claude.context)
+        if usage:
+            summary["usage"] = usage
+        if self.model:
+            summary.setdefault("resolved_model", self.model)
         if env.checkout_id:
             summary["candidate_drift"] = drift_report
             summary["candidate_impact"] = (drift_report or {}).get("impact", {})

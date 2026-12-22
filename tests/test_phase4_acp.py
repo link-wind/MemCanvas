@@ -10,6 +10,7 @@ from contextlib import aclosing
 from pathlib import Path
 
 import pytest
+from coding_process_checks import pid_is_running
 from memcanvas.domain.errors import InvalidReferenceError
 from memcanvas.engine.repo_sync import bind_workspace_repo, init_canvas_from_repo
 from memcanvas.runtime import AgentEvent
@@ -116,11 +117,15 @@ send(id=1, result={"protocolVersion": 1})
 req = receive()
 params = {"cwd": str(Path.cwd()), "mcpServers": []}
 session = "new-session"
+if scenario in {"auth-load", "auth-new"}:
+    assert req["method"] == ("session/load" if scenario == "auth-load" else "session/new")
+    send(id=req["id"], error={"code": -32000, "message": "Login needed"})
+    time.sleep(60)
 if scenario in {"resume", "resume-fallback", "resume-with-result"}:
     assert (req["method"], req["id"]) == ("session/load", 2)
     assert req["params"] == {"sessionId": "previous-session", **params}
     if scenario == "resume-fallback":
-        send(id=2, error={"code": -32000, "message": "Session unavailable"})
+        send(id=2, error={"code": -32001, "message": "Session unavailable"})
         req = receive()
     elif scenario == "resume-with-result":
         session = "loaded-session"
@@ -130,7 +135,29 @@ if scenario in {"resume", "resume-fallback", "resume-with-result"}:
         send(id=2, result=None)
 if session == "new-session":
     assert (req["method"], req["id"], req["params"]) == ("session/new", 3, params)
-    send(id=3, result={"sessionId": session})
+    if scenario in {"config", "fallback"}:
+        if scenario == "config":
+            send(id=3, result=dict(sessionId=session, configOptions=[
+                dict(id="model",currentValue="other",options=[dict(options=[
+                    dict(value="family:low"),dict(value="family:high")])]),
+                dict(id="thought_level",currentValue="low",options=["low"])]))
+            req = receive()
+            assert req["method"] == "session/set_config_option"
+            assert req["params"] == dict(sessionId=session, configId="model", value="family:high")
+        else:
+            send(id=3, result=dict(sessionId=session, models=dict(currentModelId="other",
+                availableModels=[dict(modelId="family-low"),dict(modelId="family-high")])))
+            req = receive()
+            assert req["method"] == "session/set_model"
+            assert req["params"] == dict(sessionId=session, modelId="family-high")
+        send(id=req["id"], result=dict(configOptions=[
+            dict(id="thought_level", currentValue="low",options=["low","high"])]))
+        req = receive()
+        assert req["method"] == "session/set_config_option"
+        assert req["params"] == dict(sessionId=session, configId="thought_level", value="high")
+        send(id=req["id"], result={})
+    else:
+        send(id=3, result={"sessionId": session})
 
 req = receive()
 assert req["method"] == "session/prompt" and req["params"]["sessionId"] == session
@@ -187,6 +214,7 @@ def _run_acp(
     mode: PermissionMode = "ask",
     resume: str | None = None,
     cancel: bool = False,
+    model: str | None = None,
 ) -> list[AgentEvent]:
     async def run() -> list[AgentEvent]:
         directory = repo.parent / "workspace"
@@ -210,6 +238,8 @@ def _run_acp(
                 on_span=lambda span: None,
                 external_session_id=resume,
                 transport="acp",
+                model=model,
+                reasoning_effort="high" if model else None,
                 acp_prompt="更新 source.py",
                 permission_mode=mode,
             )
@@ -331,26 +361,40 @@ def test_acp_cancel_notifies_server_and_terminates_group(
     group, child = json.loads((repo / "pids.json").read_text(encoding="utf-8"))
     assert group not in _PROCESS_GROUPS
     for pid in (group, child):
-        state = subprocess.run(
-            ["ps", "-p", str(pid), "-o", "stat="],
-            text=True,
-            capture_output=True,
-            check=False,
-            timeout=5,
-        ).stdout.strip()
-        assert not state or state.startswith("Z")
+        assert not pid_is_running(pid)
 
 
 def test_acp_transport_resolution_and_command(repo: Path, acp_adapter: AntigravityAdapter) -> None:
-    assert resolve_coding_transport(acp_adapter) == "stream-json"
+    assert resolve_coding_transport(acp_adapter) == "acp"
+    assert resolve_coding_transport(acp_adapter, "stream-json") == "stream-json"
     assert resolve_coding_transport(acp_adapter, "acp") == "acp"
     with pytest.raises(InvalidReferenceError, match="Codex CLI does not support ACP transport"):
         resolve_coding_transport(CodexAdapter(), "acp")
     with pytest.raises(InvalidReferenceError, match="does not support ACP"):
         CodexAdapter().build_acp_command(repo)
     command = [acp_adapter.cli_override, "acp", "--stdio"]
+    assert acp_adapter.build_acp_command(repo, permission_mode="read-only", model="family") == [
+        *command,
+        "--sandbox",
+    ]
     assert acp_adapter.build_acp_command(repo) == [*command, "--sandbox"]
     assert acp_adapter.build_acp_command(repo, permission_mode="auto") == command
     assert acp_adapter.build_acp_command(
         repo, permission_mode="auto", allow_dangerous_auto=True
     ) == [*command, "--dangerously-skip-permissions"]
+
+
+@pytest.mark.parametrize("scenario", ["config", "fallback", "unadvertised"])
+def test_acp_model_before_effort(repo, acp_adapter, monkeypatch, scenario):
+    monkeypatch.setenv("MEMCANVAS_TEST_ACP_SCENARIO", scenario)
+    terminal = _run_acp(repo, acp_adapter, model="family")[-1]
+    assert terminal.event_type == "run.completed", terminal.payload
+
+
+@pytest.mark.parametrize("scenario", ["auth-load", "auth-new"])
+def test_acp_authentication_stops_before_retry(repo, acp_adapter, monkeypatch, scenario):
+    monkeypatch.setenv("MEMCANVAS_TEST_ACP_SCENARIO", scenario)
+    resume = "previous-session" if scenario == "auth-load" else None
+    terminal = _run_acp(repo, acp_adapter, resume=resume)[-1]
+    assert terminal.event_type == "run.failed"
+    assert "agy login" in terminal.payload["error"]

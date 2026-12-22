@@ -1,16 +1,14 @@
-import { Ellipsis, Plus, SlidersHorizontal } from "lucide-react";
+import { Ellipsis, Plus, SlidersHorizontal, X } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { CodingPermissionMode, CodingTransport, ExecutionLocation } from "../../../api/types";
-import { SelectMenu } from "../../../components/ui";
+import type { CodingPermissionMode } from "../../../api/types";
+import { Tooltip } from "../../../components/ui";
 import { useAgentThreadsStore } from "../../../stores/useAgentThreadsStore";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
-import { AgentModelPopover, type ModelProps } from "./AgentModelPopover";
+import { ComposerPopover } from "./ComposerPopover";
 import { ContextUsagePopover } from "./ContextUsagePopover";
-import { EffortPopover } from "./EffortPopover";
+import { ModelEffortSwitcher, type ModelProps } from "./ModelEffortSwitcher";
 import { PermissionPopover } from "./PermissionPopover";
-import { useAgentCatalogEntry } from "./useCatalogCache";
 import type { Picker } from "./usePickerFocusReturn";
-import { resolveModel } from "../../modelCatalog";
 
 export interface ToolbarOptions extends ModelProps {
   permissions: CodingPermissionMode[];
@@ -18,23 +16,64 @@ export interface ToolbarOptions extends ModelProps {
   onPermission: (mode: CodingPermissionMode) => void;
 }
 
-// Reserve readable model space before collapsing secondary controls into overflow.
-function layout(width: number, permissions: boolean, hasEffort: boolean) {
-  const compact = width < 520;
-  const hidden = new Set<string>();
-  const controls = [
-    { id: "usage", priority: 0, width: 32 },
-    ...(hasEffort ? [{ id: "effort", priority: 4, width: 72 }] : []),
-    ...(permissions ? [{ id: "permission", priority: 5, width: 52 }] : []),
-    { id: "reference", priority: 6, width: 36 },
-  ];
-  let required = 308 + controls.reduce((acc, c) => acc + c.width, 0);
-  for (const control of controls.sort((a, b) => a.priority - b.priority)) {
-    if (!compact || width >= required) break;
-    hidden.add(control.id);
-    required -= control.width;
-  }
-  return { compact, hidden };
+// Keep measuring intrinsic widths after collapse so hiding a control cannot
+// make the bar oscillate between the two layouts.
+function useToolbarLayout() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [priority, setPriority] = useState(0);
+  const [tight, setTight] = useState(false);
+  const [usage, setUsage] = useState(false);
+  useLayoutEffect(() => {
+    const bar = ref.current;
+    if (!bar || typeof ResizeObserver === "undefined") return;
+    function measure() {
+      if (!bar?.clientWidth) return;
+      const items = Array.from(bar.children).filter(
+        (el): el is HTMLElement => el instanceof HTMLElement && !el.matches(".mc-more") && !!el.offsetWidth,
+      );
+      setUsage(items.some((item) => item.matches(".mc-usage")));
+      const style = getComputedStyle(bar);
+      const gap = parseFloat(style.columnGap) || 0;
+      // Compact spacing is independent of whether any controls need to move.
+      setTight(style.getPropertyValue("--chat-compact").trim() === "1");
+      const label = bar.querySelector<HTMLElement>(".mc-model span");
+      const natural =
+        items.reduce((sum, item) => sum + item.offsetWidth + gap, -gap) +
+        (label ? label.scrollWidth - label.offsetWidth : 0);
+      if (natural <= bar.clientWidth) {
+        setPriority(0);
+        return;
+      }
+      // A collapsed label frees room for the overflow trigger. Hide usage
+      // first, then mode and policy only if the remaining row still cannot fit.
+      let needed = natural - (label?.scrollWidth ?? 0) + (items[0]?.offsetWidth ?? 0) + gap;
+      let next = 1;
+      for (const [index, selector] of [".mc-usage", ".mc-mode", ".mc-policy"].entries()) {
+        const control = items.find((item) => item.matches(selector));
+        if (!control) continue;
+        next = index + 2;
+        needed -= control.offsetWidth + gap;
+        if (needed <= bar.clientWidth) break;
+      }
+      setPriority(next);
+    }
+    const observer = new ResizeObserver(measure);
+    function observe() {
+      if (!bar) return;
+      observer.disconnect();
+      observer.observe(bar);
+      for (const el of bar.children) observer.observe(el);
+      measure();
+    }
+    const mutations = new MutationObserver(observe);
+    mutations.observe(bar, { childList: true, characterData: true, subtree: true });
+    observe();
+    return () => {
+      mutations.disconnect();
+      observer.disconnect();
+    };
+  }, []);
+  return { ref, priority, usage, tight };
 }
 
 export function ComposerToolbar({
@@ -46,154 +85,88 @@ export function ComposerToolbar({
   picker: Picker;
   children: ReactNode;
 }) {
-  const { zh, sessionId, permissions, permission, onPermission, executor, running, supportsModel, model } =
-    options;
+  const { zh, sessionId, permissions, permission, onPermission, executor, running } = options;
   const agent = useWorkspaceStore((s) => s.codingAgents.find((a) => a.id === executor));
-  const entry = useAgentCatalogEntry(executor);
-  const selected = resolveModel(entry, model);
-  const hasEffort = supportsModel && Boolean(selected?.efforts.length);
-
-  const ref = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(720);
-  useLayoutEffect(() => {
-    if (!ref.current || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(([entryItem]) => {
-      if (entryItem.contentRect.width > 0) setWidth(entryItem.contentRect.width);
-    });
-    observer.observe(ref.current);
-    return () => observer.disconnect();
-  }, []);
-
-  const { compact, hidden } = layout(width, !!permissions.length, hasEffort);
+  const prompt = useAgentThreadsStore((s) => s.draftsBySession[sessionId] ?? "");
+  const mode = prompt.match(/^\/(plan|goal)\s+/i);
+  const { ref, priority, usage, tight } = useToolbarLayout();
   const more = picker.panel === "more";
   const reference = zh ? "引用文件或节点" : "Reference a file or node";
-  const add = (
+  const chip = mode && (
     <button
+      className="chat-secondary mc-mode"
       type="button"
-      className="chat-secondary"
-      aria-label={reference}
-      title={reference}
-      data-priority="6"
       onMouseDown={(e) => e.preventDefault()}
-      onClick={() => picker.open("reference")}
+      onClick={() => {
+        useAgentThreadsStore.getState().setDraft(sessionId, prompt.slice(mode[0].length));
+        picker.close();
+      }}
     >
-      <Plus size={17} />
-      {hidden.has("reference") && reference}
+      {mode[1].toLowerCase() === "plan" ? "Plan" : "Goal"} <X size={12} />
     </button>
   );
-  const permissionMenu = !!permissions.length && (
-    <PermissionPopover
-      zh={zh}
-      picker={picker}
-      permission={permission}
-      permissions={permissions}
-      select={onPermission}
-      agent={agent?.name ?? executor}
-      notes={agent?.permission_notes}
-      running={running}
-      hidden={hidden.has("permission")}
-    />
-  );
-  const effortMenu = (
-    <EffortPopover
-      zh={zh}
-      executor={executor}
-      model={model}
-      reasoning_effort={options.reasoning_effort}
-      supportsModel={supportsModel}
-      changing={options.changing}
-      hidden={hidden.has("effort")}
-      picker={picker}
-      save={options.save}
-    />
-  );
-  const usage = (
-    <ContextUsagePopover
-      sessionId={sessionId}
-      zh={zh}
-      picker={picker}
-      hidden={hidden.has("usage")}
-    />
-  );
 
   return (
-    <div ref={ref} className="chat-bar" data-compact={compact}>
-      {!hidden.has("reference") && add}
-      {!hidden.has("permission") && permissionMenu}
-      <button
-        type="button"
-        className="chat-secondary"
-        aria-label={zh ? "更多选项" : "More options"}
-        aria-expanded={more}
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={() => (more ? picker.close() : picker.open("more"))}
-      >
-        <Ellipsis size={17} />
-      </button>
-      <div className={more ? "mc-float mc-overflow" : "contents"}>
-        {hidden.has("reference") && more && add}
-        {hidden.has("permission") && permissionMenu}
-        {hidden.has("effort") && effortMenu}
-        {hidden.has("usage") && usage}
-        {more && (
+    <div ref={ref} className="chat-bar" data-compact={tight || priority > 0} data-collapse={priority}>
+      <Tooltip content={reference}>
+        <button
+          type="button"
+          className="chat-secondary"
+          aria-label={reference}
+          aria-expanded={picker.panel === "reference"}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => (picker.panel === "reference" ? picker.close() : picker.open("reference"))}
+        >
+          <Plus size={17} />
+        </button>
+      </Tooltip>
+      {!!permissions.length && (
+        <PermissionPopover
+          zh={zh}
+          picker={picker}
+          permission={permission}
+          permissions={permissions}
+          select={onPermission}
+          agent={agent?.name ?? executor}
+          notes={agent?.permission_notes}
+          running={running}
+        />
+      )}
+      {chip}
+      {priority > 1 && (
+        <button
+          type="button"
+          className="chat-secondary mc-more"
+          aria-label={zh ? "更多选项" : "More options"}
+          aria-expanded={more}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => (more ? picker.close() : picker.open("more"))}
+        >
+          <Ellipsis size={17} />
+        </button>
+      )}
+      {more && (
+        <ComposerPopover picker={picker} className="mc-overflow" align="start">
+          {priority >= 4 && !!permissions.length && (
+            <button type="button" className="chat-secondary" onClick={() => picker.open("permission")}>
+              {zh ? "权限" : "Permission"}
+            </button>
+          )}
+          {priority >= 3 && chip}
+          {usage && (
+            <button type="button" className="chat-secondary" onClick={() => picker.open("usage")}>
+              {zh ? "上下文用量" : "Context usage"}
+            </button>
+          )}
           <button type="button" className="chat-secondary" onClick={() => picker.open("runtime")}>
-            <SlidersHorizontal size={15} aria-hidden="true" />
+            <SlidersHorizontal size={15} />
             {zh ? "会话运行设置…" : "Session runtime settings…"}
           </button>
-        )}
-      </div>
-      {picker.panel === "runtime" && <RuntimeSettings {...options} />}
-      <AgentModelPopover {...options} picker={picker} />
-      {!hidden.has("effort") && effortMenu}
-      {!hidden.has("usage") && usage}
+        </ComposerPopover>
+      )}
+      <ModelEffortSwitcher {...options} picker={picker} />
+      <ContextUsagePopover sessionId={sessionId} executor={executor} model={options.model} zh={zh} picker={picker} />
       {children}
-    </div>
-  );
-}
-
-function RuntimeSettings({ sessionId, executor, zh, running }: ModelProps) {
-  const agent = useWorkspaceStore(s => s.codingAgents.find(a => a.id === executor));
-  const git = useWorkspaceStore(s => s.repoStatus?.is_git_repo);
-  const draft = useAgentThreadsStore(s => s.composerBySession[sessionId]);
-  const configure = useAgentThreadsStore(s => s.configure);
-  const transport = zh ? "协议" : "Transport";
-  const location = zh ? "执行位置" : "Execution location";
-  const auto = { value: "auto", label: zh ? "自动" : "Auto" } as const;
-  const protocols: { value: CodingTransport; label: string }[] = [auto];
-  if (agent?.supports_app_server) protocols.push({ value: "app-server", label: "App Server" });
-  if (agent?.supports_stream_json || agent?.supports_app_server) {
-    protocols.push({ value: "stream-json", label: agent.supports_app_server ? "exec" : "stream-json" });
-  }
-  if (agent?.supports_acp) protocols.push({ value: "acp", label: "ACP" });
-
-  return (
-    <div className="mc-float mc-runtime">
-      <strong>{zh ? "会话运行设置" : "Session runtime settings"}</strong>
-      {running && <p>{zh ? "下一回合生效" : "Applies next turn"}</p>}
-      {(agent?.supports_acp || agent?.supports_app_server) && (
-        <div>
-          {transport}
-          <SelectMenu<CodingTransport> ariaLabel={transport} placement="top" size="xs"
-            options={protocols} value={draft?.transport ?? "auto"}
-            onSelect={value => configure(sessionId, { transport: value })} />
-        </div>
-      )}
-      {git && (
-        <div>
-          {location}
-          <SelectMenu<ExecutionLocation | "auto"> ariaLabel={location} placement="top" size="xs"
-            options={[
-              auto,
-              { value: "direct", label: zh ? "本机工作区" : "Local workspace" },
-              { value: "worktree", label: zh ? "隔离工作树" : "Isolated worktree" },
-            ]} value={draft?.location ?? "auto"}
-            onSelect={value => configure(sessionId, { location: value === "auto" ? undefined : value })} />
-        </div>
-      )}
-      <button type="button" className="chat-secondary" autoFocus
-        onClick={() => configure(sessionId, { location: undefined, transport: "auto" })}>
-        {zh ? "恢复自动" : "Reset to auto"}
-      </button>
     </div>
   );
 }

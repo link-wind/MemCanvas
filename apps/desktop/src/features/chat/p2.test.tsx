@@ -174,7 +174,7 @@ it("cancels inline edits and removes attached chips without modifying the typed 
   click(/带入输入框/);
   click("orders.py:9 ×");
   expect(notes()).toEqual([]);
-  expect(screen.getByLabelText("任务描述")).toHaveValue("我的草稿");
+  expect(screen.getByLabelText("任务描述")).toHaveTextContent("我的草稿");
 });
 
 it("attaches only this session's notes and clears accepted IDs without losing newer text", async () => {
@@ -195,7 +195,7 @@ it("attaches only this session's notes and clears accepted IDs without losing ne
     accept();
   });
   expect(notes()).toEqual([]);
-  expect(screen.getByLabelText("任务描述")).toHaveValue("新输入");
+  expect(screen.getByLabelText("任务描述")).toHaveTextContent("新输入");
   expect(threads.getState().notesBySession.elsewhere).toHaveLength(1);
 });
 

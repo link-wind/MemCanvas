@@ -6,6 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, computed_field, field_validator
 
+from ..antigravity_models import LEVELS, variant
 from ..driver import CodingAgentId
 from ..events import _object
 
@@ -99,19 +100,86 @@ def _legacy(models):
             )
 
 
+def _antigravity(models):
+    groups = {}
+    for key in models:
+        if parts := variant(key):
+            family, separator, level = parts
+            if separator == ":" or family not in models:
+                groups.setdefault((family, separator), {})[level] = key
+    families = {}
+    members = {}
+    # Process gateway variants last so their advertised levels take precedence.
+    for (family, _separator), variants in sorted(
+        groups.items(), key=lambda pair: pair[0][1] == ":"
+    ):
+        if len(variants) < 2:
+            continue
+        members.update(dict.fromkeys(variants.values(), family))
+        level, first = next(iter(variants.items()))
+        base = models.get(family) or models[first]
+        label = base.label
+        if family not in models:
+            suffix = "extra high|xhigh" if level == "xhigh" else level
+            label = re.sub(rf"\s*(?:\((?:{suffix})\)|[-:\s](?:{suffix}))$", "", label, flags=re.I)
+        levels = [v for v in LEVELS if v in variants]
+        families[family] = base.model_copy(
+            update={
+                "id": family,
+                "label": label.strip() or family,
+                "effort_options": [EffortOption(value=v) for v in levels],
+                "default_effort": "high"
+                if "high" in levels
+                else "medium"
+                if "medium" in levels
+                else levels[0],
+                "is_default": base.is_default
+                or any(models[k].is_default for k in variants.values()),
+            }
+        )
+    result = {}
+    for key, item in models.items():
+        key = members.get(key, key)
+        result[key] = families.get(key, item)
+    return result
+
+
 def _claude(models):
+    def priority(item):
+        return (not item.is_default, {"opus": 0, "sonnet": 1, "haiku": 2}.get(item.id, 3))
+
     default = models.pop("default", None)
     target = default and default.resolved_model
     if target and target != "default":
-        selected = models.get(target) or next(
-            (m for m in models.values() if m.resolved_model == target), None
+        selected = models.get(target) or min(
+            (m for m in models.values() if m.resolved_model == target), key=priority, default=None
         )
         if not selected:
             selected = models[target] = default.model_copy(update={"id": target, "label": target})
         for item in models.values():
             item.is_default = item is selected
-    for item in models.values():
+    seen = {}
+    for item in sorted(models.values(), key=priority):
         item.label = re.sub(r"^Claude (?=[a-z]+ \d)", "", item.label, flags=re.I)
+        if re.fullmatch("[a-zA-Z]+", item.label):
+            family = item.label
+            version = re.match(rf"^{family} (\d+\.\d+)\b", item.description or "", re.I)
+            slug = re.match(
+                rf"^claude-{family}-(\d+)-(\d{{1,2}})\b", item.resolved_model or "", re.I
+            )
+            if version:
+                item.label += f" {version[1]}"
+            elif slug:
+                item.label += f" {slug[1]}.{slug[2]}"
+        if item.resolved_model:
+            winner = seen.setdefault((item.label, item.resolved_model), item)
+            if winner is not item:
+                if not winner.efforts and item.efforts:
+                    winner.effort_options, winner.default_effort = (
+                        item.effort_options,
+                        item.default_effort,
+                    )
+                del models[item.id]
     labels = Counter(m.label for m in models.values())
     for item in models.values():
         if labels[item.label] > 1:
@@ -164,9 +232,10 @@ def parse_models(frame: dict, agent: str | None = None) -> list[AgentModelOption
         )
         if not key or row.get("hidden") or row.get("disabled"):
             continue
-        levels = row.get("supportedReasoningEfforts", row.get("supportedEffortLevels", efforts))
+        row_efforts = efforts if agent != "agy" or key == current else []
+        levels = row.get("supportedReasoningEfforts", row.get("supportedEffortLevels", row_efforts))
         values = {}
-        if agent not in ("agy", "gemini") and row.get("supportsEffort") is not False:
+        if row.get("supportsEffort") is not False:
             for item in _rows(levels):
                 level = _string(item.get("reasoningEffort"), item.get("value"), item.get("id"))
                 if level and level != "default":
@@ -178,7 +247,7 @@ def parse_models(frame: dict, agent: str | None = None) -> list[AgentModelOption
             row.get("defaultReasoningEffort"),
             row.get("defaultEffort"),
             row.get("defaultEffortLevel"),
-            default,
+            default if agent != "agy" or key == current else None,
         )
         models[key] = AgentModelOption(
             id=key,
@@ -189,6 +258,8 @@ def parse_models(frame: dict, agent: str | None = None) -> list[AgentModelOption
             resolved_model=_string(row.get("resolvedModel"), row.get("resolved_model")),
             default_effort=selected if selected in values else None,
         )
+    if agent == "agy":
+        models = _antigravity(models)
     if agent == "claude":
         _claude(models)
     if agent == "codex":

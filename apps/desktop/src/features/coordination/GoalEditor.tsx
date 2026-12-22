@@ -137,7 +137,7 @@ export function GoalEditor(model: NonNullable<ReturnType<typeof useTaskActions>>
               <label className="coord-inline-field coord-model-field">
                 <span>{t("起草模型", "Draft model")}</span>
                 <input className="coord-input" disabled={!!busy} value={draftModel}
-                  placeholder={t("使用 CLI 默认模型", "CLI default model")}
+                  placeholder={t("自动选择模型", "Auto-select model")}
                   onChange={e => { setDraftModel(e.target.value); setPreview(null); }} />
               </label>
               {!canDraft && <button type="button" className="coord-btn"

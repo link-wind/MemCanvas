@@ -51,13 +51,24 @@ if "--input-format" in args and "stream-json" in args:
             if subtype in ("list_models", "get_settings"):
                 body = {"applied": {"model": "sonnet", "effort": "medium"}}
                 if subtype == "list_models":
-                    body = {"models": [
-                        {"value": "sonnet", "displayName": "Claude Sonnet", "isDefault": True,
-                         "resolvedModel": "claude-sonnet-4-6", "supportedEffortLevels": ["medium", "high"]},
-                        {"value": "opus", "displayName": "Claude Opus", "resolvedModel": "claude-opus-5-5",
-                         "supportedEffortLevels": ["medium", "high", "max"]},
-                        {"value": "claude-opus-5-5", "displayName": "Claude Opus"},
-                    ]}
+                    body = {
+                        "models": [
+                            {
+                                "value": "sonnet",
+                                "displayName": "Claude Sonnet",
+                                "isDefault": True,
+                                "resolvedModel": "claude-sonnet-4-6",
+                                "supportedEffortLevels": ["medium", "high"],
+                            },
+                            {
+                                "value": "opus",
+                                "displayName": "Claude Opus",
+                                "resolvedModel": "claude-opus-5-5",
+                                "supportedEffortLevels": ["medium", "high", "max"],
+                            },
+                            {"value": "claude-opus-5-5", "displayName": "Claude Opus"},
+                        ]
+                    }
                 emit({"type": "control_response", "response": {
                     "subtype": "success", "request_id": msg["request_id"], "response": body,
                 }})
@@ -97,11 +108,19 @@ if "--input-format" in args and "stream-json" in args:
                 sys.exit(0)
         elif msg.get("type") == "user":
             content = (msg.get("message") or {}).get("content") or ""
+            if "PHASE3_REVIEW" in content:
+                from phase3_prompts import claude_prompts
+
+                claude_prompts(emit)
             if "ORCA_MIX" in content and "--permission-mode" in args:
                 pm = _arg("--permission-mode")
                 if pm in ("acceptEdits", "bypassPermissions"):
-                    Path("claude_mix.txt").write_text(f"model={model} effort={effort}\n", encoding="utf-8")
-            answer = f"Claude 完成 · model={model} · effort={effort} · {content.splitlines()[-1][:40]}"
+                    Path("claude_mix.txt").write_text(
+                        f"model={model} effort={effort}\n", encoding="utf-8"
+                    )
+            answer = (
+                f"Claude 完成 · model={model} · effort={effort} · {content.splitlines()[-1][:40]}"
+            )
             emit({
                 "type": "assistant",
                 "session_id": session_id,
@@ -120,4 +139,12 @@ if "--input-format" in args and "stream-json" in args:
 else:
     prompt = sys.stdin.read().strip()
     answer = f"Claude 单向完成 · model={model} · effort={effort}"
-    emit({"type": "result", "subtype": "success", "is_error": False, "session_id": session_id, "result": answer})
+    emit(
+        {
+            "type": "result",
+            "subtype": "success",
+            "is_error": False,
+            "session_id": session_id,
+            "result": answer,
+        }
+    )

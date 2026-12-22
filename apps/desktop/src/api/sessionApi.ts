@@ -1,5 +1,5 @@
 import type {
-  ComposerAttachment, QueueCreate, QueueDelivery, QueuedTurnItem, QueuePatch, RunLaunch,
+  ForkRequest, RewindRequest, RewindResult, ComposerAttachmentRef, QueueReorder, ComposerSkill, ComposerAttachment, QueueCreate, QueueDelivery, QueuedTurnItem, QueuePatch, RunLaunch,
   RuntimeEvent, SendNow, SessionCreate, SteerReceipt,
 } from "./schema.generated";
 import type {
@@ -9,6 +9,10 @@ import type {
 import { type Transport } from "./transport";
 
 export function sessionApi(http: Transport) {
+  function getSkills(canvasId: string): Promise<ComposerSkill[]> {
+    return http.request(`/api/canvases/${encodeURIComponent(canvasId)}/skills`);
+  }
+
   function listSessions(canvasId: string, includeArchived = false): Promise<AgentSession[]> {
     return http.request(`/api/canvases/${encodeURIComponent(canvasId)}/sessions?include_archived=${includeArchived}`);
   }
@@ -16,6 +20,18 @@ export function sessionApi(http: Transport) {
   function createSession(canvasId: string, data: Partial<AgentSession> | SessionCreate): Promise<AgentSession> {
     return http.request(`/api/canvases/${encodeURIComponent(canvasId)}/sessions`, {
       method: "POST", body: JSON.stringify(data),
+    });
+  }
+
+  function forkSession(id: string, runId?: string): Promise<AgentSession> {
+    return http.request(`/api/agent/sessions/${encodeURIComponent(id)}/fork`, {
+      method: "POST", body: JSON.stringify({ run_id: runId } satisfies ForkRequest),
+    });
+  }
+
+  function rewindSession(id: string, runId: string): Promise<RewindResult> {
+    return http.request(`/api/agent/sessions/${encodeURIComponent(id)}/rewind`, {
+      method: "POST", body: JSON.stringify({ run_id: runId } satisfies RewindRequest),
     });
   }
 
@@ -136,6 +152,12 @@ export function sessionApi(http: Transport) {
     });
   }
 
+  function reorderQueuedTurns(sessionId: string, body: QueueReorder) {
+    return http.request<QueuedTurnItem[]>(queuePath(sessionId) + "/reorder", {
+      method: "POST", body: JSON.stringify(body),
+    });
+  }
+
   function editQueuedTurn(sessionId: string, itemId: string, body: QueuePatch) {
     return http.request<QueuedTurnItem>(queuePath(sessionId, itemId), {
       method: "PATCH", body: JSON.stringify(body),
@@ -190,6 +212,7 @@ export function sessionApi(http: Transport) {
     runId: string,
     payload: {
       question_id: string;
+      attachments?: ComposerAttachmentRef[];
       answers: Array<{ question: string; selected: string[]; other_text?: string }>;
       skipped?: boolean;
     }
@@ -291,11 +314,11 @@ export function sessionApi(http: Transport) {
   }
 
   return {
-    listSessions, createSession, updateSession, launchRun, getAgentRun, getAgentInbox, streamRunEvents,
+    forkSession, rewindSession, getSkills, listSessions, createSession, updateSession, launchRun, getAgentRun, getAgentInbox, streamRunEvents,
     streamCodingAgent, listAgentRuns, uploadComposerAttachment, deleteComposerAttachment,
     composerAttachmentUrl, fetchComposerAttachmentBlobUrl, steerTurn, steerCodex: steerTurn,
     cancelAgentRun, approveAgentTool,
-    listQueuedTurns, enqueueTurn, editQueuedTurn, deleteQueuedTurn, sendQueuedTurnNow,
+    listQueuedTurns, reorderQueuedTurns, enqueueTurn, editQueuedTurn, deleteQueuedTurn, sendQueuedTurnNow,
     answerAgentQuestion, connectEvents,
   };
 }

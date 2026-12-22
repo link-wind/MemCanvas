@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 SCHEMA_VERSION = 2
-PROBE_VERSION = 1
+PROBE_VERSION = 2
 
 _OS = {
     "PATH",
@@ -59,7 +59,15 @@ _PROVIDER = {
         "GOOGLE_GENAI_USE_VERTEXAI",
         "GOOGLE_GEMINI_BASE_URL",
     },
-    "agy": {"ANTIGRAVITY_HOME", "ANTIGRAVITY_API_KEY", "ANTIGRAVITY_BASE_URL", "AGY_HOME"},
+    "agy": {
+        "GEMINI_HOME",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "ANTIGRAVITY_HOME",
+        "ANTIGRAVITY_API_KEY",
+        "ANTIGRAVITY_BASE_URL",
+        "AGY_HOME",
+    },
 }
 
 
@@ -92,7 +100,7 @@ _AUTH = {
     "codex": ("CODEX_API_KEY", "OPENAI_API_KEY"),
     "claude": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"),
     "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
-    "agy": ("ANTIGRAVITY_API_KEY",),
+    "agy": ("ANTIGRAVITY_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"),
 }
 
 
@@ -175,6 +183,9 @@ def catalog_identity(driver, command=None):
     elif agent == "agy":
         root = Path(env.get("ANTIGRAVITY_HOME") or env.get("AGY_HOME") or home / ".antigravity")
         configs = [root / name for name in ("settings.json", "config.json", "config.toml")]
+        configs.extend(
+            [home / ".gemini/antigravity-cli/settings.json", home / ".gemini/config/config.json"]
+        )
         credentials = [root / "auth.json", root / "credentials.json"]
 
     auth = [_stat(path) for path in credentials]

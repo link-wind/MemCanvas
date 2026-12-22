@@ -21,16 +21,13 @@ from memcanvas.storage.run_repo import AgentSpanRecord
 from memcanvas.workspace import MemCanvasWorkspace
 
 from memcanvas_server.coding.acp import run_acp_session
-from memcanvas_server.coding.adapters import (
-    CodingAgentAdapter,
-    PermissionMode,
-)
 from memcanvas_server.coding.checkout import ExecutionEnv, collect_execution_diff
 from memcanvas_server.coding.codex_app_server import CodexAppServer
 from memcanvas_server.coding.packet import CodingTaskPacket
 
+from .adapters import CodingAgentAdapter, PermissionMode
 from .dialects.claude_session import ClaudeSession, UnsupportedControl
-from .events import _stderr_tail, _stream_json_output, _write_stdin
+from .events import _discard_stdout, _stderr_tail, _stream_json_output, _write_stdin
 from .output import _Output
 
 _PROCESS_GROUPS: set[int] = set()
@@ -171,6 +168,8 @@ async def stream_coding_run(
         reasoning_effort = None
     elif adapter.id == "codex" and transport == "stream-json":
         argv, reasoning_effort = adapter.exec_effort(argv, reasoning_effort)
+    elif adapter.id == "agy" and transport == "stream-json":
+        argv, reasoning_effort = adapter.exec_effort(argv, model, reasoning_effort)
     elif claude:
         reasoning_effort = claude.reasoning_effort = claude.supported_effort(reasoning_effort)
     for event in output.started(
@@ -254,16 +253,22 @@ async def stream_coding_run(
                 record_models=record_models,
                 auth_failure=auth_failure,
                 login_error=adapter.login_error,
+                model=model,
+                reasoning_effort=reasoning_effort,
                 attachments=list(attachments),
             )
         elif control:
             items = control.events(
-                process, packet.rendered_prompt, permission_mode, model, external_session_id,
+                process,
+                packet.rendered_prompt,
+                permission_mode,
+                model,
+                external_session_id,
                 attachments=list(attachments),
             )
         else:
             stdin_task = asyncio.create_task(_write_stdin(process.stdin, stdin_payload))
-            items = _stream_json_output(process, adapter, cancel_event)
+            items = _stream_json_output(process, adapter, cancel_event, auth_failure)
         try:
             async with aclosing(items):
                 async for item in items:
@@ -371,8 +376,3 @@ async def stream_coding_run(
         exit_code=exit_code,
         stderr_tail=stderr_tail,
     )
-
-
-async def _discard_stdout(reader: asyncio.StreamReader) -> None:
-    while await reader.read(65536):
-        pass

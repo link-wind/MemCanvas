@@ -1,3 +1,8 @@
+import { useAgentCatalogEntry } from "../../stores/useCatalogStore";
+import { rememberedModel, resolveModel } from "../modelCatalog";
+import { defaultEffort } from "../chat/composer/EffortSlider";
+import { deliver } from "../../stores/threadDelivery";
+import { composingDraft } from "../chat/composer/imeGuard";
 import { useContext, useEffect, useImperativeHandle, useState } from "react";
 import type { AgentSession, CodingPermissionMode } from "../../api/types";
 import { Button } from "../../components/ui";
@@ -9,10 +14,10 @@ import { codingRunOptions } from "../../stores/useInspectorStore";
 import { useModalStore } from "../../stores/useModalStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import { ComposerTrayStack } from "../chat/ComposerTrayStack";
-import type { ModelChoice } from "../chat/composer/AgentModelPopover";
+import type { ModelChoice } from "../chat/composer/ModelEffortSwitcher";
 import { ComposerCard } from "../chat/composer/ComposerCard";
 import {
-  EMPTY_ATTACHMENTS,
+  ready, EMPTY_ATTACHMENTS,
   EMPTY_MEMORY_REFS,
   serializeOutgoingPrompt,
   useComposerMediaStore,
@@ -31,8 +36,8 @@ export function ThreadComposer({
   parallel?: boolean;
   onStartPlanWithRefs?: (ids: string[], goal: string) => void;
 }) {
-  const { client, locale, codingAgents, repoStatus, preferredCodingAgent, discoveringCodingAgents } =
-    useWorkspaceStore();
+  const { client, locale, codingAgents, repoStatus, preferredCodingAgent, discoveringCodingAgents,
+    lastUsedAgent, lastUsedModels, lastUsedEfforts } = useWorkspaceStore();
   const session = useEntityEntry(useAgentThreadsStore, "sessionsById", initial.id) ?? initial;
   const zh = locale === "zh";
   const prompt = useAgentThreadsStore((s) => s.draftsBySession[session.id] ?? "");
@@ -43,7 +48,9 @@ export function ThreadComposer({
   const memoryRefs = useComposerMediaStore(
     (s) => s.memoryRefsBySession[session.id] ?? EMPTY_MEMORY_REFS,
   );
-  const outgoing = serializeOutgoingPrompt(prompt, notes, memoryRefs);
+  const replyTarget = useComposerMediaStore(s => s.replyBySession[session.id]);
+  const outgoing = serializeOutgoingPrompt(prompt, notes, memoryRefs, replyTarget);
+  const blocked = attachments.some(item => !ready(item));
   const hasDraft = !!outgoing.trim() || !!attachments.length;
   const runId = useEntityEntry(useAgentThreadsStore, "activeRunBySession", session.id);
   useEffect(() => {
@@ -55,20 +62,40 @@ export function ThreadComposer({
   const draft = useAgentThreadsStore((s) => s.composerBySession[session.id]);
   const transport = draft?.transport ?? "auto";
   const turn = useEntityField(useAgentThreadsStore, "runsById", runId, "codexTurn");
+  const [held, setHeld] = useState(false);
+  const canSteer = !!runId && !!turn?.can_steer;
+  useEffect(() => {
+    if (!canSteer) return;
+    const preview = (e: KeyboardEvent) => setHeld(e.metaKey || e.ctrlKey);
+    const reset = () => setHeld(false);
+    window.addEventListener("keydown", preview);
+    window.addEventListener("keyup", preview);
+    window.addEventListener("blur", reset);
+    return () => {
+      window.removeEventListener("keydown", preview);
+      window.removeEventListener("keyup", preview);
+      window.removeEventListener("blur", reset);
+      reset();
+    };
+  }, [canSteer]);
+
   const [posting, setPosting] = useState(false);
   const requested = draft?.permission ?? turn?.permission_mode ?? "read-only";
   // Older sessions keep their transcript. Pin the local agent only on an explicit choice or send.
-  const executor = session.executor === "builtin" ? preferredCodingAgent : session.executor;
-  const customModel = draft?.model ?? (session.executor === "builtin" ? "" : session.model);
+  const executor = session.executor === "builtin" ? lastUsedAgent ?? preferredCodingAgent : session.executor;
+  const catalogEntry = useAgentCatalogEntry(executor);
+  const chosen = draft?.model?.trim() || session.model?.trim() ||
+    rememberedModel(catalogEntry, lastUsedModels[executor]) || resolveModel(catalogEntry)?.id || "";
+  const resolvedModel = resolveModel(catalogEntry, chosen);
+  const rememberedEffort = lastUsedEfforts[executor];
   const setPermission = (permission: CodingPermissionMode) => threads.configure(session.id, { permission });
   const [changing, setChanging] = useState(false);
   const adapter = codingAgents.find((a) => a.id === executor);
-  const preferAcp = executor === "gemini" || (adapter?.supports_acp && !adapter.supports_stream_json);
-  const options = codingRunOptions(adapter, transport === "auto" && preferAcp ? "acp" : transport, requested);
+  const options = codingRunOptions(adapter, transport, requested);
   const git = !!repoStatus?.is_git_repo;
   const permissions = git
     ? options.permissions
-    : options.permissions.filter((p) => p === "read-only" && (executor === "codex" || executor === "claude"));
+    : options.permissions.filter((p) => p === "read-only");
   const permission = permissions.includes(requested) ? requested : permissions[0];
   const otherActive = useAgentThreadsStore((s) =>
     Object.keys(s.activeRunBySession).some(
@@ -78,12 +105,14 @@ export function ThreadComposer({
   const automatic = permission !== "read-only" && (parallel || otherActive) ? "worktree" : "direct";
   const location = git ? (draft?.location ?? automatic) : "direct";
   const supported = adapter?.available && !!permission;
-  const model = options.supportsModel ? customModel.trim() : "";
+  const model = options.supportsModel ? chosen : "";
   const reasoning_effort = options.supportsModel
-    ? (draft?.reasoning_effort !== undefined ? draft.reasoning_effort : (session.reasoning_effort ?? null))
+    ? draft?.reasoning_effort ?? (session.reasoning_effort?.trim() ||
+      (resolvedModel?.efforts.includes(rememberedEffort) ? rememberedEffort : defaultEffort(catalogEntry, resolvedModel)))
     : null;
-  const unavailable = !supported || readOnly || session.archived || posting || changing || (starting && !runId);
-  const disabled = !hasDraft || unavailable;
+  const unavailable = blocked || !supported || readOnly || session.archived || posting || changing || (starting && !runId);
+  const delivery = useAgentThreadsStore(s => s.deliveryBySession[session.id]);
+  const disabled = !hasDraft || unavailable || delivery?.status === "sending";
   const sender = useContext(NoteSender);
   useImperativeHandle(sender, () => (fileNotes) => send(fileNotes));
 
@@ -94,6 +123,7 @@ export function ThreadComposer({
     try {
       await threads.updateSession(session.id, choice);
       if (!current() || !useAgentThreadsStore.getState().sessionsById[session.id]) return false;
+      useWorkspaceStore.getState().rememberModelChoice(choice);
       threads.configure(session.id, {
         model: choice.model,
         reasoning_effort: choice.reasoning_effort,
@@ -141,7 +171,14 @@ export function ThreadComposer({
     if (sent.length) threads.editNotes(session.id, (prev) => withoutSent(prev, sent));
     if (consumeDraft) {
       useComposerMediaStore.getState().pushHistory(session.id, prompt);
-      useComposerMediaStore.getState().clearSession(session.id);
+      const media = useComposerMediaStore.getState();
+      if (replyTarget && media.replyBySession[session.id] === replyTarget) media.setReplyTarget(session.id);
+      if (composingDraft(session.id)) return;
+      if ((media.attachmentsBySession[session.id] ?? EMPTY_ATTACHMENTS) === attachments &&
+          (media.memoryRefsBySession[session.id] ?? EMPTY_MEMORY_REFS) === memoryRefs) {
+        media.clearAttachments(session.id);
+        media.clearMemoryRefs(session.id);
+      }
       if (useAgentThreadsStore.getState().draftsBySession[session.id] === prompt) {
         threads.setDraft(session.id, "");
       }
@@ -149,7 +186,7 @@ export function ThreadComposer({
   }
 
   async function followUp(steer: boolean) {
-    if (!runId || !client || posting || readOnly || session.archived) return;
+    if (blocked || !runId || !client || posting || readOnly || session.archived) return;
     if (steer ? (!turn?.can_steer || !outgoing.trim()) : (!hasDraft || unavailable)) return;
     const { current } = scope();
     setPosting(true);
@@ -177,7 +214,7 @@ export function ThreadComposer({
   async function send(fileNotes?: DiffNote[]) {
     const originCanvas = useCanvasStore.getState().activeCanvasId;
     const { current } = scope();
-    if (unavailable || runId || (originCanvas && originCanvas !== session.canvas_id)) {
+    if (delivery?.status === "sending" || unavailable || runId || (originCanvas && originCanvas !== session.canvas_id)) {
       if (fileNotes) {
         reportError(new Error(zh ? "当前无法发送，请稍后重试" : "Composer unavailable. Try again later."));
       }
@@ -187,41 +224,45 @@ export function ThreadComposer({
     setStarting(true);
     const body = {
       ...request,
+      idempotency_key: crypto.randomUUID(),
       session_id: session.id,
       prompt: fileNotes ? withNotes("", fileNotes) : effectivePrompt,
       ...(fileNotes ? { attachments: undefined } : {}),
     };
-    const needsCallback = sent.length > 0 || attachments.length > 0 || memoryRefs.length > 0;
+    const needsCallback = !!replyTarget || sent.length > 0 || attachments.length > 0 || memoryRefs.length > 0;
     try {
-      if (
-        session.executor !== executor ||
-        session.model !== model ||
-        (session.reasoning_effort ?? null) !== reasoning_effort
-      ) {
-        await threads.updateSession(session.id, { executor, model, reasoning_effort });
-      }
-      if (
-        useCanvasStore.getState().activeCanvasId !== originCanvas ||
-        !current() ||
-        !useAgentThreadsStore.getState().sessionsById[session.id]
-      ) {
-        return;
-      }
-      if (needsCallback) {
-        await threads.launch(session.canvas_id, "coding", body, undefined, () =>
-          accepted(sent, !fileNotes),
-        );
-      } else {
-        await threads.launch(session.canvas_id, "coding", body);
-        if (!fileNotes) useComposerMediaStore.getState().pushHistory(session.id, prompt);
-      }
-      if (
-        client === useWorkspaceStore.getState().client &&
-        useCanvasStore.getState().activeCanvasId === session.canvas_id
-      ) {
-        void useWorkspaceStore.getState().refreshRepoStatus(session.canvas_id);
-        void useCanvasStore.getState().refreshActiveCanvas();
-      }
+      await deliver(body, async () => {
+        if (
+          session.executor !== executor ||
+          session.model !== model ||
+          (session.reasoning_effort ?? null) !== reasoning_effort
+        ) {
+          await threads.updateSession(session.id, { executor, model, reasoning_effort });
+        }
+        if (
+          useCanvasStore.getState().activeCanvasId !== originCanvas ||
+          !current() ||
+          !useAgentThreadsStore.getState().sessionsById[session.id]
+        ) {
+          return;
+        }
+        if (model) useWorkspaceStore.getState().rememberModelChoice({ executor, model, reasoning_effort });
+        if (needsCallback) {
+          await threads.launch(session.canvas_id, "coding", body, undefined, () =>
+            accepted(sent, !fileNotes),
+          );
+        } else {
+          await threads.launch(session.canvas_id, "coding", body);
+          if (!fileNotes) useComposerMediaStore.getState().pushHistory(session.id, prompt);
+        }
+        if (
+          client === useWorkspaceStore.getState().client &&
+          useCanvasStore.getState().activeCanvasId === session.canvas_id
+        ) {
+          void useWorkspaceStore.getState().refreshRepoStatus(session.canvas_id);
+          void useCanvasStore.getState().refreshActiveCanvas();
+        }
+      }, fileNotes ? body.prompt : prompt);
     } catch (err) {
       reportError(err);
     } finally {
@@ -231,7 +272,7 @@ export function ThreadComposer({
 
   return (
     <>
-      <ComposerTrayStack sessionId={session.id} zh={zh} />
+      <ComposerTrayStack held={held} sessionId={session.id} zh={zh} />
       <ComposerCard
         key={session.id}
         canvasId={session.canvas_id}
@@ -255,9 +296,10 @@ export function ThreadComposer({
           changing,
           save,
         }}
-        canSteer={!!turn?.can_steer}
+        held={held}
+        canSteer={canSteer}
         disabled={disabled}
-        steerDisabled={!outgoing.trim() || readOnly || posting || session.archived}
+        steerDisabled={blocked || !outgoing.trim() || readOnly || posting || session.archived}
         onSend={() => void send()}
         onQueue={() => void followUp(false)}
         onSteer={() => void followUp(true)}

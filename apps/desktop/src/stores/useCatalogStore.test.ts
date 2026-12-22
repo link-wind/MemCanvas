@@ -5,7 +5,7 @@ import type { MemCanvasApiClient } from "../api/client";
 import type { AgentModelCatalogEntry as Entry, ServerEvent, WorkspaceInfo } from "../api/types";
 import { workspaceApi } from "../api/workspaceApi";
 import { BotDefaultsFields } from "../features/bots/BotDefaultsFields";
-import { AgentModelPopover } from "../features/chat/composer/AgentModelPopover";
+import { ModelEffortSwitcher } from "../features/chat/composer/ModelEffortSwitcher";
 import { usePickerFocusReturn } from "../features/chat/composer/usePickerFocusReturn";
 import { AgentAccounts } from "../features/settings/AgentAccounts";
 import { RuntimeSync } from "../runtime/runtimeSync";
@@ -161,7 +161,7 @@ it("waits once for a loading agent, preserves the query and ignores unrelated ag
 it("updates Composer and Bot defaults directly from Settings refresh with a single initial GET", async () => {
   const api = setup();
   function Composer() {
-    return h(AgentModelPopover, {
+    return h(ModelEffortSwitcher, {
       sessionId: "session", executor: "codex", model: "selected", reasoning_effort: null,
       zh: false, running: false, changing: false, location: "direct",
       supportsModel: true, save: vi.fn(), picker: usePickerFocusReturn(),

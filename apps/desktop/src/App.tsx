@@ -5,7 +5,6 @@ import { AlertCircle, Box, LoaderCircle } from "lucide-react";
 import { lazy, Suspense, useState, useEffect, useLayoutEffect, useRef } from "react";
 
 import { ActivityRail } from "./components/ActivityRail";
-import { AgentsPage } from "./features/agents/AgentsPage";
 import { useRepoStore } from "./stores/useRepoStore";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { LeftSidebar } from "./components/LeftSidebar";
@@ -31,9 +30,10 @@ import { WorkspaceTreeModal } from "./features/modals/WorkspaceTreeModal";
 import { TRANSLATIONS } from "./i18n/translations";
 import { isCanvasReadOnly, useCanvasStore } from "./stores/useCanvasStore";
 import { useModalStore } from "./stores/useModalStore";
-import { useWorkspaceStore } from "./stores/useWorkspaceStore";
+import { isCanvasVisible, useWorkspaceStore } from "./stores/useWorkspaceStore";
 
 
+const AgentsPage = lazy(() => import("./features/agents/AgentsPage").then(m => ({ default: m.AgentsPage })));
 const RepoPage = lazy(() => import("./features/repo/RepoPage").then(m => ({ default: m.RepoPage })));
 const RightInspector = lazy(() => import("./features/inspector/RightInspector").then(m => ({ default: m.RightInspector })));
 const loadBotHome = () => import("./features/bots/BotHome");
@@ -83,6 +83,7 @@ export function App() {
   const hideCanvas = connectionState === "ready" && page !== "canvas";
   const botVisible = hideCanvas && page === "bots";
   const deskCanvas = useWorkspaceStore(s => s.deskTool === "canvas") && botVisible;
+  const deskGraph = useWorkspaceStore(s => s.memoryViewMode === "graph") && deskCanvas;
   const activeCanvasId = useCanvasStore((s) => s.activeCanvasId);
   const originId = useWorkspaceStore(s => s.canvasOriginId && s.canvases.some(c => c.id === s.canvasOriginId)
     ? s.canvasOriginId : null);
@@ -99,8 +100,8 @@ export function App() {
     if (connectionState !== "ready" || (page !== "canvas" && page !== "bots")) return;
     // Retain views on navigation, but never create a home on an unvisited canvas.
     const target = page === "bots" ? deskKey : workspaceDir;
-    setVisited(v => ({ ...v, [page]: target, board: deskCanvas || page === "canvas" ? deskKey : v.board }));
-  }, [connectionState, page, workspaceDir, deskKey, deskCanvas]);
+    setVisited(v => ({ ...v, [page]: target, board: deskGraph || page === "canvas" ? deskKey : v.board }));
+  }, [connectionState, page, workspaceDir, deskKey, deskGraph]);
   const detail = useCanvasStore((s) => s.detail);
   const loadingCanvas = useCanvasStore((s) => s.loadingCanvas);
   const selectCanvas = useCanvasStore((s) => s.selectCanvas);
@@ -200,7 +201,7 @@ export function App() {
           return;
         }
       }
-      const inBoard = page === "canvas" || (page === "bots" && useWorkspaceStore.getState().deskTool === "canvas");
+      const inBoard = isCanvasVisible();
       if (!inBoard && (page === "bots" || key !== "k")) return;
       if (page === "bots" && key === "k") return;
       const undo = (e.metaKey || e.ctrlKey) && key === "z" && !e.shiftKey;
@@ -274,7 +275,7 @@ export function App() {
       {!botVisible && connectionState === "ready" && <TopBar />}
 
       <CanvasSurface mounted={!!detail && connectionState === "ready" && !loadingCanvas &&
-        (page === "canvas" || deskCanvas || visited.board === deskKey)}>
+        (page === "canvas" || deskGraph || visited.board === deskKey)}>
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {connectionState === "ready" && !botVisible && <ActivityRail />}
         <div className="relative min-w-0 flex-1">
@@ -354,7 +355,7 @@ export function App() {
             </div>
           )}
           {hideCanvas && !botVisible && <ErrorBoundary key={page} fallbackTitle={page}>
-            {page === "agents" ? <AgentsPage /> : <Suspense fallback={null}><RepoPage /></Suspense>}
+            <Suspense fallback={null}>{page === "agents" ? <AgentsPage /> : <RepoPage />}</Suspense>
           </ErrorBoundary>}
         </div>
       </div>

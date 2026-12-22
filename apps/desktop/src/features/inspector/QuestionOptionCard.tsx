@@ -1,16 +1,20 @@
 import { Check, CheckSquare, Circle, HelpCircle, Square } from "lucide-react";
 import { useEffect, useState } from "react";
 
-import type { AgentQuestionItem, PendingQuestionItem } from "../../api/types";
+import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
+import { reportError } from "../agents/dispatch";
+import type { ComposerAttachmentRef, AgentQuestionItem, PendingQuestionItem } from "../../api/types";
 import { Badge, Button, cn, Input, isImeComposing } from "../../components/ui";
 import type { Locale } from "../../i18n/translations";
 
 interface QuestionOptionCardProps {
   pending: PendingQuestionItem;
+  canvasId?: string;
   locale: Locale;
   onSubmit: (
     answers: Array<{ question: string; selected: string[]; other_text?: string }>,
-    skipped?: boolean
+    skipped?: boolean,
+    attachments?: ComposerAttachmentRef[]
   ) => Promise<void>;
 }
 
@@ -32,7 +36,7 @@ function cleanOptionLabel(label: string): { text: string; isRecommended: boolean
   return { text: label, isRecommended: false };
 }
 
-export function QuestionOptionCard({ pending, locale, onSubmit }: QuestionOptionCardProps) {
+export function QuestionOptionCard({ canvasId, pending, locale, onSubmit }: QuestionOptionCardProps) {
   const questions: AgentQuestionItem[] =
     pending.questions.length > 0
       ? pending.questions
@@ -44,6 +48,24 @@ export function QuestionOptionCard({ pending, locale, onSubmit }: QuestionOption
         ];
 
   const [selections, setSelections] = useState<Record<number, QuestionSelection>>({});
+  const client = useWorkspaceStore(s => s.client);
+  const [attachments, setAttachments] = useState<ComposerAttachmentRef[]>([]);
+  const [uploading, setUploading] = useState(false);
+  async function attach(files: File[]) {
+    if (!client || !canvasId || uploading) return;
+    setUploading(true);
+    try {
+      for (const file of files) {
+        const { id, name, size_bytes, kind, media_type } = await client.uploadComposerAttachment(canvasId, file);
+        if (client !== useWorkspaceStore.getState().client) return;
+        setAttachments(prev => [...prev, { id, name, size_bytes, kind, media_type }]);
+      }
+    } catch (error) {
+      reportError(error);
+    } finally {
+      setUploading(false);
+    }
+  }
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -100,14 +122,14 @@ export function QuestionOptionCard({ pending, locale, onSubmit }: QuestionOption
     });
   };
 
-  const hasAnyAnswer = questions.some((_, idx) => {
+  const hasAnyAnswer = attachments.length > 0 || questions.some((_, idx) => {
     const sel = selections[idx];
     if (!sel) return false;
     return sel.selected.length > 0 || (sel.useOther && sel.otherText.trim().length > 0);
   });
 
   const handleSubmit = async () => {
-    if (submitting || !hasAnyAnswer) return;
+    if (uploading || submitting || !hasAnyAnswer) return;
     setSubmitting(true);
     try {
       const payload = questions.map((q, idx) => {
@@ -119,7 +141,8 @@ export function QuestionOptionCard({ pending, locale, onSubmit }: QuestionOption
           ...(other ? { other_text: other } : {}),
         };
       });
-      await onSubmit(payload, false);
+      if (attachments.length) await onSubmit(payload, false, attachments);
+      else await onSubmit(payload, false);
     } finally {
       setSubmitting(false);
     }
@@ -288,6 +311,19 @@ export function QuestionOptionCard({ pending, locale, onSubmit }: QuestionOption
         })}
       </div>
 
+      {canvasId && <div className="flex flex-wrap items-center gap-2 px-4 pb-2 text-xs">
+        <label className="cursor-pointer rounded-md px-1 py-1 text-accent-link focus-within:ring-1">
+          <input type="file" multiple className="sr-only" disabled={uploading || submitting}
+            onChange={e => { void attach(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
+          {uploading ? (locale === "zh" ? "上传中…" : "Uploading…") :
+            (locale === "zh" ? "+ 附带截图/文件" : "+ Attach image/file")}
+        </label>
+        {attachments.map(a => <button type="button" key={a.id} className="mc-ref-chip min-w-0 px-2 py-1"
+          aria-label={(locale === "zh" ? "移除附件 " : "Remove attachment ") + a.name}
+          onClick={() => setAttachments(prev => prev.filter(item => item.id !== a.id))}>
+          <span className="truncate">{a.name}</span> ×
+        </button>)}
+      </div>}
       {/* Fixed Action Footer */}
       <div className="flex items-center justify-between gap-2 border-t border-info-divider bg-surface px-4 py-2.5">
         <Button
@@ -301,7 +337,7 @@ export function QuestionOptionCard({ pending, locale, onSubmit }: QuestionOption
         <Button
           variant="primary"
           size="sm"
-          disabled={submitting || !hasAnyAnswer}
+          disabled={uploading || submitting || !hasAnyAnswer}
           onClick={() => void handleSubmit()}
         >
           {locale === "zh" ? "提交选择" : "Submit"}

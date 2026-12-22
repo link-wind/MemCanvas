@@ -70,8 +70,8 @@ export function MemoryReceiptRow(props: Props) {
   const summary = item
     ? (zh ? "建议记住：" : "Remember this: ") + item.content
     : zh
-      ? `已参考 ${hits!.length} 条项目决策`
-      : `Referenced ${hits!.length} project decisions`;
+      ? `参考了 ${hits!.length} 条项目记忆`
+      : `Referenced ${hits!.length} project memories`;
   return (
     <div className="chat-memory">
       <div className="chat-memory-line">
@@ -79,12 +79,20 @@ export function MemoryReceiptRow(props: Props) {
           type="button"
           className="chat-line"
           title={summary}
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
+          aria-expanded={item ? open : undefined}
+          onClick={() => item ? setOpen(!open) :
+            useWorkspaceStore.getState().openProjectMemoryList(hits?.[0].node_id)}
         >
           <span>◈ {summary}</span>
-          <ChevronRight size={13} />
+          {hits?.some(hit => hit.drifted) && <small className="chat-drift">{zh ? "代码漂移" : "Code drift"}</small>}
+          {item && <ChevronRight size={13} />}
         </button>
+        {!!hits?.length && (
+          <button type="button" className="chat-line" aria-expanded={open}
+            aria-label={zh ? "引用详情" : "Reference details"} onClick={() => setOpen(!open)}>
+            <ChevronRight size={13} />
+          </button>
+        )}
         {item && !props.readOnly && (
           <>
             <button

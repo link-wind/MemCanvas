@@ -1,14 +1,10 @@
+import type { Editor } from "@tiptap/react";
 import { useState } from "react";
 import { BotDefaultsFields, type BotDefaults } from "../../bots/BotDefaultsFields";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { MemCanvasApiClient } from "../../../api/client";
-import type {
-  AgentModelCatalogEntry,
-  AgentSession,
-  CodingAgentInfo,
-  RepoStatusResponse,
-} from "../../../api/types";
+import { baseSession, catalogEntries, setupWorkspace } from "./composerFixtures";
+import type { AgentModelCatalogEntry } from "../../../api/types";
 import { useAgentThreadsStore } from "../../../stores/useAgentThreadsStore";
 import { useCanvasStore } from "../../../stores/useCanvasStore";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
@@ -18,6 +14,13 @@ import { sendState } from "./sendState";
 import { useCatalogStore } from "./useCatalogCache";
 import { useComposerMediaStore } from "./useComposerMediaStore";
 
+function getEditor(el: HTMLElement) {
+  return (el as HTMLElement & { editor: Editor }).editor;
+}
+function fill(el: HTMLElement, text: string) {
+  act(() => { getEditor(el).chain().selectAll().insertContent({ type: "text", text }).run(); });
+}
+
 const resizeCallbacks = new Set<ResizeObserverCallback>();
 class MockResizeObserver {
   private readonly cb: ResizeObserverCallback;
@@ -25,7 +28,7 @@ class MockResizeObserver {
     this.cb = cb;
     resizeCallbacks.add(cb);
   }
-  observe() {}
+  observe() { resizeCallbacks.add(this.cb); }
   unobserve() {}
   disconnect() {
     resizeCallbacks.delete(this.cb);
@@ -43,173 +46,9 @@ function triggerWidth(width: number) {
   });
 }
 
-const baseSession: AgentSession = {
-  id: "sess-1",
-  canvas_id: "cvs-1",
-  executor: "codex",
-  title: "Coordinator",
-  model: "gpt-5.4",
-  reasoning_effort: "medium",
-  archived: false,
-  turn_count: 1,
-  bound_node_ids: [],
-  updated_at: "2026-12-21T00:00:00Z",
-};
-
-const catalogEntries: AgentModelCatalogEntry[] = [
-  {
-    agent_id: "codex",
-    available: true,
-    source: "live",
-    status: "ready",
-    catalog_epoch: 1, revision: 1,
-    supports_custom_model: true,
-    updated_at: "2026-12-21T00:00:00Z",
-    error: null,
-    models: [
-      {
-        id: "gpt-5.4",
-        label: "GPT-5.4",
-        description: "Flagship reasoning",
-        is_default: true,
-        efforts: ["low", "medium", "high", "xhigh"],
-        default_effort: "medium",
-      },
-      {
-        id: "gpt-5.3-codex",
-        label: "GPT-5.3 Codex",
-        description: "Fast coding",
-        is_default: false,
-        efforts: ["low", "medium", "high"],
-        default_effort: "medium",
-      },
-    ],
-  },
-  {
-    agent_id: "claude",
-    available: true,
-    source: "live",
-    status: "ready",
-    catalog_epoch: 1, revision: 1,
-    supports_custom_model: true,
-    updated_at: "2026-12-21T00:00:00Z",
-    error: null,
-    models: [
-      {
-        id: "sonnet",
-        label: "Claude Sonnet",
-        description: "Balanced",
-        is_default: true,
-        efforts: ["low", "medium", "high"],
-        default_effort: "medium",
-      },
-      {
-        id: "opus",
-        label: "Claude Opus",
-        description: "Deep reasoning",
-        is_default: false,
-        efforts: ["low", "medium", "high", "max"],
-        default_effort: "high",
-      },
-    ],
-  },
-];
-
-function setupWorkspace(overrides: Partial<MemCanvasApiClient> = {}) {
-  const client = {
-    getCodingCatalog: vi.fn().mockResolvedValue(catalogEntries),
-    refreshCodingCatalog: vi.fn().mockResolvedValue([catalogEntries[0]]),
-    getRepoFiles: vi.fn().mockResolvedValue({
-      files: [
-        { path: "src/app.py", size: 100 },
-        { path: "src/queue.py", size: 200 },
-      ],
-    }),
-    listQueuedTurns: vi.fn().mockResolvedValue([]),
-    enqueueTurn: vi.fn().mockResolvedValue({ id: "q1", state: "queued" }),
-    steerTurn: vi.fn().mockResolvedValue({ run_id: "run-1", turn_id: "turn-1", accepted: true }),
-    cancelAgentRun: vi.fn().mockResolvedValue({ run_id: "run-1", cancelled: true }),
-    updateSession: vi.fn().mockImplementation(async (_id, patch) => ({
-      ...baseSession,
-      ...patch,
-    })),
-    uploadComposerAttachment: vi.fn().mockImplementation(async (_cid: string, file: File) => ({
-      id: `att_${Math.random().toString(16).slice(2, 18).padEnd(16, "0")}`,
-      name: file.name,
-      media_type: file.type || "application/octet-stream",
-      size_bytes: file.size,
-      kind: file.type.startsWith("image/") ? "image" : file.type.startsWith("text/") ? "text" : "file",
-      line_count: file.type.startsWith("text/") ? 200 : null,
-      preview_text: file.type.startsWith("text/") ? "line 1\nline 2" : null,
-    })),
-    deleteComposerAttachment: vi.fn().mockResolvedValue({ deleted: true }),
-    composerAttachmentUrl: vi.fn().mockImplementation((cid: string, aid: string) => `/api/canvases/${cid}/composer-attachments/${aid}`),
-    getRepoStatus: vi.fn().mockResolvedValue({ bound: true, is_git_repo: true, branch: "feat/composer", dirty_files: [] }),
-    getCanvasDetail: vi.fn().mockResolvedValue({
-      canvas: { id: baseSession.canvas_id, title: "Main", working_rev: 1, latest_version: 1 },
-      nodes: [],
-      edges: [],
-      imports: [],
-      imported_capsules: {},
-      view_states: [],
-    }),
-    lintCanvas: vi.fn().mockResolvedValue({ issues: [] }),
-    listSnapshots: vi.fn().mockResolvedValue({ snapshots: [] }),
-    ...overrides,
-  } as unknown as MemCanvasApiClient;
-
-  useWorkspaceStore.setState({
-    client,
-    locale: "zh",
-    repoStatus: {
-      bound: true,
-      is_git_repo: true,
-      branch: "feat/composer",
-      dirty_files: [{ path: "a.ts", status: "M", staged: false }],
-    } as unknown as RepoStatusResponse,
-    codingAgents: [
-      {
-        id: "codex",
-        name: "Codex",
-        available: true,
-        supports_app_server: true,
-        supports_model_override: true,
-        supported_permissions: ["read-only", "ask", "auto"],
-      } as CodingAgentInfo,
-      {
-        id: "claude",
-        name: "Claude Code",
-        available: true,
-        supports_stream_json: true,
-        supports_model_override: true,
-        supported_permissions: ["read-only", "ask", "auto"],
-      } as CodingAgentInfo,
-    ],
-  });
-  useAgentThreadsStore.setState({
-    sessionsById: { [baseSession.id]: baseSession },
-    draftsBySession: {},
-    queueBySession: {},
-  });
-  useCanvasStore.setState({
-    activeCanvasId: baseSession.canvas_id,
-    detail: {
-      canvas: { id: baseSession.canvas_id, title: "Main", working_rev: 1, latest_version: 1 },
-      nodes: [
-        { id: "n1", title: "认证约束", kind: "decision", status: "active" },
-        { id: "n2", title: "已归档旧节点", kind: "decision", status: "archived" },
-      ],
-      edges: [],
-      imports: [],
-      imported_capsules: {},
-      view_states: [],
-    } as unknown as ReturnType<typeof useCanvasStore.getState>["detail"],
-  });
-  return client;
-}
-
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   resizeCallbacks.clear();
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -222,23 +61,24 @@ afterEach(() => {
 });
 
 describe("T3-aligned Orca bottom composer", () => {
-  it("supports unified cross-CLI model search, split 1-click effort pill, and focus return", async () => {
+  it("supports unified cross-CLI model search, effort slider, and focus return", async () => {
     const client = setupWorkspace();
     render(<ThreadComposer session={baseSession} compact />);
-    const textarea = screen.getByRole("textbox", { name: "任务描述" });
+    const textbox = screen.getByRole("textbox", { name: "任务描述" });
 
-    // Split effort pill renders directly on toolbar once catalog loads.
-    const effortBtn = await screen.findByRole("button", { name: "思考深度" });
+    // The unified trigger shows the resolved effort once the catalog loads.
+    const effortBtn = await screen.findByRole("button", { name: /^选择模型.*思考深度/ });
     expect(effortBtn).toHaveTextContent("中");
     fireEvent.click(effortBtn);
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: "高" }));
+    fireEvent.keyDown(screen.getByRole("slider"), { key: "ArrowRight" });
     await waitFor(() =>
       expect(client.updateSession).toHaveBeenCalledWith(
         baseSession.id,
         expect.objectContaining({ executor: "codex", model: "gpt-5.4", reasoning_effort: "high" }),
       ),
     );
-    expect(document.activeElement).toBe(textarea);
+    fireEvent.keyDown(screen.getByRole("slider"), { key: "Escape" });
+    expect(document.activeElement).toBe(textbox);
 
     // Model popover opens inline (no dialog), refreshes catalog, and searches across CLIs in 1 click.
     fireEvent.click(screen.getByRole("button", { name: /^选择模型，Codex/ }));
@@ -251,8 +91,11 @@ describe("T3-aligned Orca bottom composer", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "搜索模型" }), { target: { value: "sonnet" } });
     expect(screen.queryByRole("button", { name: "GPT-5.4" })).toBeNull();
     expect(screen.getByText("使用自定义模型 “sonnet”")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Claude Sonnet" })).toBeVisible();
+    expect(screen.getByLabelText("搜索模型").closest(".chat-box")).toBeNull();
     const claude = screen.getByRole("button", { name: "Claude Code" });
     expect(claude).toHaveAttribute("data-dim", "false");
+    act(() => useWorkspaceStore.setState({ lastUsedEfforts: { claude: "high" } }));
     fireEvent.click(claude);
     expect(client.updateSession).toHaveBeenCalledTimes(1);
     expect(screen.queryByText("使用自定义模型 “sonnet”")).toBeNull();
@@ -263,10 +106,12 @@ describe("T3-aligned Orca bottom composer", () => {
         expect.objectContaining({ executor: "claude", model: "sonnet", reasoning_effort: "high" }),
       ),
     );
-    expect(document.activeElement).toBe(textarea);
+    await waitFor(() => expect(effortBtn).toHaveAttribute("aria-expanded", "false"));
+    expect(screen.queryByRole("slider")).toBeNull();
+    expect(document.activeElement).toBe(textbox);
   });
 
-  it("renders clean memory node pills in pill bar instead of raw @HEAD tokens, and supports /clear & /plan", async () => {
+  it("renders clean memory node pills inline instead of raw @HEAD tokens, and supports /clear & /plan", async () => {
     setupWorkspace();
     const runPlan = vi.fn();
     const launch = vi.fn().mockResolvedValue(undefined);
@@ -276,25 +121,25 @@ describe("T3-aligned Orca bottom composer", () => {
         <ThreadComposer session={baseSession} compact />
       </ComposerCommands.Provider>,
     );
-    const textarea = screen.getByRole("textbox", { name: "任务描述" }) as HTMLTextAreaElement;
+    const textbox = screen.getByRole("textbox", { name: "任务描述" });
 
-    // Select memory node via @ -> clean pill rendered, textarea stays free of raw @HEAD markup!
-    fireEvent.change(textarea, { target: { value: "请检查 @", selectionStart: 5 } });
+    // Select memory node via @ -> clean pill rendered, textbox stays free of raw @HEAD markup!
+    fill(textbox, "请检查 @");
     const listbox = await screen.findByRole("listbox", { name: "补全建议" });
     expect(listbox).toBeVisible();
     expect(await screen.findByRole("option", { name: "认证约束" })).toBeVisible();
     expect(await screen.findByRole("option", { name: "src/app.py" })).toBeVisible();
     expect(screen.queryByRole("option", { name: "已归档旧节点" })).toBeNull();
 
-    fireEvent.keyDown(textarea, { key: "Enter" });
+    fireEvent.keyDown(textbox, { key: "Enter" });
     expect(useAgentThreadsStore.getState().draftsBySession[baseSession.id]).toBe("请检查 ");
-    expect(screen.getByText("决策 · 认证约束")).toBeVisible();
+    expect(await screen.findByText("认证约束")).toBeVisible();
 
     // Selecting a repo file inserts clean @src/app.py inline.
-    fireEvent.change(textarea, { target: { value: "请检查 @src", selectionStart: 8 } });
+    fireEvent.paste(textbox, { clipboardData: { getData: () => "@src" } });
     expect(await screen.findByRole("option", { name: "src/app.py" })).toBeVisible();
-    fireEvent.keyDown(textarea, { key: "Enter" });
-    expect(useAgentThreadsStore.getState().draftsBySession[baseSession.id]).toBe("请检查 @src/app.py ");
+    fireEvent.keyDown(textbox, { key: "Enter" });
+    expect(useAgentThreadsStore.getState().draftsBySession[baseSession.id]).toBe("请检查 @src/app.py");
 
     // Sending serializes the structured memory pill into outgoing prompt!
     fireEvent.click(screen.getByRole("button", { name: "运行" }));
@@ -311,16 +156,16 @@ describe("T3-aligned Orca bottom composer", () => {
     );
 
     // /clear clears both draft and memory pills.
-    fireEvent.change(textarea, { target: { value: "/cl", selectionStart: 3 } });
+    fill(textbox, "/cl");
     expect(await screen.findByRole("option", { name: /\/clear/ })).toBeVisible();
-    fireEvent.keyDown(textarea, { key: "Enter" });
+    fireEvent.keyDown(textbox, { key: "Enter" });
     expect(useAgentThreadsStore.getState().draftsBySession[baseSession.id]).toBe("");
     expect(useComposerMediaStore.getState().memoryRefsBySession[baseSession.id]).toBeUndefined();
 
     // /plan executes plan command.
-    fireEvent.change(textarea, { target: { value: "/pl", selectionStart: 3 } });
+    fill(textbox, "/pl");
     expect(await screen.findByRole("option", { name: /\/plan/ })).toBeVisible();
-    fireEvent.keyDown(textarea, { key: "Enter" });
+    fireEvent.keyDown(textbox, { key: "Enter" });
     expect(runPlan).toHaveBeenCalledTimes(1);
   });
 
@@ -329,9 +174,9 @@ describe("T3-aligned Orca bottom composer", () => {
     useComposerMediaStore.getState().pushHistory(baseSession.id, "第一条历史");
     useComposerMediaStore.getState().pushHistory(baseSession.id, "第二条历史");
     render(<ThreadComposer session={baseSession} compact />);
-    const textarea = screen.getByRole("textbox", { name: "任务描述" }) as HTMLTextAreaElement;
+    const textbox = screen.getByRole("textbox", { name: "任务描述" });
 
-    // 24px Git env bar shows branch, dirty count, and 1-click Local/Worktree toggle.
+    // 22px Git env bar shows branch, dirty count, and 1-click Local/Worktree toggle.
     expect(screen.getByText("feat/composer")).toBeVisible();
     expect(screen.getByText("+1")).toBeVisible();
     const locToggle = screen.getByRole("button", { name: "切换工作区模式" });
@@ -340,29 +185,29 @@ describe("T3-aligned Orca bottom composer", () => {
     expect(locToggle).toHaveTextContent("隔离工作树");
 
     // Shift+Tab cycles permission mode cleanly.
-    expect(screen.getByRole("button", { name: "权限" })).toHaveTextContent("只读");
-    fireEvent.keyDown(textarea, { key: "Tab", shiftKey: true });
-    expect(screen.getByRole("button", { name: "权限" })).toHaveTextContent("询问");
-    fireEvent.keyDown(textarea, { key: "Tab", shiftKey: true });
-    expect(screen.getByRole("button", { name: "权限" })).toHaveTextContent("自动");
+    expect(screen.getByRole("button", { name: "权限" })).toHaveAttribute("aria-description", "只读");
+    fireEvent.keyDown(textbox, { key: "Tab", shiftKey: true });
+    expect(screen.getByRole("button", { name: "权限" })).toHaveAttribute("aria-description", "询问");
+    fireEvent.keyDown(textbox, { key: "Tab", shiftKey: true });
+    expect(screen.getByRole("button", { name: "权限" })).toHaveAttribute("aria-description", "自动");
 
     // ArrowUp / ArrowDown recalls history while preserving unsent draft.
-    fireEvent.change(textarea, { target: { value: "未发送草稿", selectionStart: 0, selectionEnd: 0 } });
-    textarea.setSelectionRange(0, 0);
-    fireEvent.keyDown(textarea, { key: "ArrowUp" });
-    expect(textarea.value).toBe("第二条历史");
-    textarea.setSelectionRange(0, 0);
-    fireEvent.keyDown(textarea, { key: "ArrowUp" });
-    expect(textarea.value).toBe("第一条历史");
-    textarea.setSelectionRange(textarea.value.length, textarea.value.length);
-    fireEvent.keyDown(textarea, { key: "ArrowDown" });
-    expect(textarea.value).toBe("第二条历史");
-    textarea.setSelectionRange(textarea.value.length, textarea.value.length);
-    fireEvent.keyDown(textarea, { key: "ArrowDown" });
-    expect(textarea.value).toBe("未发送草稿");
+    fill(textbox, "未发送草稿");
+    act(() => { getEditor(textbox).commands.setTextSelection(1); });
+    fireEvent.keyDown(textbox, { key: "ArrowUp" });
+    expect(textbox.textContent).toBe("第二条历史");
+    act(() => { getEditor(textbox).commands.setTextSelection(1); });
+    fireEvent.keyDown(textbox, { key: "ArrowUp" });
+    expect(textbox.textContent).toBe("第一条历史");
+    act(() => { getEditor(textbox).commands.setTextSelection(getEditor(textbox).state.doc.content.size - 1); });
+    fireEvent.keyDown(textbox, { key: "ArrowDown" });
+    expect(textbox.textContent).toBe("第二条历史");
+    act(() => { getEditor(textbox).commands.setTextSelection(getEditor(textbox).state.doc.content.size - 1); });
+    fireEvent.keyDown(textbox, { key: "ArrowDown" });
+    expect(textbox.textContent).toBe("未发送草稿");
 
     // Cmd/Ctrl+Shift+M opens model popover inline.
-    fireEvent.keyDown(textarea, { key: "M", ctrlKey: true, shiftKey: true });
+    fireEvent.keyDown(textbox, { key: "M", ctrlKey: true, shiftKey: true });
     expect(await screen.findByRole("textbox", { name: "搜索模型" })).toBeVisible();
   });
 
@@ -371,11 +216,11 @@ describe("T3-aligned Orca bottom composer", () => {
     const launch = vi.fn().mockImplementation(async (_c, _m, _b, _l, onAccepted) => onAccepted?.());
     useAgentThreadsStore.setState({ launch });
     const { container } = render(<ThreadComposer session={baseSession} compact />);
-    const textarea = screen.getByRole("textbox", { name: "任务描述" });
+    const textbox = screen.getByRole("textbox", { name: "任务描述" });
 
     // 1. Paste PNG screenshot -> uploads & renders image pill.
     const png = new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" });
-    fireEvent.paste(textarea, {
+    fireEvent.paste(textbox, {
       clipboardData: {
         items: [{ kind: "file", getAsFile: () => png }],
         getData: () => "",
@@ -386,15 +231,15 @@ describe("T3-aligned Orca bottom composer", () => {
 
     // 2. Paste >16 KiB plain text -> auto-collapses into pasted-Nlines.txt attachment chip.
     const bigText = "log line\n".repeat(2500);
-    fireEvent.paste(textarea, {
+    fireEvent.paste(textbox, {
       clipboardData: { items: [], getData: () => bigText },
     });
     await waitFor(() => expect(client.uploadComposerAttachment).toHaveBeenCalledTimes(2));
-    expect(await screen.findByText(/pasted-\d+lines\.txt/)).toBeVisible();
+    expect(await screen.findByText(/Pasted text · 2501 行/)).toBeVisible();
 
     // 3. Cmd/Ctrl+Shift+V marks next paste raw (does NOT upload!).
-    fireEvent.keyDown(textarea, { key: "V", ctrlKey: true, shiftKey: true });
-    fireEvent.paste(textarea, {
+    fireEvent.keyDown(textbox, { key: "V", ctrlKey: true, shiftKey: true });
+    fireEvent.paste(textbox, {
       clipboardData: { items: [], getData: () => bigText },
     });
     expect(client.uploadComposerAttachment).toHaveBeenCalledTimes(2);
@@ -435,84 +280,151 @@ describe("T3-aligned Orca bottom composer", () => {
     vi.stubGlobal("ResizeObserver", MockResizeObserver);
     setupWorkspace();
     const { container } = render(<ThreadComposer session={baseSession} compact />);
-    await screen.findByRole("button", { name: "思考深度" });
+    await screen.findByRole("button", { name: /^选择模型.*思考深度/ });
     const bar = container.querySelector(".chat-bar")!;
 
     // Fresh session hides empty context ring (Subtraction #2).
     expect(screen.queryByRole("button", { name: "上下文用量" })).toBeNull();
 
+    let width = 720;
+    Object.defineProperty(bar, "clientWidth", { get: () => width });
+    for (const el of bar.children) {
+      Object.defineProperty(el, "offsetWidth", { get: () => el.matches(".mc-model") ? 240 : 32 });
+    }
     triggerWidth(720);
     expect(bar.getAttribute("data-compact")).toBe("false");
-    expect(screen.getByRole("button", { name: "更多选项" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "更多选项" })).toBeNull();
     expect(screen.getByRole("button", { name: "引用文件或节点" })).toBeVisible();
     expect(screen.getByRole("button", { name: "权限" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "思考深度" })).toBeVisible();
-
-    triggerWidth(390);
+    width = 390;
+    triggerWidth(width);
+    expect(screen.queryByRole("button", { name: "更多选项" })).toBeNull();
+    width = 320;
+    triggerWidth(width);
     expect(bar.getAttribute("data-compact")).toBe("true");
-    expect(screen.getByRole("button", { name: "更多选项" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "更多选项" }));
     expect(screen.getByRole("button", { name: /^选择模型，Codex/ })).toBeVisible();
     expect(screen.getByRole("button", { name: "运行" })).toBeVisible();
-
-    triggerWidth(320);
-    expect(bar.getAttribute("data-compact")).toBe("true");
-    const moreBtn = screen.getByRole("button", { name: "更多选项" });
-    fireEvent.click(moreBtn);
-    expect(screen.getByRole("button", { name: "引用文件或节点" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "权限" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "思考深度" })).toBeVisible();
+    fireEvent.click(screen.getByText("会话运行设置…"));
+    fireEvent.click(screen.getByLabelText("返回模型选择"));
+    expect(screen.getByLabelText("搜索模型")).toHaveFocus();
   });
 
-  it("opens context usage breakdown on hover/click without stealing textarea focus when data is present", () => {
+  it("opens provider context usage on hover/click without stealing focus, never fakes packet budget, and hides stale model readings", async () => {
     vi.useFakeTimers();
     setupWorkspace();
-    useAgentThreadsStore.setState({
-      lastRunBySession: { [baseSession.id]: "run-done" },
-      runsById: {
-        "run-done": {
-          runId: "run-done",
-          sessionId: baseSession.id,
-          canvasId: baseSession.canvas_id,
-          status: "completed",
-          streamingText: "",
-          toolCalls: [],
-          result: {
-            coding_summary: {
-              packet_budget: {
-                compiled_context_tokens: 1800,
-                context_budget: 8000,
-                memory_tokens: 600,
-                code_ref_tokens: 700,
-                caveat_tokens: 200,
-                overhead_tokens: 300,
-                context_omitted_refs: 0,
-                memory_truncated: false,
-                rendered_tokens: 1800,
-              },
-            },
+    const packetOnlyRun = {
+      runId: "run-budget-only",
+      sessionId: baseSession.id,
+      canvasId: baseSession.canvas_id,
+      status: "completed",
+      streamingText: "",
+      toolCalls: [],
+      result: {
+        coding_summary: {
+          coding_agent: "codex",
+          resolved_model: "gpt-5.4",
+          packet_budget: {
+            compiled_context_tokens: 1800,
+            context_budget: 8000,
+            memory_tokens: 600,
+            code_ref_tokens: 700,
+            caveat_tokens: 200,
+            overhead_tokens: 300,
+            context_omitted_refs: 0,
+            memory_truncated: false,
+            rendered_tokens: 1800,
           },
-        } as unknown as ReturnType<typeof useAgentThreadsStore.getState>["runsById"][string],
+        },
       },
+    } as unknown as ReturnType<typeof useAgentThreadsStore.getState>["runsById"][string];
+    useAgentThreadsStore.setState({
+      lastRunBySession: { [baseSession.id]: "run-budget-only" },
+      runsById: { "run-budget-only": packetOnlyRun },
     });
     render(<ThreadComposer session={baseSession} compact />);
-    const textarea = screen.getByRole("textbox", { name: "任务描述" });
-    textarea.focus();
-    expect(document.activeElement).toBe(textarea);
+    // Must NEVER display hardcoded packet context_budget as the model's context window!
+    expect(screen.queryByRole("button", { name: "上下文用量" })).toBeNull();
+
+    act(() => {
+      useAgentThreadsStore.setState({
+        lastRunBySession: { [baseSession.id]: "run-done" },
+        runsById: {
+          "run-done": {
+            ...packetOnlyRun,
+            runId: "run-done",
+            result: {
+              coding_summary: {
+                coding_agent: "codex",
+                resolved_model: "gpt-5.4",
+                packet_budget: {
+                  ...packetOnlyRun.result!.coding_summary!.packet_budget!,
+                  context_tokens: 16227,
+                  context_window: 1_048_576,
+                },
+              },
+            },
+          } as unknown as ReturnType<typeof useAgentThreadsStore.getState>["runsById"][string],
+        },
+      });
+    });
+    const textbox = screen.getByRole("textbox", { name: "任务描述" });
+    textbox.focus();
+    expect(document.activeElement).toBe(textbox);
 
     const ring = screen.getByRole("button", { name: "上下文用量" });
+    expect(ring).not.toHaveAttribute("data-high");
     fireEvent.mouseEnter(ring);
-    act(() => {
-      vi.advanceTimersByTime(160);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(160);
     });
-    expect(screen.getByText(/1800 \/ 8000 tokens/)).toBeVisible();
+    expect(screen.getByText("16.2k / 1M (1.5%)")).toBeVisible();
     expect(screen.getByText("600")).toBeVisible();
-    expect(document.activeElement).toBe(textarea);
+    expect(document.activeElement).toBe(textbox);
 
     fireEvent.mouseLeave(ring);
     act(() => {
       vi.advanceTimersByTime(110);
     });
-    expect(screen.queryByText(/1800 \/ 8000 tokens/)).toBeNull();
+    expect(screen.queryByText("16.2k / 1M (1.5%)")).toBeNull();
+
+    // Critical red highlight matches Orca's 90% threshold (not 70%).
+    act(() => {
+      useAgentThreadsStore.setState({
+        runsById: {
+          "run-done": {
+            ...packetOnlyRun,
+            runId: "run-done",
+            result: {
+              coding_summary: {
+                coding_agent: "codex",
+                resolved_model: "gpt-5.4",
+                packet_budget: {
+                  ...packetOnlyRun.result!.coding_summary!.packet_budget!,
+                  context_tokens: 185_000,
+                  context_window: 200_000,
+                },
+              },
+            },
+          } as unknown as ReturnType<typeof useAgentThreadsStore.getState>["runsById"][string],
+        },
+      });
+    });
+    expect(screen.getByRole("button", { name: "上下文用量" })).toHaveAttribute("data-high", "true");
+
+    // Switching to another model or agent hides the previous model's stale context window.
+    act(() => {
+      useAgentThreadsStore.setState({
+        sessionsById: { [baseSession.id]: { ...baseSession, model: "gpt-5.3-codex" } },
+      });
+    });
+    expect(screen.queryByRole("button", { name: "上下文用量" })).toBeNull();
+    act(() => {
+      useAgentThreadsStore.setState({
+        sessionsById: { [baseSession.id]: { ...baseSession, executor: "claude", model: "opus" } },
+      });
+    });
+    expect(screen.queryByRole("button", { name: "上下文用量" })).toBeNull();
   });
 
   it("handles busy-state stop guard, removes redundant .mc-status strip, queues, steers, and guards slash commands", async () => {
@@ -521,12 +433,14 @@ describe("T3-aligned Orca bottom composer", () => {
     useAgentThreadsStore.setState({ launch });
 
     const { container } = render(<ThreadComposer session={baseSession} compact />);
-    const textarea = screen.getByRole("textbox", { name: "任务描述" });
-    fireEvent.change(textarea, { target: { value: "中文输入" } });
-    fireEvent.compositionStart(textarea);
-    fireEvent.keyDown(textarea, { key: "Enter" });
+    const textbox = screen.getByRole("textbox", { name: "任务描述" });
+    fill(textbox, "中文输入");
+    fireEvent.compositionStart(textbox);
+    fireEvent.keyDown(textbox, { key: "Enter" });
     expect(launch).not.toHaveBeenCalled();
-    fireEvent.compositionEnd(textarea);
+    fireEvent.compositionEnd(textbox);
+    // ProseMirror suppresses Safari’s trailing IME Enter for 200ms.
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 250);
 
     act(() => {
       useAgentThreadsStore.setState({
@@ -567,7 +481,7 @@ describe("T3-aligned Orca bottom composer", () => {
     expect(document.activeElement).toBe(outside);
     outside.remove();
 
-    fireEvent.change(textarea, { target: { value: "下一步跑测试" } });
+    fill(textbox, "下一步跑测试");
     const queueBtn = screen.getByRole("button", { name: "加入队列" });
     expect(queueBtn.getAttribute("data-action")).toBe("queue");
     fireEvent.click(queueBtn, { detail: 1 });
@@ -578,16 +492,17 @@ describe("T3-aligned Orca bottom composer", () => {
       ),
     );
 
+    await waitFor(() => expect(textbox.textContent).toBe(""));
     // Slash guard: /plan + Ctrl+Enter must NOT steer.
-    fireEvent.change(textarea, { target: { value: "/plan" } });
-    fireEvent.keyDown(textarea, { key: "Enter", ctrlKey: true });
+    fill(textbox, "/plan");
+    fireEvent.keyDown(textbox, { key: "Enter", ctrlKey: true });
     expect(client.steerTurn).not.toHaveBeenCalled();
 
     // Holding Cmd/Ctrl previews Steer and Ctrl+Enter dispatches steerTurn.
-    fireEvent.change(textarea, { target: { value: "补充约束：别改公开接口" } });
+    fill(textbox, "补充约束：别改公开接口");
     fireEvent.keyDown(window, { key: "Control", ctrlKey: true });
     expect(screen.getByRole("button", { name: "补充指令" }).getAttribute("data-action")).toBe("steer");
-    fireEvent.keyDown(textarea, { key: "Enter", ctrlKey: true });
+    fireEvent.keyDown(textbox, { key: "Enter", ctrlKey: true });
     await waitFor(() =>
       expect(client.steerTurn).toHaveBeenCalledWith(
         "run-1",
@@ -614,16 +529,16 @@ describe("T3-aligned Orca bottom composer", () => {
   });
 });
 
-describe("CLI model defaults", () => {
-  it("keeps an implicit model when changing just the effort", async () => {
+describe("Concrete model defaults", () => {
+  it("pins the resolved model when changing just the effort", async () => {
     const client = setupWorkspace();
     const session = { ...baseSession, model: "", reasoning_effort: null };
     useAgentThreadsStore.setState({ sessionsById: { [session.id]: session } });
     render(<ThreadComposer session={session} compact />);
-    fireEvent.click(await screen.findByRole("button", { name: "思考深度" }));
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "高" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^选择模型.*思考深度/ }));
+    fireEvent.keyDown(screen.getByRole("slider"), { key: "ArrowRight" });
     await waitFor(() => expect(client.updateSession).toHaveBeenCalledWith(
-      session.id, expect.objectContaining({ model: "", reasoning_effort: "high" }),
+      session.id, expect.objectContaining({ model: "gpt-5.4", reasoning_effort: "high" }),
     ));
   });
 
@@ -639,7 +554,7 @@ describe("CLI model defaults", () => {
     render(<ThreadComposer session={session} compact />);
     await waitFor(() => expect(useCatalogStore.getState().loaded).toBe(true));
     expect(screen.queryByRole("button", { name: "思考深度" })).toBeNull();
-    fireEvent.change(screen.getByRole("textbox", { name: "任务描述" }), { target: { value: "hello" } });
+    fill(screen.getByRole("textbox", { name: "任务描述" }), "hello");
     fireEvent.click(screen.getByRole("button", { name: "运行" }));
     await waitFor(() => expect(launch).toHaveBeenCalledOnce());
     expect(launch.mock.calls[0][2].model || "").toBe(model);
@@ -666,67 +581,33 @@ describe("CLI model defaults", () => {
     expect(field).toHaveValue("gateway/private");
     expect(screen.queryByRole("button", { name: "默认推理力度" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "默认模型" }));
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: "沿用 CLI 默认" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "自动（上次所选）" }));
     expect(field).toHaveValue("");
     expect(screen.getByRole("button", { name: "默认推理力度" })).toBeVisible();
   });
 
-  it("resolves Claude configured_model via resolved_model when following CLI default", async () => {
+  it("resolves Claude configured_model via resolved_model", async () => {
     const claudeEntry: AgentModelCatalogEntry = {
-      agent_id: "claude",
-      available: true,
-      status: "ready",
-      source: "live",
-      stale: false,
-      catalog_epoch: 1,
-      revision: 1,
+      ...catalogEntries[1],
       configured_model: "claude-opus-5-5",
       configured_effort: "medium",
-      supports_custom_model: true,
-      updated_at: null,
-      error: null,
-      models: [
-        {
-          id: "opus",
-          label: "Opus 5.5",
-          description: null,
-          is_default: true,
-          detail: "opus → claude-opus-5-5",
-          is_legacy: false,
-          resolved_model: "claude-opus-5-5",
-          efforts: ["low", "medium", "high", "max"],
-          effort_options: ["low", "medium", "high", "max"].map((v) => ({ value: v, description: null })),
-          default_effort: null,
-        },
-        {
-          id: "sonnet",
-          label: "Opus 5.5",
-          description: null,
-          is_default: false,
-          detail: "sonnet → claude-opus-5-5",
-          is_legacy: false,
-          resolved_model: "claude-opus-5-5",
-          efforts: ["low", "medium", "high", "max"],
-          effort_options: ["low", "medium", "high", "max"].map((v) => ({ value: v, description: null })),
-          default_effort: null,
-        },
-      ],
+      models: [{
+        ...catalogEntries[1].models[1], label: "Opus 5.5", resolved_model: "claude-opus-5-5",
+      }],
     };
     setupWorkspace({ getCodingCatalog: vi.fn().mockResolvedValue([claudeEntry]) });
     const session = { ...baseSession, executor: "claude" as const, model: "", reasoning_effort: null };
     useAgentThreadsStore.setState({ sessionsById: { [session.id]: session } });
     render(<ThreadComposer session={session} compact />);
-    expect(await screen.findByRole("button", { name: "思考深度" })).toHaveTextContent("中");
-    fireEvent.click(screen.getByRole("button", { name: /^选择模型，Claude Code，Opus 5.5，跟随 CLI 默认/ }));
-    expect(screen.getByText("opus → claude-opus-5-5")).toBeVisible();
-    expect(screen.getByText("sonnet → claude-opus-5-5")).toBeVisible();
+    expect(await screen.findByRole("button", { name: /^选择模型.*思考深度/ })).toHaveTextContent("中");
+    fireEvent.click(screen.getByRole("button", { name: /^选择模型，Claude Code，Opus 5.5，/ }));
+    expect(screen.getByRole("button", { name: "Opus 5.5" })).toHaveAttribute("aria-pressed", "true");
   });
 });
 
 describe("v0.63 composer catalog", () => {
   const button = (name: string | RegExp) => screen.getByRole("button", { name });
   const field = () => screen.getByRole("textbox", { name: "任务描述" });
-  const radio = (name: string) => screen.getByRole("menuitemradio", { name });
   async function mount(patch: Partial<AgentModelCatalogEntry>, model = "", effort: string | null = null) {
     const client = setupWorkspace({
       getCodingCatalog: vi.fn().mockResolvedValue([{ ...catalogEntries[0], ...patch }, catalogEntries[1]]),
@@ -738,14 +619,20 @@ describe("v0.63 composer catalog", () => {
     return client;
   }
 
+  it.each([true, false])("respects catalog custom model support (%s) for remembered IDs", async allowed => {
+    useWorkspaceStore.setState({ lastUsedModels: { codex: "my/private" }, lastUsedEfforts: { codex: "high" } });
+    await mount({ supports_custom_model: allowed });
+    expect(button(/^选择模型/)).toHaveTextContent(allowed ? "my/private" : "GPT-5.4 · 高");
+  });
+
   it("keeps the selected legacy row visible and resets incompatible effort without upgrading", async () => {
     const [main, old] = catalogEntries[0].models;
     const client = await mount({ models: [
       { ...main, efforts: ["high"], default_effort: "high" }, { ...old, is_legacy: true },
       { ...old, id: "prior", label: "Prior", is_legacy: true },
     ] }, old.id, "low");
-    const trigger = button(/^选择模型，Codex，GPT-5.3 Codex$/);
-    expect(trigger).toHaveTextContent(/^GPT-5.3 Codex$/);
+    const trigger = button(/^选择模型，Codex，GPT-5.3 Codex，思考深度 低$/);
+    expect(trigger).toHaveTextContent(/^GPT-5.3 Codex · 低$/);
     expect(trigger.title).toBe(trigger.getAttribute("aria-label"));
     fireEvent.click(trigger);
     expect(button("GPT-5.3 Codex")).toHaveAttribute("aria-pressed", "true");
@@ -753,38 +640,85 @@ describe("v0.63 composer catalog", () => {
     expect(screen.queryByText("Prior")).toBeNull();
     const search = screen.getByLabelText("搜索模型");
     fireEvent.change(search, { target: { value: "prior" } });
-    expect(button("Prior")).toBeVisible();
+    await waitFor(() => expect(button("Prior")).toBeVisible());
     fireEvent.change(search, { target: { value: "" } });
     fireEvent.click(button("GPT-5.4"));
     await waitFor(() => expect(client.updateSession).toHaveBeenCalledWith(
-      baseSession.id, { executor: "codex", model: main.id, reasoning_effort: null },
+      baseSession.id, { executor: "codex", model: main.id, reasoning_effort: "high" },
     ));
   });
 
-  it("shows historical IDs and submits a trimmed custom ID on Enter even with matches elsewhere", async () => {
+  it("shows historical IDs and selects a different agent with Enter", async () => {
     const client = await mount({}, "my/old");
     fireEvent.click(button(/^选择模型/));
     expect(button("my/old")).toHaveAttribute("aria-pressed", "true");
     const search = screen.getByLabelText("搜索模型");
     fireEvent.change(search, { target: { value: "  sonnet  " } });
+    expect(screen.queryByRole("heading", { level: 3 })).toBeNull();
     fireEvent.keyDown(search, { key: "Enter" });
+    await waitFor(() => expect(button(/^选择模型/)).toHaveAttribute("aria-expanded", "false"));
     await waitFor(() => expect(client.updateSession).toHaveBeenCalledWith(
-      baseSession.id, { executor: "codex", model: "sonnet", reasoning_effort: null },
+      baseSession.id, { executor: "claude", model: "sonnet", reasoning_effort: "medium" },
     ));
+  });
+
+  it("keeps rail order stable, flags login failures and commits a browsed slider without closing", async () => {
+    const extra = (agent_id: AgentModelCatalogEntry["agent_id"], status: AgentModelCatalogEntry["status"]) =>
+      ({ ...catalogEntries[0], agent_id, status, models: [], source: "unavailable" as const });
+    const client = setupWorkspace({
+      getCodingCatalog: vi.fn().mockResolvedValue([
+        extra("custom", "unavailable"), extra("gemini", "error"), catalogEntries[1],
+        extra("agy", "signed_out"), extra("dsh", "unavailable"), catalogEntries[0],
+      ]),
+    });
+    useWorkspaceStore.setState({ lastUsedModels: { claude: "opus" }, lastUsedEfforts: { claude: "low" } });
+    render(<ThreadComposer session={baseSession} compact />);
+    fireEvent.click(await screen.findByRole("button", { name: /^选择模型.*思考深度/ }));
+    const rail = screen.getByRole("group", { name: "Agents" });
+    expect(Array.from(rail.querySelectorAll("button"), b => b.title)).toEqual([
+      "Codex", "Claude Code", "Antigravity", "Gemini CLI", "DSH", "Custom",
+    ]);
+    expect(screen.getByRole("heading")).toHaveTextContent("Codex当前");
+    for (const name of ["Antigravity", "Gemini CLI"]) {
+      expect(button(name)).toHaveAttribute("data-attention", "true");
+      fireEvent.click(button(name));
+      expect(screen.queryByRole("button", { name: "使用 " + name })).toBeNull();
+      if (name === "Antigravity") {
+        expect(screen.getByRole("heading")).toHaveTextContent("Antigravity未登录");
+        await waitFor(() => expect(screen.getByText("agy login")).toBeVisible());
+      }
+    }
+    fireEvent.click(button("Claude Code"));
+    expect(screen.getByRole("heading")).toHaveTextContent(/^Claude Code$/);
+    expect(client.updateSession).not.toHaveBeenCalled();
+    const slider = screen.getByRole("slider");
+    expect(slider).toHaveAttribute("aria-valuetext", "低");
+    vi.spyOn(slider, "getBoundingClientRect").mockReturnValue({ left: 0, width: 222 } as DOMRect);
+    for (const type of ["pointerdown", "pointermove", "pointerup"]) {
+      const event = new MouseEvent(type, { bubbles: true, clientX: type === "pointerdown" ? 11 : 211 });
+      fireEvent(slider, Object.assign(event, { pointerId: 1 }));
+    }
+    await waitFor(() => expect(client.updateSession).toHaveBeenCalledWith(
+      baseSession.id, { executor: "claude", model: "opus", reasoning_effort: "max" },
+    ));
+    expect(slider).toBeVisible();
+    expect(button(/^选择模型/)).toHaveAttribute("aria-expanded", "true");
   });
 
   it.each(["loading", "signed_out", "error"] as const)("shows %s without guessed models", async status => {
     const client = await mount({ status, models: [], source: "unavailable" });
     const trigger = button(/^选择模型/);
-    expect(trigger).toHaveTextContent(status === "loading" ? "加载模型…" : "CLI 默认");
+    expect(trigger).toHaveTextContent(status === "loading" ? "加载模型…" : "Codex");
     fireEvent.click(trigger);
     expect(screen.queryByText("GPT-5.4")).toBeNull();
-    expect(button("跟随 CLI 默认")).toHaveAttribute("aria-pressed", "true");
+    expect(trigger).not.toHaveAccessibleName(/CLI 默认|跟随 CLI/);
+    expect(screen.getByRole("slider")).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("slider")).toHaveAttribute("title", "当前模型不支持调节推理强度");
     if (status === "loading") {
       expect(screen.getByRole("status").querySelectorAll("i")).toHaveLength(3);
       await waitFor(() => expect(client.getCodingCatalog).toHaveBeenCalledWith({ agent: "codex", waitMs: 2500 }));
     } else {
-      if (status === "signed_out") expect(screen.getByText("codex login")).toBeVisible();
+      if (status === "signed_out") await waitFor(() => expect(screen.getByText("codex login")).toBeVisible());
       fireEvent.click(button(status === "signed_out" ? "重新检查" : "重试"));
       await waitFor(() => expect(client.refreshCodingCatalog).toHaveBeenCalledWith("codex"));
     }
@@ -799,13 +733,13 @@ describe("v0.63 composer catalog", () => {
     expect(screen.getByRole("status")).toHaveTextContent(hint);
     fireEvent.change(screen.getByLabelText("搜索模型"), { target: { value: "my/custom" } });
     expect(button("使用自定义模型 “my/custom”")).toBeEnabled();
-    expect(button("跟随 CLI 默认")).toBeEnabled();
+    expect(screen.queryByText(/跟随 CLI/)).toBeNull();
   });
 
   it("shows stale listings with retry and never exposes raw error details", async () => {
     await mount({ status: "error", source: "cached", stale: true, error: "probe_failed" });
     fireEvent.click(button(/^选择模型/));
-    expect(button("GPT-5.4")).toBeVisible();
+    await waitFor(() => expect(button("GPT-5.4")).toBeVisible());
     expect(button("重试")).toBeVisible();
     expect(screen.queryByText("probe_failed")).toBeNull();
   });
@@ -817,43 +751,31 @@ describe("v0.63 composer catalog", () => {
     act(() => state.merge(state.context!, [{
       ...catalogEntries[0], revision: 2, models: [{ ...catalogEntries[0].models[0], id: "unknown" }],
     }]));
-    expect(button("思考深度")).toHaveAttribute("aria-expanded", "false");
+    expect(button(/^选择模型/)).toHaveAttribute("aria-expanded", "false");
   });
 
-  it("navigates structured efforts, preserves unknown labels, and clears only the effort", async () => {
+  it("supports all slider keys, including unknown levels, without closing the picker", async () => {
     const efforts = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent", "custom"];
-    const client = await mount({ models: [{
-      ...catalogEntries[0].models[0], efforts, effort_options: efforts.map(value => ({ value, description: "CLI hint" })),
-    }] }, "", "high");
+    const client = await mount({ models: [{ ...catalogEntries[0].models[0], efforts }] }, "", "high");
     fireEvent.keyDown(field(), { key: "E", ctrlKey: true, shiftKey: true });
-    expect(radio("高")).toHaveFocus();
-    expect(radio("高")).toHaveTextContent("深度分析，适合复杂推理与编码");
-    expect(radio("custom")).toHaveTextContent("CLI hint");
-    expect(radio("极致").querySelectorAll("rect")).toHaveLength(4);
-    const key = (key: string) => fireEvent.keyDown(document.activeElement!, { key });
-    key("ArrowDown");
-    expect(radio("超高")).toHaveFocus();
-    key("End");
-    expect(radio("custom")).toHaveFocus();
-    key("ArrowUp");
-    expect(radio("持久")).toHaveFocus();
-    key("Escape");
+    const slider = screen.getByRole("slider");
+    expect(slider).toHaveFocus();
+    expect(slider).toHaveAttribute("aria-valuetext", "高");
+    for (const [key, text] of [
+      ["ArrowUp", "超高"], ["End", "custom"], ["ArrowLeft", "持久"], ["ArrowDown", "极致"],
+      ["PageDown", "最大"], ["PageUp", "极致"], ["Home", "关闭"], ["ArrowRight", "极简"],
+    ]) {
+      fireEvent.keyDown(slider, { key });
+      await waitFor(() => {
+        expect(slider).toHaveAttribute("aria-valuetext", text);
+        expect(slider).not.toHaveAttribute("aria-busy");
+      });
+      expect(slider).toHaveFocus();
+    }
+    expect(client.updateSession).toHaveBeenLastCalledWith(
+      baseSession.id, { executor: "codex", model: "gpt-5.4", reasoning_effort: "minimal" },
+    );
+    fireEvent.keyDown(slider, { key: "Escape" });
     expect(field()).toHaveFocus();
-    fireEvent.click(button("思考深度"));
-    expect(radio("高")).toHaveFocus();
-    key("Home");
-    expect(radio("跟随 CLI")).toHaveFocus();
-    key(" ");
-    await waitFor(() => expect(field()).toHaveFocus());
-    expect(client.updateSession).toHaveBeenCalledWith(baseSession.id, {
-      executor: "codex", model: "", reasoning_effort: null,
-    });
-    fireEvent.click(button("思考深度"));
-    expect(radio("跟随 CLI")).toHaveFocus();
-    key("ArrowDown");
-    key("Enter");
-    await waitFor(() => expect(client.updateSession).toHaveBeenLastCalledWith(
-      baseSession.id, { executor: "codex", model: "", reasoning_effort: "off" },
-    ));
   });
 });

@@ -134,7 +134,7 @@ export function WorkspaceRail({ desk }: { desk: DeskNavigation }) {
           <button
             className="desk-row"
             aria-pressed={deskTool === "canvas"}
-            onClick={() => showDeskTool("canvas")}
+            onClick={() => useWorkspaceStore.getState().openProjectMemoryList()}
           >
             <Network />
             {t("项目记忆", "Project memory")}

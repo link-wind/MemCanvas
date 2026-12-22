@@ -1,7 +1,9 @@
+import { ReasoningRow } from "./ReasoningRow";
+import { ToolRunRow } from "./ToolRunRow";
 import { ChevronRight } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { create } from "zustand";
-import type { AgentRunDetail, AgentTraceToolCall } from "../../api/types";
+import type { AgentRunDetail, BotEvent } from "../../api/types";
 import type { ThreadRun } from "../../stores/useAgentThreadsStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 
@@ -23,28 +25,10 @@ type Props = {
   startedAt?: string;
   finishedAt?: string | null;
   run?: ThreadRun;
+  saved?: BotEvent;
   zh: boolean;
   children?: ReactNode;
 };
-
-type ToolGroup = { name: string; count: number; failed: number; durationMs: number };
-
-function groupTools(calls: AgentTraceToolCall[]): ToolGroup[] {
-  const groups: ToolGroup[] = [];
-  for (const call of calls) {
-    const prev = groups.at(-1);
-    const failed = call.ok === false || call.status === "error" ? 1 : 0;
-    const ms = call.duration_ms ?? 0;
-    if (prev && prev.name === call.name) {
-      prev.count += 1;
-      prev.failed += failed;
-      prev.durationMs += ms;
-    } else {
-      groups.push({ name: call.name, count: 1, failed, durationMs: ms });
-    }
-  }
-  return groups;
-}
 
 function verdictLabel(status: string, elapsed: number | null, toolCount: number, zh: boolean): string {
   const suffix = toolCount > 0 ? (zh ? ` · ${toolCount} 次工具` : ` · ${toolCount} tool${toolCount === 1 ? "" : "s"}`) : "";
@@ -62,7 +46,7 @@ function verdictLabel(status: string, elapsed: number | null, toolCount: number,
   return (zh ? `已用时 ${elapsed}s` : `Worked for ${elapsed}s`) + suffix;
 }
 
-export function TurnWorkingStatus({ runId, running, status, startedAt, finishedAt, run, zh, children }: Props) {
+export function TurnWorkingStatus({ runId, running, status, startedAt, finishedAt, run, saved, zh, children }: Props) {
   const client = useWorkspaceStore((s) => s.client);
   const mode = useExpanded((s) => s.byRun.get(runId));
   const [now, setNow] = useState(Date.now);
@@ -97,7 +81,13 @@ export function TurnWorkingStatus({ runId, running, status, startedAt, finishedA
   const steps = run?.liveSteps.length
     ? run.liveSteps
     : (run?.result?.traces ?? loaded?.run.traces ?? run?.record?.traces ?? []);
-  const allCalls = steps.flatMap((step) => step.tool_calls);
+  const calls = (run?.result?.traces ?? run?.record?.traces ?? []).flatMap(s => s.tool_calls);
+  const allCalls = calls.length ? calls : saved?.tool_calls?.length ? saved.tool_calls : steps.flatMap(s => s.tool_calls);
+  const coding = run?.result?.coding_summary ?? run?.result?.cost?.coding_summary ?? run?.record?.cost?.coding_summary;
+  const reasoning = coding?.reasoning_text || saved?.reasoning_text || run?.streamingReasoning;
+  const thought = reasoning && <ReasoningRow runId={runId} text={reasoning} zh={zh}
+    started={running ? run?.reasoningStart : undefined}
+    duration={coding?.reasoning_duration_ms ?? saved?.reasoning_duration_ms ?? run?.reasoningDuration} />;
   const start = Date.parse(
     startedAt || run?.startedAt || run?.record?.created_at || loaded?.run.created_at || "",
   );
@@ -112,41 +102,32 @@ export function TurnWorkingStatus({ runId, running, status, startedAt, finishedA
   }
   const elapsed = Number.isFinite(duration) ? Math.max(0, Math.floor(duration / 1000)) : null;
 
+  if (allCalls.length) return <>{thought}
+    <ToolRunRow calls={allCalls} runId={runId} elapsed={elapsed} status={running ? "running" : status ?? run?.status ?? "completed"} zh={zh} />
+  </>;
+  if (running && run?.reasoningStart != null) return thought;
   if (running) {
-    const tool = steps.at(-1)?.tool_calls.find((call) => call.status === "running");
     const action = run?.disconnected
       ? zh ? "连接中断" : "Disconnected"
-      : tool?.name || (run?.streamingText ? (zh ? "正在回复" : "Writing") : zh ? "处理中" : "Working");
+      : (run?.streamingText ? (zh ? "正在回复" : "Writing") : zh ? "处理中" : "Working");
     return (
-      <div className="chat-line mc-working-status" role="status" data-status="running">
+      <>{thought}<div className="chat-line mc-working-status" role="status" data-status="running">
         <i className="chat-dot" />
         <span className={run?.disconnected ? undefined : "mc-shimmer"}>
           {action}
           {elapsed !== null && <span className="mc-elapsed"> {elapsed}s</span>}
         </span>
-      </div>
+      </div></>
     );
   }
 
   const finalStatus = status || run?.status || loaded?.run.status || "completed";
-  const grouped = open ? groupTools(allCalls) : [];
-  const lines = !open
-    ? []
-    : grouped.length
-      ? grouped.map((g) => {
-          const times = g.count > 1 ? ` ×${g.count}` : "";
-          const ms = g.durationMs > 0 ? ` · ${Math.round(g.durationMs)} ms` : "";
-          const err = g.failed > 0 ? (zh ? ` · ${g.failed} 失败` : ` · ${g.failed} failed`) : "";
-          return `${g.name}${times}${ms}${err}`;
-        })
-      : spans.length
-        ? spans.map((s) => `${s.name} · ${Math.round(s.duration_ms)} ms · ${s.status}`)
-        : steps.map((s) => `#${s.step} ${s.tool_calls.map((c) => c.name).join(" · ")}`);
-
+  const lines = spans.map(s => s.name + " · " + Math.round(s.duration_ms) + " ms · " + s.status);
   const summary = verdictLabel(finalStatus, elapsed, allCalls.length, zh);
 
   return (
     <>
+      {thought}
       <button
         type="button"
         className="chat-line mc-working-status"
@@ -160,7 +141,7 @@ export function TurnWorkingStatus({ runId, running, status, startedAt, finishedA
       {open && (
         <div className="chat-detail">
           <div className={mode === "preview" && (lines.length > 4 || !!children) ? "chat-preview" : undefined}>
-            {lines.join("\n") || (zh ? "暂无步骤记录" : "No steps recorded")}
+            {lines.length ? lines.map(line => line + "\n") : zh ? "暂无步骤记录" : "No steps recorded"}
           </div>
           {(!!children || lines.length > 4) && (
             <button

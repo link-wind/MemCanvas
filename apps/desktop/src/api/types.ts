@@ -2,10 +2,12 @@ import type * as Wire from "./schema.generated";
 import type { AgentRunResult } from "./schema.generated";
 
 export type * from "./schema.generated";
+export type MemoryCategory = Wire.MemoryItem["category"];
 export type ReviewOptions = Wire.ReviewRequest;
 export type BotRequest = Wire.Post["/api/canvases/{canvas_id}/bot-home"]["body"];
 export type CapsuleContract = Wire.CapsuleContract_Output;
-export type CodingPreferences = Required<Wire.CodingPreferences>;
+export type CodingPreferences = Wire.CodingPreferences & Required<Pick<Wire.CodingPreferences,
+  "preferred_coding_agent" | "auto_sync_drift_after_code_run" | "cli_overrides">>;
 // SQLite history and old snapshots predate the revision envelope.
 export type ServerEvent = Pick<Wire.RuntimeEvent, "event_type"> & Partial<Wire.RuntimeEvent>;
 export type BotView = Omit<Wire.BotView, "state_rev"> & { state_rev?: number };

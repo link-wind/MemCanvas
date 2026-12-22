@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import uuid
 from datetime import UTC, datetime
 from enum import Enum
@@ -33,6 +34,7 @@ from memcanvas_server.coding.packet import build_coding_task_packet
 from memcanvas_server.orchestration.ambient import turn_memory
 
 from .execution import execute_run
+from .session_history import conversation_history
 from .session_runtime import ActiveRun
 
 if TYPE_CHECKING:
@@ -87,18 +89,31 @@ def launch(
                 # A historical session never implies permission to write to the checkout.
                 permission_mode = permission_mode or "read-only"
         preferences = state.coding_preferences()
+        coordinated = (
+            coordination_task_id or follow_up_of_attempt_id
+            or (artifact_seed or {}).get("coordination_attempt_id")
+        )
+        use_defaults = not coordinated and inherit_session_options
+        last_agent = getattr(preferences, "last_used_agent", None) if use_defaults else None
         adapter = get_coding_adapter(
-            coding_agent or preferences.preferred_coding_agent, preferences.cli_overrides
+            coding_agent or last_agent or preferences.preferred_coding_agent,
+            preferences.cli_overrides,
         )
         inherit = (
             session
             if inherit_session_options and session and session.executor == adapter.id
             else None
         )
+        chosen_model = model.strip() if isinstance(model, str) else None
+        chosen_effort = reasoning_effort.strip() if isinstance(reasoning_effort, str) else None
         if model is _Unset.INHERIT:
             model = inherit.model if inherit else None
+            if use_defaults and session is None:
+                model = getattr(preferences, "last_used_models", {}).get(adapter.id)
         if reasoning_effort is _Unset.INHERIT:
             reasoning_effort = inherit.reasoning_effort if inherit else None
+            if use_defaults and session is None:
+                reasoning_effort = getattr(preferences, "last_used_efforts", {}).get(adapter.id)
         model = model or None
         reasoning_effort = reasoning_effort or None
         effective_transport = resolve_coding_transport(adapter, transport)
@@ -134,23 +149,6 @@ def launch(
         hits, rules = turn_memory(
             ws, ws_dir, canvas_id, prompt, session, focused_node_id, artifact_seed
         )
-        direct_packet = (
-            None
-            if isolated
-            else build_coding_task_packet(
-                ws,
-                ws_dir,
-                actor_id,
-                canvas_id,
-                prompt=prompt,
-                ambient_rules=rules,
-                attachments_section=attachments_section,
-                focused_node_id=focused_node_id,
-                working_budget=working_budget,
-                read_only_folder=root if non_git else None,
-                read_only=permission_mode == "read-only",
-            )
-        )
         if not adapter.executable():
             raise InvalidReferenceError(f"{adapter.name} CLI is unavailable.")
         direct_key = json.dumps([adapter.id, str(root), None])
@@ -165,6 +163,25 @@ def launch(
             resume_session_id = saved
         if resume_session_id and (not adapter.supports_resume or resume_session_id.startswith("-")):
             raise InvalidReferenceError(f"Invalid external session for {adapter.name}.")
+        history = conversation_history(ws, session) if not resume_session_id else ""
+        direct_packet = (
+            None
+            if isolated
+            else build_coding_task_packet(
+                ws,
+                ws_dir,
+                actor_id,
+                canvas_id,
+                prompt=prompt,
+                ambient_rules=rules,
+                conversation_history=history,
+                attachments_section=attachments_section,
+                focused_node_id=focused_node_id,
+                working_budget=working_budget,
+                read_only_folder=root if non_git else None,
+                read_only=permission_mode == "read-only",
+            )
+        )
         sync_drift = not non_git and (
             preferences.auto_sync_drift_after_code_run
             if auto_sync_drift is None
@@ -227,6 +244,15 @@ def launch(
             )
         if registered.id != run_id:
             return registered.id
+        if (
+            not coordinated and (chosen_model or chosen_effort)
+            and hasattr(state, "record_last_used_model")
+        ):
+            # An admitted run must still be scheduled if the preferences file is read-only.
+            try:
+                state.record_last_used_model(adapter.id, model=chosen_model, effort=chosen_effort)
+            except OSError:
+                logging.getLogger(__name__).warning("Could not save model choice", exc_info=True)
         active = ActiveRun(
             capabilities=adapter.capabilities,
             run_id=run_id,
@@ -250,6 +276,7 @@ def launch(
         model=model,
         direct_packet=direct_packet,
         rules=rules,
+        history=history,
         resolved_attachments=resolved_attachments,
         attachments_section=attachments_section,
         resume_session_id=resume_session_id,

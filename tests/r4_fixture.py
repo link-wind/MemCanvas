@@ -45,4 +45,8 @@ def hashes(path):
             result[table] = sorted(hashlib.sha256(json.dumps(
                 row, default=bytes.hex, ensure_ascii=False).encode()).hexdigest()
                 for row in db.execute(f'SELECT {columns} FROM "{table}"'))
+        # A successful upgrade adds an empty guard, never backfilled from chat.
+        # On rollback any leftover DDL still changes the legacy hash comparison.
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='projects'").fetchone():
+            assert result.pop("forgotten_memories") == []
         return result

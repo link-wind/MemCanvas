@@ -1,3 +1,4 @@
+import { loadPreferences, mergeMemory } from "./modelMemory";
 import { useWorkspaceStore } from "./useWorkspaceStore";
 import { useCanvasStore } from "./useCanvasStore";
 import { useAgentThreadsStore } from "./useAgentThreadsStore";
@@ -17,8 +18,8 @@ export async function enterProject(target: Pick<Project, "id"> | { root_path: st
     ? await registry.switchProject(target.id)
     : await registry.registerProject(target.root_path);
   const next = client.forProject(project.id);
-  const [info, canvases, capsules, artifacts] = await Promise.all([
-    next.getWorkspace(), next.listCanvases(), next.listCapsules(), next.listArtifacts().catch(() => []),
+  const [info, canvases, capsules, artifacts, prefs] = await Promise.all([
+    next.getWorkspace(), next.listCanvases(), next.listCapsules(), next.listArtifacts().catch(() => []), loadPreferences(next),
   ]);
   if (version !== revision || useWorkspaceStore.getState().client !== client) return;
   if (info.workspace_dir !== workspace.workspace_dir || info.project_id !== project.id ||
@@ -26,6 +27,7 @@ export async function enterProject(target: Pick<Project, "id"> | { root_path: st
   const key = (id?: string) => JSON.stringify([info.workspace_dir, id]);
   drafts.set(key(workspace.project_id), useAgentThreadsStore.getState().draftsBySession);
   useWorkspaceStore.setState({
+    ...mergeMemory(info, prefs),
     client: next, workspace: info, canvases, capsules, artifacts, wsConnected: false,
     repoStatus: null, codingAgents: [], activePage: "bots", deskTool: null,
     canvasOriginId: null, pendingTaskId: null, pendingDraftNodeIds: null,

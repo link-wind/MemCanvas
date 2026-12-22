@@ -1,67 +1,10 @@
-import { offlineCli } from "./offlineCli";
 import { expect, test } from "@playwright/test";
-import { execFileSync, spawn } from "node:child_process";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
+import { startComposerServer } from "./composerServer";
 
-const desktop = fileURLToPath(new URL("../", import.meta.url));
-
-async function startComposerServer() {
-  const root = await mkdtemp(join(await realpath(tmpdir()), "mc-t3-"));
-  const dir = join(root, "project");
-  const repo = join(root, "repo");
-  execFileSync("git", ["init", "-q", "-b", "main", repo]);
-  await writeFile(join(repo, "app.py"), "def greet():\n    return 'hello'\n");
-  execFileSync("git", ["-C", repo, "add", "app.py"]);
-  execFileSync("git", [
-    "-C", repo,
-    "-c", "user.name=Test",
-    "-c", "user.email=test@example.com",
-    "commit", "-qm", "Initial",
-  ]);
-  const child = spawn(
-    join(desktop, "../../.venv/bin/python"),
-    [
-      join(desktop, "e2e/fixtures/bot_server.py"),
-      "--dev",
-      "--port", "0",
-      "--workspace", dir,
-      "--workspaces-root", root,
-      "--web-dist", process.env.MC_TEST_DIST || join(desktop, "dist"),
-      "--parent-pid", String(process.pid),
-    ],
-    {
-      env: {
-        ...offlineCli(root, true),
-        PATH: process.env.PATH,
-        MC_FIXTURE_ROOT: root,
-      },
-    },
-  );
-  let log = "";
-  child.stderr.on("data", (chunk) => {
-    log = (log + chunk).slice(-8000);
-  });
-  const url = await new Promise<string>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(log)), 12000);
-    child.once("exit", () => {
-      clearTimeout(timer);
-      reject(new Error(log));
-    });
-    createInterface({ input: child.stdout }).on("line", (line) => {
-      if (line.startsWith("{") && JSON.parse(line).event === "ready") {
-        clearTimeout(timer);
-        resolve("http://127.0.0.1:" + JSON.parse(line).port);
-      }
-    });
-  });
-  return { root, repo, url, child };
-}
-
-test("T3 composer parity: subtractions, split pills, cross-CLI search, env bar, shortcuts & multimodal attachments", async ({
+test("T3 composer parity: subtractions, unified picker, cross-CLI search, env bar, shortcuts & multimodal attachments", async ({
   page,
   request,
 }) => {
@@ -91,7 +34,7 @@ test("T3 composer parity: subtractions, split pills, cross-CLI search, env bar, 
     await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
     await page.goto(url);
     const button = (name: string) => page.getByRole("button", { name, exact: true });
-    const composer = page.locator(".desk-main textarea:visible").first();
+    const composer = page.locator(".desk-main .mc-prompt:visible").first();
     await expect(composer).toBeVisible();
 
     // 1. Subtractions: no plain-text plan bar & no empty context usage ring on idle fresh session.
@@ -100,7 +43,7 @@ test("T3 composer parity: subtractions, split pills, cross-CLI search, env bar, 
     await expect(page.locator(".desk-chat-refs")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "上下文用量" })).toHaveCount(0);
 
-    // 2. 24px Git branch/worktree env bar + 1-click Local <-> Worktree toggle.
+    // 2. 22px Git branch/worktree env bar + 1-click Local <-> Worktree toggle.
     const envBar = page.locator('[data-slot="composer-env-bar"]');
     await expect(envBar).toContainText("main");
     const locBtn = button("切换工作区模式");
@@ -110,40 +53,57 @@ test("T3 composer parity: subtractions, split pills, cross-CLI search, env bar, 
     await locBtn.click();
     await expect(locBtn).toContainText("本机工作区");
 
-    // 3. Split Model & Effort pills + unified cross-CLI search (Codex -> Claude -> Codex via rail).
-    await expect(button("思考深度")).toBeVisible();
+    // 3. Cross-agent selection with Enter, then back through the rail.
+    const model = page.locator(".desk-main .mc-model");
+    await expect(model).toContainText("中");
     await page.getByRole("button", { name: /^选择模型，/ }).click();
     await page.getByRole("textbox", { name: "搜索模型" }).fill("sonnet");
-    await button("Claude Code").click();
-    await button("Claude Sonnet").click();
+    await expect(button("Claude Sonnet")).toBeVisible();
+    await page.keyboard.press("Enter");
     await expect(page.getByRole("button", { name: /^选择模型，/ })).toContainText(/Claude/);
-    await expect(composer).toBeFocused();
-
-    await page.getByRole("button", { name: /^选择模型，/ }).click();
+    await expect(model).toHaveAttribute("aria-expanded", "false");
+    await model.click();
     await button("Codex CLI").click();
+    await expect(page.locator(".mc-agent-heading")).toHaveText("Codex");
+    await expect(page.getByRole("slider")).not.toHaveAttribute("aria-disabled", "true");
     await page.getByRole("textbox", { name: "搜索模型" }).fill("5.4");
     await page.getByRole("button", { name: "GPT-5.4", exact: true }).click();
-    await button("思考深度").click();
-    await page.getByRole("menuitemradio", { name: "高", exact: true }).click();
-    await expect(button("思考深度")).toContainText("高");
+    await expect(model).toHaveText("GPT-5.4 · 中");
+    await expect(model).toHaveAttribute("aria-expanded", "false");
+    await model.click();
+    const slider = page.getByRole("slider");
+    const thumb = slider.locator("[data-effort-thumb]");
+    await expect(thumb).toHaveCSS("width", "22px");
+    const start = (await thumb.boundingBox())!;
+    await page.mouse.move(start.x + 11, start.y + 11);
+    await page.mouse.down();
+    const track = (await slider.boundingBox())!;
+    await page.mouse.move(track.x + track.width + 10, track.y + 14, { steps: 10 });
+    await expect(slider).toHaveAttribute("aria-valuetext", "高");
+    await expect(model).toContainText("中");
+    await page.mouse.up();
+    await expect(model).toHaveText("GPT-5.4 · 高");
+    await expect(slider).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(composer).toBeFocused();
 
     // 4. Shift+Tab cycles permission modes.
-    await expect(button("权限")).toContainText("只读");
+    await expect(button("权限")).toHaveAttribute("aria-description", "只读");
     await composer.press("Shift+Tab");
-    await expect(button("权限")).toContainText("询问");
+    await expect(button("权限")).toHaveAttribute("aria-description", "询问");
     await composer.press("Shift+Tab");
-    await expect(button("权限")).toContainText("自动");
+    await expect(button("权限")).toHaveAttribute("aria-description", "自动");
     await composer.press("Shift+Tab");
-    await expect(button("权限")).toContainText("只读");
+    await expect(button("权限")).toHaveAttribute("aria-description", "只读");
 
     // 5. Clean @ memory pill + PNG screenshot paste + >16 KiB large-paste auto-collapse -> real backend passthrough!
     await composer.fill("ORCA_MEDIA 检视截图与日志 @附件");
     await expect(page.getByRole("option", { name: /附件传输约束/ })).toBeVisible();
     await composer.press("Enter");
-    await expect(page.locator(".mc-pill-bar")).toContainText("决策 · 附件传输约束");
-    await expect(composer).toHaveValue("ORCA_MEDIA 检视截图与日志 ");
+    await expect(composer.locator('[data-pill="memoryRef"]')).toHaveText("附件传输约束");
+    await expect(composer).toHaveText("ORCA_MEDIA 检视截图与日志 附件传输约束");
 
-    // Dispatch real PNG ClipboardEvent paste onto the textarea.
+    // Dispatch real PNG ClipboardEvent paste onto the editor.
     await composer.evaluate((el) => {
       const pngBytes = Uint8Array.from(
         atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2S8AAAAASUVORK5CYII="),
@@ -161,11 +121,9 @@ test("T3 composer parity: subtractions, split pills, cross-CLI search, env bar, 
       dt.setData("text/plain", "2026-12-22 INFO worker event payload\n".repeat(600));
       el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
     });
-    const textChip = page.locator(".mc-pill-bar .mc-att-chip").filter({ hasText: /pasted-\d+lines\.txt/ });
-    await expect(textChip).toBeVisible();
-
-    // Click text chip -> inspect preview dialog -> close cleanly.
-    await textChip.locator(".mc-att-open").click();
+    const textChip = composer.locator('[data-pill="pastedText"]');
+    await expect(textChip).toContainText("Pasted text");
+    await textChip.click();
     const preview = page.locator(".mc-att-preview-card");
     await expect(preview).toContainText("worker event payload");
     await preview.getByRole("button", { name: "关闭预览" }).click();
@@ -180,12 +138,15 @@ test("T3 composer parity: subtractions, split pills, cross-CLI search, env bar, 
 
     // 6. ArrowUp recalls previous prompt, ArrowDown restores unsent draft.
     await composer.fill("暂存中的草稿");
-    await composer.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(0, 0));
+    await composer.evaluate(el => {
+      (el as HTMLElement & { editor: { commands: { setTextSelection(pos: number): void } } }).editor.commands.setTextSelection(1);
+    });
+    await expect.poll(() => composer.evaluate(() => getSelection()?.anchorOffset)).toBe(0);
     await composer.press("ArrowUp");
-    await expect(composer).toHaveValue("ORCA_MEDIA 检视截图与日志");
-    await composer.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(el.value.length, el.value.length));
+    await expect(composer).toHaveText("ORCA_MEDIA 检视截图与日志 #1");
+
     await composer.press("ArrowDown");
-    await expect(composer).toHaveValue("暂存中的草稿");
+    await expect(composer).toHaveText("暂存中的草稿");
 
     // 7. Zero horizontal overflow across 1440x900, 1024x680, and 320x680 in dark & light themes.
     for (const colorScheme of ["dark", "light"] as const) {
@@ -211,8 +172,7 @@ test("T3 composer parity: subtractions, split pills, cross-CLI search, env bar, 
       }
       await button("切换侧栏").click();
       await page.setViewportSize({ width: 320, height: 680 });
-      await expect(button("更多选项")).toBeVisible();
-      await expect(page.locator(".desk-main .chat-bar")).toHaveAttribute("data-compact", "true");
+      await expect(model).toBeVisible();
       const narrow = await page.evaluate(() => {
         const bar = document.querySelector<HTMLElement>(".desk-main .chat-bar");
         return bar ? bar.scrollWidth - bar.clientWidth : -1;
@@ -273,56 +233,245 @@ test("v0.63 socket catalog, model rail, effort and runtime settings across theme
     expect(await (await initial).json()).toContainEqual(expect.objectContaining({ agent_id: "codex", status: "loading" }));
     await expect(picker).toHaveText("加载模型…");
     await rm(join(root, "hold-catalog"));
-    await expect(picker).toHaveText("GPT-6.3-Astra · 默认");
+    await expect(picker).toHaveText("GPT-6.3-Astra · 中");
     expect(frames.length).toBeGreaterThan(0);
     expect(refreshes).toEqual([]);
     await picker.click();
     await button("Claude Code").click();
     await expect(page.getByText("opus → claude-opus-5-5")).toBeVisible();
-    await expect(picker).toHaveText("GPT-6.3-Astra · 默认");
+    await expect(picker).toHaveText("GPT-6.3-Astra · 中");
     await button("Codex CLI").click();
     await button("更多模型 (2)").click();
     await button("GPT-5.4").click();
-    await expect(picker).toHaveText("GPT-5.4");
+    await expect(picker).toHaveText("GPT-5.4 · 中");
+    await expect(picker).toHaveAttribute("aria-expanded", "false");
     await picker.click();
     await expect(button("GPT-5.4")).toHaveAttribute("aria-pressed", "true");
-    await page.getByRole("button", { name: /^跟随 CLI 默认/ }).click();
-    await expect(picker).toHaveText("GPT-6.3-Astra · 默认");
+    await expect.poll(() => page.evaluate(() =>
+      JSON.parse(localStorage.getItem("mc:lastModelChoice:v1") || "{}").lastUsedModels?.codex,
+    )).toBe("gpt-5.4");
+    await page.reload();
+    await expect(picker).toHaveText("GPT-5.4 · 中");
+    await picker.click();
+    await expect(page.locator(".mc-model-menu")).not.toContainText(/跟随 CLI|CLI 默认/);
+    await button("GPT-6.3-Astra").click();
+    await expect(picker).toHaveText("GPT-6.3-Astra · 中");
+    await page.keyboard.press("Escape");
 
     for (const colorScheme of ["dark", "light"] as const) {
       await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
       for (const width of [1440, 1024, 320]) {
         if (width === 320) await button("切换侧栏").click();
         await page.setViewportSize({ width, height: width === 1440 ? 900 : 680 });
-        if (width === 320) await expect(page.locator(".desk-main .chat-bar")).toHaveAttribute("data-compact", "true");
-        await expect.poll(() => picker.locator("span").evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+        if (width === 1440) await expect(button("更多选项")).toHaveCount(0);
+        if (width !== 320) await expect.poll(() => picker.locator("span").evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
         await picker.click();
         await expect(button("更多模型 (2)")).toHaveAttribute("aria-expanded", "false");
         await expect(button("GPT-5.4")).toHaveCount(0);
         await geometry(".mc-model-menu", width === 1440 ? "model-picker-1440-" + colorScheme
           : width === 320 && colorScheme === "dark" ? "narrow-320-dark" : undefined);
         await page.keyboard.press("Escape");
-        if (width === 1440) await button("思考深度").click();
-        else await composer.press("Control+Shift+E");
-        await expect(page.getByRole("menuitemradio", { name: "跟随 CLI" })).toBeFocused();
-        await geometry(".mc-effort-menu", width === 1440 ? "effort-menu-1440-" + colorScheme : undefined);
+        await composer.press("Control+Shift+E");
+        await expect(page.getByRole("slider")).toBeFocused();
+        await expect(page.locator(".mc-effort-tray")).toHaveCSS("height", "38px");
+        await geometry(".mc-effort-tray", width === 1440 ? "effort-menu-1440-" + colorScheme : undefined);
         await page.keyboard.press("Escape");
         await expect(composer).toBeFocused();
-        await button("更多选项").click();
-        await geometry(".mc-overflow");
+        await picker.click();
         await button("会话运行设置…").click();
         await geometry(".mc-runtime", width === 1024 && colorScheme === "dark" ? "runtime-settings-1024-dark" : undefined);
-        await button("协议").click();
-        await page.getByRole("menuitemradio", { name: "exec" }).click();
-        await expect(button("协议")).toHaveText("exec");
+        await button("exec").click();
+        await expect(button("exec")).toHaveAttribute("aria-pressed", "true");
         await button("恢复自动").click();
-        await expect(button("协议")).toHaveText("自动");
+        await expect(button("exec")).toHaveAttribute("aria-pressed", "false");
         await page.keyboard.press("Escape");
       }
       await page.setViewportSize({ width: 1440, height: 900 });
       await button("切换侧栏").click();
     }
     expect(errors).toEqual([]);
+  } finally {
+    child.kill("SIGTERM");
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("v0.64 Portal geometry, concrete effort, branch switching and dirty conflicts", async ({ page, request }) => {
+  const { root, repo, url, child } = await startComposerServer();
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const field = page.getByRole("textbox", { name: "任务描述" });
+  const model = page.locator(".desk-main .mc-model");
+  const popup = page.locator('[data-slot="popover"].mc-float');
+  const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
+  async function capture(name: string) {
+    if (!process.env.MC_CAPTURES) return;
+    await page.mouse.move(1, 1);
+    await page.screenshot({ path: join(process.env.MC_CAPTURES, name + ".png"), animations: "disabled" });
+  }
+  async function aboveEditor() {
+    await expect(popup).toBeVisible();
+    await expect(popup).toBeInViewport({ ratio: 1 });
+    const panel = (await popup.boundingBox())!;
+    const input = (await field.boundingBox())!;
+    expect(Math.max(0, panel.y + panel.height - input.y)).toBe(0);
+    expect(await popup.evaluate(el => !!el.closest(".chat-box"))).toBe(false);
+  }
+  const changes: Record<string, string>[] = [];
+  page.on("request", req => {
+    if (req.method() === "PATCH" && req.url().includes("/api/agent/sessions/")) changes.push(req.postDataJSON());
+  });
+  try {
+    git("branch", "feat/composer");
+    git("branch", "fix/scroll");
+    await writeFile(join(repo, "app.py"), "updated\n");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qam", "update");
+    await expect(request.post(url + "/api/workspace/bind-repo", { data: { repo_root: repo } })).resolves.toBeOK();
+    await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+    await page.goto(url);
+    await expect(model).toHaveText("GPT-6.3-Astra · 中");
+    await expect(button("更多选项")).toHaveCount(0);
+    await button("权限").hover();
+    await expect(page.getByRole("tooltip")).toContainText("只读");
+    await page.mouse.move(1, 1);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+      await capture("idle-1440-" + colorScheme);
+      await field.press("Control+Shift+M");
+      await expect(page.getByLabel("搜索模型")).toBeFocused();
+      await aboveEditor();
+      await capture("switcher-1440-" + colorScheme);
+      if (colorScheme === "dark") {
+        await button("会话运行设置…").click();
+        await aboveEditor();
+        await capture("runtime-settings-1440-dark");
+        await button("返回模型选择").click();
+      }
+      await page.keyboard.press("Escape");
+      await expect(field).toBeFocused();
+    }
+    await model.click();
+    await expect(popup).toBeVisible();
+    await model.click();
+    await expect(popup).toHaveCount(0);
+    const idleHeight = (await field.boundingBox())!.height;
+    await field.fill("检查分支切换\n".repeat(60));
+    const sizes = await field.evaluate(el => {
+      const pane = el.closest(".mc-chat-pane")!;
+      return {
+        pane: pane.clientHeight, transcript: pane.querySelector(".mc-transcript")!.clientHeight,
+        input: el.clientHeight, scroll: el.scrollHeight,
+      };
+    });
+    expect(sizes.input).toBeGreaterThan(idleHeight);
+    expect(sizes.input).toBeLessThan(sizes.scroll);
+    expect(sizes.transcript).toBeGreaterThanOrEqual(sizes.pane * 0.4);
+    await field.press("Control+Shift+M");
+    await aboveEditor();
+    await page.keyboard.press("Escape");
+    await field.fill("@");
+    await aboveEditor();
+    await page.keyboard.press("Escape");
+    await field.fill("检查分支切换\n保留本地改动");
+    await field.press("Control+Shift+A");
+    await expect(page.locator(".mc-permissions")).toBeVisible();
+    await aboveEditor();
+    await page.keyboard.press("Escape");
+    await button("切换分支 main").click();
+    await expect(button("feat/composer")).toBeEnabled();
+    await aboveEditor();
+    await capture("branch-picker-1440-dark");
+    await page.getByLabel("搜索本地分支").fill("composer");
+    await expect(button("fix/scroll")).toHaveCount(0);
+    await button("feat/composer").click();
+    await expect(button("切换分支 feat/composer")).toBeVisible();
+    expect(git("branch", "--show-current")).toBe("feat/composer");
+    await writeFile(join(repo, "app.py"), "unsaved\n");
+    await button("切换分支 feat/composer").click();
+    await expect(popup).toContainText("1 个文件");
+    const response = page.waitForResponse(res => res.url().endsWith("/api/repo/git/checkout"));
+    await button("main").click();
+    expect((await response).status()).toBe(409);
+    await expect(popup.getByRole("alert")).toContainText("conflicting local changes");
+    expect(git("branch", "--show-current")).toBe("feat/composer");
+    await page.keyboard.press("Escape");
+    await field.press("Control+Shift+E");
+    await page.getByRole("slider").press("ArrowRight");
+    await expect(model).toHaveText("GPT-6.3-Astra · 高");
+    expect(changes.at(-1)).toMatchObject({ executor: "codex", model: "gpt-6.3-astra", reasoning_effort: "high" });
+    await page.keyboard.press("Escape");
+    await field.fill("");
+    for (const width of [1024, 320]) {
+      if (width === 320) await button("切换侧栏").click();
+      await page.setViewportSize({ width, height: 680 });
+      await model.click();
+      await aboveEditor();
+      await capture(width === 320 ? "switcher-narrow-320-dark" : "switcher-1024-dark");
+      const overflow = await page.evaluate(() => [document.documentElement,
+        ...document.querySelectorAll(".chat-bar,.mc-model-menu,.mc-model-pane,.mc-env-bar")]
+        .filter(el => el.clientWidth && el.scrollWidth > el.clientWidth).map(el => el.className));
+      expect(overflow).toEqual([]);
+      await page.keyboard.press("Escape");
+    }
+    await model.click();
+    await page.getByLabel("搜索模型").fill("custom/very-long-local-model-with-an-explicit-version");
+    await page.keyboard.press("Enter");
+    await expect(model).toHaveAttribute("aria-expanded", "false");
+    await model.click();
+    await expect(page.getByRole("slider")).toHaveAttribute("aria-disabled", "true");
+    await expect(page.locator(".mc-effort-tray")).toHaveCSS("height", "38px");
+    await page.keyboard.press("Escape");
+    await expect(button("更多选项")).toBeVisible();
+    await button("更多选项").click();
+    await button("会话运行设置…").click();
+    await aboveEditor();
+    await page.keyboard.press("Escape");
+    await expect(field).toBeFocused();
+    expect(await page.locator(".desk-main .chat-bar").evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+  } finally {
+    child.kill("SIGTERM");
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("v0.64 Antigravity offline catalog and effort pin a concrete model", async ({ page, request }) => {
+  const { root, repo, url, child } = await startComposerServer();
+  try {
+    await expect(request.post(url + "/api/workspace/bind-repo", { data: { repo_root: repo } })).resolves.toBeOK();
+    // Only discovery is stubbed. Exercise real PATCH/session persistence without launching a CLI.
+    await page.route("**/api/coding-agents", async route => {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.agents = [...data.agents.filter((a: { id: string }) => a.id !== "agy"), {
+        id: "agy", name: "Antigravity", available: true, supports_acp: true,
+        acp_supported_permissions: ["read-only", "ask", "auto"], acp_supports_model_override: true,
+        supports_stream_json: true, supports_model_override: true,
+      }];
+      await route.fulfill({ response, json: data });
+    });
+    await page.route("**/api/coding-agents/catalog?*", async route => {
+      const response = await route.fetch();
+      const data = await response.json();
+      const agy = {
+        agent_id: "agy", catalog_epoch: data[0].catalog_epoch, revision: 500,
+        source: "cached", status: "ready", available: true, supports_custom_model: true,
+        models: [{ id: "fixture", label: "Fixture", efforts: ["high", "low"], is_default: true }],
+      };
+      await route.fulfill({ response, json: [...data, agy] });
+    });
+    await page.goto(url);
+    const model = page.locator(".desk-main .mc-model");
+    await model.click();
+    await page.getByRole("button", { name: "Antigravity" }).click();
+    await page.getByRole("button", { name: "Fixture", exact: true }).click();
+    await expect(model).toHaveAccessibleName(/Antigravity.*Fixture/);
+    await expect(model).toHaveAttribute("aria-expanded", "false");
+    await model.click();
+    await expect(page.locator("[data-effort-stop]")).toHaveCount(2);
+    const save = page.waitForResponse(r => r.request().method() === "PATCH" && r.url().includes("/api/agent/sessions/"));
+    await page.getByRole("slider").press("ArrowRight");
+    expect(await (await save).json()).toMatchObject({ executor: "agy", model: "fixture", reasoning_effort: "high" });
+    await expect(model).toHaveText("Fixture · 高");
   } finally {
     child.kill("SIGTERM");
     await rm(root, { recursive: true, force: true });

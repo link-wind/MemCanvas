@@ -2,6 +2,8 @@
 
 from typing import Any, Literal, NotRequired, TypedDict
 
+from pydantic import BaseModel
+
 from memcanvas_server.coding import accounts, driver
 
 
@@ -67,7 +69,22 @@ class CodingAgentsResponse(TypedDict):
     preferred_coding_agent: CodingAgentId
 
 
+class ForkRequest(BaseModel):
+    run_id: str | None = None
+
+
+class RewindRequest(BaseModel):
+    run_id: str
+
+
+class RewindResult(TypedDict):
+    session_id: str
+    rewound_run_ids: list[str]
+    prompt: str
+
+
 class AgentSession(TypedDict):
+    external_session: NotRequired[dict[str, str]]
     reasoning_effort: NotRequired[str | None]
     id: str
     canvas_id: str
@@ -121,6 +138,7 @@ class InboxPendingApprovalItem(TypedDict):
     kind: Literal["approval"]
     run_id: str
     approval_id: str
+    decline_feedback: NotRequired[bool]
     call_id: str
     name: str
     args: dict[str, Any]

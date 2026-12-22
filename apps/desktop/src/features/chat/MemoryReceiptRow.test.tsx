@@ -41,7 +41,9 @@ it("restores expanded hit details and jumps to the exact source canvas", () => {
   const jump = vi.fn();
   const row = <MemoryReceiptRow hits={[hit]} rowId="turn" zh onJump={jump} />;
   const first = render(row);
-  fireEvent.click(screen.getByText("◈ 已参考 1 条项目决策"));
+  fireEvent.click(screen.getByText("◈ 参考了 1 条项目记忆"));
+  expect(useWorkspaceStore.getState()).toMatchObject({ memoryViewMode: "list", memoryHighlight: "boot" });
+  fireEvent.click(screen.getByLabelText("引用详情"));
   first.unmount();
   render(row);
   expect(screen.getByText("代码漂移 · v3 · boot.py")).toBeVisible();

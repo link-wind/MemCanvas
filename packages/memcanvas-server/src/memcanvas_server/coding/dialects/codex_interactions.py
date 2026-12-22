@@ -40,7 +40,14 @@ def remove(peer: CodexAppServer, request_id, *, notify=True):
     active.pending_questions.pop(request.key, None)
     active.pending_question_meta.pop(request.key, None)
     if notify:
-        peer.publish("tool.interaction_resolved", interaction_id=request.key)
+        future = request.future
+        result = None if future.cancelled() or future.exception() else future.result()
+        reason = result.reason if isinstance(result, HITLDecision) else ""
+        peer.publish(
+            "tool.interaction_resolved",
+            interaction_id=request.key,
+            **({"reason": reason} if reason else {}),
+        )
 
 
 async def reply(peer: CodexAppServer, request_id, request: Pending):
@@ -57,6 +64,8 @@ async def reply(peer: CodexAppServer, request_id, request: Pending):
             other = row.get("other_text")
             if isinstance(other, str) and other.strip():
                 values.append(other.strip())
+            if not answers and result.attachment_context:
+                values.append(result.attachment_context)
             answers[key] = {"answers": values}
         response = {"answers": answers}
     await peer.send(id=request_id, result=response)
@@ -130,7 +139,13 @@ async def handle_request(peer: CodexAppServer, msg: Frame, permission: Permissio
             await peer.send(id=rid, result={"decision": "decline"})
             return
         args["workdir"] = str(peer.cwd)
-        meta = dict(approval_id=key, call_id=item_id, name=_APPROVALS[method], args=args)
+        meta = dict(
+            approval_id=key,
+            call_id=item_id,
+            name=_APPROVALS[method],
+            args=args,
+            decline_feedback=False,
+        )
         peer.pending[rid] = Pending(key, item_id, future, [])
         peer.active.pending_approvals[key] = future
         peer.active.pending_approval_meta[key] = meta

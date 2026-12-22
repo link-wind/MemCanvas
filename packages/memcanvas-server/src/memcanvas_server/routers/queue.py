@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, HTTPException
 
+from memcanvas_server.contracts.queue import QueueReorder
 from memcanvas_server.runtime.turn_queue import (
     QueueCreate,
     QueueDelivery,
@@ -32,6 +33,12 @@ def router(state, lock):
     async def enqueue_turn(session_id: str, req: QueueCreate) -> QueuedTurnItem:
         async with lock:
             return queue.enqueue(checked(session_id), req)
+
+    @api.post("/reorder")
+    async def reorder_queued_turns(session_id: str, req: QueueReorder) -> list[QueuedTurnItem]:
+        async with lock:
+            checked(session_id)
+            return queue.reorder(session_id, req.item_ids)
 
     @api.patch("/{item_id}")
     async def edit_turn(session_id: str, item_id: str, req: QueuePatch) -> QueuedTurnItem:

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MemCanvasApiClient } from "../../api/client";
@@ -89,6 +89,21 @@ describe("SettingsPage", () => {
       expect(screen.queryAllByRole("option")).toHaveLength(0);
     }
     expect(api.updateCodingPreferences).not.toHaveBeenCalled();
+  });
+
+  it("shows Antigravity login and the default protocol in local settings and accounts", async () => {
+    api.listCodingAgents.mockResolvedValue({ agents: [], ...preferences, account_agents: ["agy"] });
+    api.getCodingPreferences.mockResolvedValue(preferences);
+    api.getAgentAccount.mockResolvedValue({ status: "signed_out" });
+    useModalStore.getState().openSettingsModal("coding", "agy");
+    render(<SettingsPage />);
+    expect((await screen.findByText("agy login")).parentElement).toHaveTextContent(
+      "Sign in from a terminal agy login · Chats use ACP by default",
+    );
+    fireEvent.click(screen.getByRole("tab", { name: "AI provider accounts" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Antigravity.*Signed out/ }));
+    expect(api.getAgentAccount).toHaveBeenCalledWith("agy");
+    expect(within(document.getElementById("account-agy")!).getByText("agy login")).toBeVisible();
   });
 
   it("reads accounts only on demand, keeps an unknown quota empty and separates the two searches", async () => {

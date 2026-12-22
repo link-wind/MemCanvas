@@ -14,6 +14,7 @@ from memcanvas.runtime import AgentEvent
 
 from .adapters import NormalizedStreamEvent, PermissionMode
 from .attachments import codex_turn_input
+from .context_usage import codex_context_usage
 from .dialects.codex_interactions import Pending, handle_request, remove, reply
 
 if TYPE_CHECKING:
@@ -311,6 +312,10 @@ class CodexAppServer:
                     continue
                 p = msg.get("params") or {}
                 if p.get("threadId") != self.thread_id:
+                    continue
+                if method == "thread/tokenUsage/updated":
+                    if event := codex_context_usage(p):
+                        yield event
                     continue
                 if method == "serverRequest/resolved":
                     remove(self, p["requestId"])

@@ -101,7 +101,7 @@ export function TimelineViewport({
   }
 
   return (
-    <div className="desk-log">
+    <div className="desk-log mc-transcript">
       <div
         className="desk-scroll"
         tabIndex={0}

@@ -43,13 +43,13 @@ export function DockedPromptCard({
     if (firstKey) setCollapsed(false);
   }, [firstKey]);
 
-  // Capture container while mounted and return focus to composer textarea on resolution.
+  // Capture container while mounted and return focus to composer editor on resolution.
   useEffect(() => {
     if (items.length > 0) {
       scopeRef.current = hostRef.current?.closest(".desk-pane, main") ?? null;
     } else if (prevCount.current > 0 && restoreFocus) {
-      const field = scopeRef.current?.querySelector<HTMLTextAreaElement>(
-        ".desk-compose textarea:not(:disabled)",
+      const field = scopeRef.current?.querySelector<HTMLElement>(
+        ".desk-compose [role=textbox][contenteditable=true]",
       );
       field?.focus({ preventScroll: true });
     }
@@ -94,7 +94,8 @@ export function DockedPromptCard({
             )}
           </button>
         </div>
-        {!collapsed && <div className="mc-docked-body">{renderItem(activeItem)}</div>}
+        {(!collapsed || activeItem.kind === "question") &&
+          <div key={activeKey} hidden={collapsed} className="mc-docked-body">{renderItem(activeItem)}</div>}
       </section>
     </div>
   );

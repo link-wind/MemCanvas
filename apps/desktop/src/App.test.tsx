@@ -66,6 +66,8 @@ it("shows startup states and reconnects the event bus with fresh sidecar credent
   await act(async () => failStartup(new Error("Handshake failed")));
   expect(screen.getByRole("alert")).toHaveTextContent("Handshake failed");
   fireEvent.click(screen.getByRole("button", { name: "Retry / Restart Engine" }));
+  // Wait for the lazy desk module before checking the reconnected workspace.
+  await act(async () => vi.dynamicImportSettled());
   expect(await screen.findByRole("button", { name: /New blank canvas/i })).toBeVisible();
   await waitFor(() => expect(sockets[0]?.url).toBe("ws://127.0.0.1:10001/ws/events?token=initial"));
   act(() => sockets[0].onopen?.());

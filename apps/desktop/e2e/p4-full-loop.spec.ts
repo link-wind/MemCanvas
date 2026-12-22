@@ -240,7 +240,7 @@ test("P4 parallel order workers, quiet relay, review, native follow-up and recal
   await page.locator(".chat-send:visible").click();
   await page
     .locator("[data-thread]:visible")
-    .getByText(/已参考 1 条项目决策/)
+    .getByRole("button", { name: "引用详情" })
     .click();
   await expect(page.locator("[data-thread]:visible .chat-memory .chat-detail")).toContainText(rule);
   await expect(page.locator("[data-thread]:visible article")).toHaveAttribute("data-run-status", "completed");
@@ -283,14 +283,15 @@ test.describe("P4 pre-v0.5 workspace copy", () => {
     await expect(settings.getByLabel("Codex", { exact: true })).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(settings).toBeHidden();
-    await expect(draft).toHaveValue("待确认的订单草稿");
+    await expect(draft).toHaveText("待确认的订单草稿");
     await expect(thread).toContainText("旧版交付摘要");
     await button("项目记忆").click();
+    await button("空间图谱").click();
     await expect(page.locator(".desk-linked-canvas .react-flow__node")).toContainText("历史订单约定");
     await checkLayout(page);
     await button("返回对话").click();
     await expect(thread).toContainText("旧版交付摘要");
-    await expect(draft).toHaveValue("待确认的订单草稿");
+    await expect(draft).toHaveText("待确认的订单草稿");
     execFileSync("../../.venv/bin/python", [
       "-c",
       [

@@ -56,17 +56,23 @@ def project_memory(
     roots = default_allowed_code_roots(directory)
     for key in sorted(rank, key=rank.get, reverse=True):
         n = nodes[key]
+        provenance = n.metadata.get("provenance")
+        automatic = provenance == "auto_captured" or n.metadata.get("auto_captured") is True
+        if provenance == "model_inferred" or n.kind == "capsule":
+            continue
         if n.kind not in ("decision", "module") and not (
-            n.metadata.get("candidate_kind") == "open_question"
+            automatic
+            or n.metadata.get("candidate_kind") == "open_question"
             or n.metadata.get("constraint")
             or n.metadata.get("architecture")
         ):
             continue
-        if not n.metadata.get("candidate_id") and (
-            n.metadata.get("inferred")
-            or n.metadata.get("provenance") == "model_inferred"
-            or (
-                n.metadata.get("source_run_id") and n.metadata.get("provenance") != "human_decision"
+        if (
+            not n.metadata.get("candidate_id")
+            and not automatic
+            and (
+                n.metadata.get("inferred")
+                or (n.metadata.get("source_run_id") and provenance != "human_decision")
             )
         ):
             continue

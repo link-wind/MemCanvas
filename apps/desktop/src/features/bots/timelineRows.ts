@@ -9,6 +9,7 @@ export function timelineRows(
   tasks: BotTask[],
   runsById: Record<string, ThreadRun>,
   inbox: [string, AgentInboxItem][],
+  rewound?: Set<string>,
 ) {
   const events = new Map<string, BotEvent>(view.timeline.map((item) => [item.id, item]));
   const owners = new Map(tasks.flatMap((t) => t.session_ids.map((s) => [s, t] as const)));
@@ -34,6 +35,8 @@ export function timelineRows(
       cursor: saved?.cursor ?? 0,
       finished_at: saved?.finished_at ?? r.finishedAt ?? r.record?.finished_at,
       created_at: saved?.created_at ?? r.startedAt ?? "",
+      memory_updates: saved?.memory_updates ?? r.result?.coding_summary?.memory_updates ??
+        r.record?.cost?.coding_summary?.memory_updates,
       memory_hits: r.record?.memory_hits ?? r.memoryHits ?? saved?.memory_hits,
       follow_up_of_attempt_id: r.record?.follow_up_of_attempt_id ?? saved?.follow_up_of_attempt_id,
       changed_file_stats:
@@ -42,6 +45,9 @@ export function timelineRows(
       prompt: r.prompt,
       summary: r.result?.final_answer || r.record?.final_answer || r.streamingText || saved?.summary || "",
     });
+  }
+  for (const [id, row] of events) {
+    if (row.status === "rewound" || rewound?.has(id)) events.delete(id);
   }
   const coordination = new Map(
     tasks.filter((task) => task.kind === "task").map((task) => [task.source_id, task]),

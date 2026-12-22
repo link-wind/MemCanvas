@@ -16,12 +16,15 @@ import { Switch } from "../../components/ui";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import { useCodingCatalog } from "../../stores/useCatalogStore";
 
+import { loginCommands } from "../modelCatalog";
+
 type Translate = (zh: string, en: string) => string;
 type Props = { api: MemCanvasApiClient; t: Translate; configure: (id: CodingAgentId) => void };
 const providerMeta: Record<AccountAgent, { id: AccountAgent; name: string; Icon: typeof CodeXml; command: string }> = {
-  codex: { id: "codex", name: "Codex", Icon: CodeXml, command: "codex login" },
-  claude: { id: "claude", name: "Claude Code", Icon: Asterisk, command: "claude auth login" },
-  gemini: { id: "gemini", name: "Gemini CLI", Icon: Sparkles, command: "gemini" },
+  codex: { id: "codex", name: "Codex", Icon: CodeXml, command: loginCommands.codex },
+  claude: { id: "claude", name: "Claude Code", Icon: Asterisk, command: loginCommands.claude },
+  agy: { id: "agy", name: "Antigravity", Icon: Orbit, command: loginCommands.agy },
+  gemini: { id: "gemini", name: "Gemini CLI", Icon: Sparkles, command: loginCommands.gemini },
 };
 const fallbackProviders: AccountAgent[] = ["codex", "claude"];
 const refreshKey = "memcanvas.accounts.refresh";

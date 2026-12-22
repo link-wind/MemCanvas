@@ -13,7 +13,7 @@ from memcanvas.domain.models import (
     NodeProgress,
     NodeStatus,
 )
-from pydantic import AfterValidator, AliasChoices, BaseModel, Field
+from pydantic import AfterValidator, AliasChoices, BaseModel, Field, field_validator
 
 from memcanvas_server.coding.adapters import CodingAgentId, CodingTransport, PermissionMode
 from memcanvas_server.coding.attachments import ComposerAttachmentRef
@@ -29,15 +29,29 @@ class UpdateMemoryRequest(BaseModel):
 
 
 class CodingPreferences(BaseModel):
+    # Keep the original wire shape for workspaces with no saved choices.
+    last_used_agent: CodingAgentId | None = Field(None, exclude_if=lambda v: v is None)
+    last_used_models: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    last_used_efforts: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
     preferred_coding_agent: CodingAgentId = "codex"
     auto_sync_drift_after_code_run: bool = True
     cli_overrides: dict[str, str] = Field(default_factory=dict)
 
 
 class UpdateCodingPreferencesRequest(BaseModel):
+    last_used_agent: CodingAgentId | None = None
+    last_used_models: dict[CodingAgentId, str] | None = None
+    last_used_efforts: dict[CodingAgentId, str] | None = None
     preferred_coding_agent: CodingAgentId | None = None
     auto_sync_drift_after_code_run: bool | None = None
     cli_overrides: dict[CodingAgentId, str] | None = None
+
+    @field_validator("last_used_models", "last_used_efforts", mode="before")
+    @classmethod
+    def normalize_agent_keys(cls, value):
+        if not isinstance(value, dict) or not all(isinstance(key, str) for key in value):
+            return value
+        return {key.strip(): item for key, item in value.items() if key.strip()}
 
 
 class BindRepoRequest(BaseModel):
@@ -313,11 +327,12 @@ class CodexSteerRequest(BaseModel):
 class ApproveToolRequest(BaseModel):
     approval_id: str = Field(min_length=1)
     approved: bool
-    reason: str = ""
+    reason: str = Field(default="", max_length=2000)
     approve_all_in_run: bool = False
 
 
 class AnswerQuestionRequest(BaseModel):
+    attachments: list[ComposerAttachmentRef] = Field(default_factory=list)
     question_id: str = Field(min_length=1)
     answers: list[dict[str, Any]] = Field(default_factory=list)
     skipped: bool = False
@@ -328,3 +343,8 @@ class SearchCorpusRequest(BaseModel):
     doc_ids: list[str] | None = None
     limit: int = 12
     mode: Literal["fts", "hybrid"] = "hybrid"
+
+
+class SwitchBranchRequest(BaseModel):
+    branch: str
+    canvas_id: str | None = None

@@ -174,6 +174,7 @@ class AgentStreamEvent(TypedDict):
         "tool.interaction_resolved",
         "coding.turn_ready",
         "coding.input_accepted",
+        "coding.context_usage",
         "tool.called",
         "tool.completed",
         "run.completed",
@@ -188,6 +189,7 @@ class AgentStreamEvent(TypedDict):
 class PendingApprovalItem(TypedDict):
     run_id: str
     approval_id: str
+    decline_feedback: NotRequired[bool]
     call_id: str
     name: str
     args: dict[str, Any]

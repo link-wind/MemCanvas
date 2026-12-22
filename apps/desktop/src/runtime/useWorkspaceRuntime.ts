@@ -1,3 +1,4 @@
+import { hideRewound } from "../stores/threadDelivery";
 import { hydrateCatalog, useCatalogStore } from "../stores/useCatalogStore";
 import { runtimeSync } from "./runtimeSync";
 import { useEffect } from "react";
@@ -47,6 +48,10 @@ export function useWorkspaceRuntime() {
           void threads.refreshQueue(sid).catch(() => {});
         for (const run of Object.values(threads.activeRunBySession))
           void threads.recoverRun(run).catch(() => {});
+      }
+      if (kind === "session.updated" && typeof event.payload?.session_id === "string"
+        && Array.isArray(event.payload.rewound_run_ids)) {
+        hideRewound(event.payload.session_id, event.payload.rewound_run_ids);
       }
       if (reset || kind === "task.updated" || kind === "session.updated" || kind === "bot.updated") {
         if (id) void threads.loadSessions(id).catch(() => {});

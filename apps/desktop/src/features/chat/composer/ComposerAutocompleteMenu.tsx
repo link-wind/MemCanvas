@@ -1,27 +1,41 @@
-import { Paperclip } from "lucide-react";
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useState } from "react";
+import type { Editor, JSONContent } from "@tiptap/react";
+import { ArrowLeft, Bot, ChevronRight, MessagesSquare, Package, Paperclip } from "lucide-react";
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useState, type ReactNode, type RefObject } from "react";
+import type { BotView, ComposerSkill } from "../../../api/schema.generated";
 import { Input, isImeComposing } from "../../../components/ui";
 import { useCanvasStore } from "../../../stores/useCanvasStore";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 import { reportError } from "../../agents/dispatch";
-import { useComposerMediaStore } from "./useComposerMediaStore";
+import { ComposerPopover } from "./ComposerPopover";
+import { fileIcon, memoryIcon, pillContent } from "./editorPills";
+import { fuzzyFiles } from "./fuzzyMatch";
 import type { Picker } from "./usePickerFocusReturn";
 
 interface Command {
   name: string;
   label: string;
+  hint?: string;
   run: () => void;
 }
 export const ComposerCommands = createContext<Command[]>([]);
-type Target = { start: number; end: number; key: string; query: string };
+export const ComposerBots = createContext<Pick<BotView, "bots" | "tasks"> | null>(null);
+type Target = { from: number; to: number; key: string; query: string };
+type Row = { group: string; label?: string; content: ReactNode; choose: () => void; drill?: boolean };
 
-function match(text: string, caret: number): Target | undefined {
-  const before = text.slice(0, caret);
-  const token =
-    before.match(/(?:^|\s)(@[^\s@\[]*)$/)?.[1] ?? before.match(/(?:^|\n)(\/[^\s/]*)$/)?.[1];
-  if (token) {
-    return { start: caret - token.length, end: caret, key: token[0], query: token.slice(1) };
-  }
+function match(editor: Editor): Target | undefined {
+  const { $from, empty } = editor.state.selection;
+  if (!empty) return;
+  const before = $from.parent.textBetween(0, $from.parentOffset, "", node => node.type.name === "hardBreak" ? "\n" : " ");
+  const token = before.match(/(?:^|\s)(@[^\s@\[]*)$/)?.[1] ?? before.match(/(?:^|\s)(\/[^\s/]*)$/)?.[1];
+  if (!token) return;
+  // A browser may place the caret inside a freshly inserted multiline token.
+  const after = $from.parent.textBetween($from.parentOffset, $from.parent.content.size, "", " ");
+  const suffix = after.match(token[0] === "@" ? /^[^\s@\[]*/ : /^[\w-]*/)?.[0] ?? "";
+  return { from: $from.pos - token.length, to: $from.pos + suffix.length, key: token[0], query: token.slice(1) + suffix };
+}
+
+function highlight(text: string, indices: number[], offset = 0) {
+  return text.split("").map((char, i) => indices.includes(i + offset) ? <mark key={i}>{char}</mark> : char);
 }
 
 export function useAutocomplete(
@@ -29,145 +43,143 @@ export function useAutocomplete(
   sessionId: string,
   canvasId: string,
   zh: boolean,
-  prompt: string,
-  change: (text: string) => void,
+  composing: RefObject<boolean>,
   onPickFiles?: () => void,
   onClearDraft?: () => void,
 ) {
   const commands = useContext(ComposerCommands);
+  const view = useContext(ComposerBots);
   const [target, setTarget] = useState<Target>();
   const [index, setIndex] = useState(0);
   const [filter, setFilter] = useState("");
   const [more, setMore] = useState(false);
   const [files, setFiles] = useState<string[]>([]);
-  const [caret, setCaret] = useState<number>();
+  const [bot, setBot] = useState<BotView["bots"][number]>();
+  const [skills, setSkills] = useState<ComposerSkill[] | "error" | "loading">("loading");
+  const [attempt, retry] = useState(0);
   const id = useId();
   const manual = picker.panel === "reference";
   const visible = manual || picker.panel === "autocomplete";
   const refs = manual || (visible && target?.key === "@");
-  const client = useWorkspaceStore((s) => s.client);
-  const bound = useWorkspaceStore((s) => s.repoStatus?.bound);
-  const nodes = useCanvasStore((s) =>
-    refs && s.detail?.canvas.id === canvasId ? s.detail.nodes : undefined,
-  );
+  const slash = visible && !refs;
+  const client = useWorkspaceStore(s => s.client);
+  const bound = useWorkspaceStore(s => s.repoStatus?.bound);
+  const nodes = useCanvasStore(s => refs && s.detail?.canvas.id === canvasId ? s.detail.nodes : undefined);
   useEffect(() => {
     if (!manual) setFilter("");
-    if (!visible) {
-      setIndex(0);
-      setMore(false);
-    }
-  }, [visible, manual]);
+    if (!refs) setBot(undefined);
+    if (!visible) { setIndex(0); setMore(false); }
+  }, [visible, manual, refs]);
   useEffect(() => {
     if (!refs || !client || !bound) return;
     let current = true;
     setFiles([]);
-    void client
-      .getRepoFiles(canvasId)
-      .then((result) => {
-        if (current) setFiles(result.files.map((f) => f.path));
-      })
-      .catch((error) => {
-        if (current) reportError(error);
-      });
-    return () => {
-      current = false;
-    };
+    void client.getRepoFiles(canvasId).then(result => {
+      if (current) setFiles(result.files.map(f => f.path));
+    }).catch(error => { if (current) reportError(error); });
+    return () => { current = false; };
   }, [refs, client, bound, canvasId]);
-  useLayoutEffect(() => {
-    if (caret == null) return;
-    picker.field.current?.setSelectionRange(caret, caret);
-    setCaret(undefined);
-  }, [caret, picker.field]);
+  useEffect(() => {
+    if (!slash) return;
+    let current = true;
+    setSkills("loading");
+    if (!client?.getSkills) setSkills("error");
+    else void client.getSkills(canvasId).then(data => {
+      if (current) setSkills(data);
+    }).catch(() => { if (current) setSkills("error"); });
+    return () => { current = false; };
+  }, [slash, client, canvasId, attempt]);
 
-  function update(field: HTMLTextAreaElement) {
-    const item = match(field.value, field.selectionStart);
+  function update(editor: Editor) {
+    const item = match(editor);
     setTarget(item);
     setIndex(0);
     setMore(false);
-    picker.open(item ? "autocomplete" : undefined);
+    if (item || picker.panel === "autocomplete") picker.open(item ? "autocomplete" : undefined);
   }
-  function insert(value: string) {
-    const field = picker.field.current;
-    if (!field) return;
-    const start = !manual && target ? target.start : field.selectionStart;
-    const end = !manual && target ? target.end : field.selectionEnd;
-    const space = manual && start && !/\s/.test(prompt[start - 1]) ? " " : "";
-    const text = space + value;
-    change(prompt.slice(0, start) + text + prompt.slice(end));
-    setCaret(start + text.length);
-    picker.close();
-  }
-  function removeTrigger() {
-    if (!manual && target) {
-      change(prompt.slice(0, target.start) + prompt.slice(target.end));
-      setCaret(target.start);
-    }
+  function insert(value?: JSONContent) {
+    const editor = picker.field.current;
+    if (!editor || composing.current) return;
+    const { from, to } = !manual && target ? target : editor.state.selection;
+    if (value) editor.commands.insertContentAt({ from, to }, value);
+    else editor.commands.deleteRange({ from, to });
     picker.close();
   }
 
-  const rows: { group: string; label: string; choose: () => void }[] = [];
-  const query = (manual ? filter : target?.query ?? "").toLowerCase();
+  const rows: Row[] = [];
+  const query = (manual ? filter : (target?.query ?? "")).toLowerCase();
   const matches = (s: string) => s.toLowerCase().includes(query);
-  if (refs) {
+  const paths = useMemo(() => refs && bound ? fuzzyFiles(files, query) : [], [refs, bound, files, query]);
+  function back() { setBot(undefined); setIndex(0); }
+  if (refs && bot) {
+    const sessions = new Map([[bot.home_session_id, zh ? "主对话" : "Home conversation"]]);
+    for (const task of view?.tasks ?? []) {
+      if (task.bot_id !== bot.id) continue;
+      for (const sid of task.session_ids) sessions.set(sid, task.title);
+    }
+    for (const [sid, title] of sessions) {
+      if (!matches(bot.name + " " + title)) continue;
+      rows.push({
+        group: "", content: <><MessagesSquare size={15} />{title}<small>{sid === sessionId ? (zh ? "当前" : "Current") : sid}</small></>,
+        choose: () => insert({ type: "text", text: "@[" + bot.name + " · " + title + "](session:" + sid + ")" }),
+      });
+    }
+  } else if (refs) {
     for (const node of nodes ?? []) {
-      if (node.status === "active" && matches(node.title)) {
-        rows.push({
-          group: zh ? "记忆节点" : "Memory nodes",
-          label: node.title,
-          choose: () => {
-            useComposerMediaStore.getState().addMemoryRef(sessionId, {
-              canvasId,
-              nodeId: node.id,
-              title: node.title,
-              kind: node.kind,
-            });
-            removeTrigger();
-          },
-        });
-      }
+      if (node.status !== "active" || !matches(node.title)) continue;
+      const Icon = memoryIcon(node.kind);
+      rows.push({
+        group: zh ? "记忆节点" : "Memory nodes", label: node.title,
+        content: <><Icon size={15} /><span className="truncate">{node.title}</span></>,
+        choose: () => insert(pillContent({ type: "memoryRef", ref: {
+          canvasId, nodeId: node.id, title: node.title, kind: node.kind,
+        } })),
+      });
     }
-    if (bound) {
-      for (const path of files) {
-        if (matches(path)) {
-          rows.push({
-            group: zh ? "项目文件" : "Project files",
-            label: path,
-            choose: () => insert("@" + path + " "),
-          });
-        }
-      }
+    for (const b of view?.bots ?? []) {
+      if (b.archived || b.canvas_id !== canvasId || !matches(b.name)) continue;
+      rows.push({
+        group: "Bots", drill: true, label: b.name,
+        content: <><Bot size={15} />{b.name}<ChevronRight className="ml-auto" size={15} /></>,
+        choose: () => { setBot(b); setIndex(0); },
+      });
     }
-  } else if (visible) {
+    for (const { path, base, indices } of paths) {
+      const Icon = fileIcon(path);
+      rows.push({
+        group: zh ? "项目文件" : "Project files", label: path,
+        content: <><Icon size={15} /><span className="truncate">{highlight(path.slice(base), indices, base)}</span>
+          <small className="truncate">{highlight(path.slice(0, base), indices)}</small></>,
+        choose: () => insert(pillContent({ type: "fileRef", path })),
+      });
+    }
+  } else if (slash) {
     const builtins: Command[] = [
       { name: "model", label: zh ? "切换模型" : "Switch model", run: () => picker.open("model") },
       { name: "effort", label: zh ? "切换推理力度" : "Switch effort", run: () => picker.open("effort") },
-      ...(onClearDraft
-        ? [{ name: "clear", label: zh ? "清空草稿与附件" : "Clear draft & attachments", run: onClearDraft }]
-        : []),
+      ...(onClearDraft ? [{ name: "clear", label: zh ? "清空草稿与附件" : "Clear draft & attachments", run: onClearDraft }] : []),
     ];
-    const seen = new Set(commands.map((c) => c.name));
-    const all = [...commands, ...builtins.filter((c) => !seen.has(c.name))];
-    for (const command of all) {
-      const label = "/" + command.name + "  " + command.label;
-      if ((!more && ["link", "nodes"].includes(command.name)) || (!more && !matches(label))) continue;
+    const seen = new Set(commands.map(c => c.name));
+    const group = zh ? "命令" : "Commands";
+    for (const command of [...commands, ...builtins.filter(c => !seen.has(c.name))]) {
+      if (!more && ((!query && ["link", "nodes"].includes(command.name)) || !matches(command.name + " " + command.label))) continue;
       rows.push({
-        group: "",
-        label,
-        choose: () => {
-          insert("");
-          command.run();
-        },
+        group, content: <><code>/{command.name}</code>{command.hint}<small className="truncate">{command.label}</small></>,
+        choose: () => { insert(); command.run(); },
       });
     }
-    const label = zh ? "/commands  更多命令" : "/commands  More commands";
-    if (!more && commands.length && matches(label)) {
+    if (!more && commands.length && matches("commands")) {
+      rows.push({ group, content: <><code>/commands</code><small>{zh ? "更多命令" : "More commands"}</small></>,
+        choose: () => { setMore(true); setIndex(0); } });
+    }
+    if (Array.isArray(skills)) for (const skill of skills) {
+      if (!matches(skill.name + " " + skill.description)) continue;
       rows.push({
-        group: "",
-        label,
-        choose: () => {
-          setMore(true);
-          setIndex(0);
-        },
+        group: zh ? "技能" : "Skills",
+        content: <><Package size={15} /><span className="truncate">{skill.name}</span>
+          <em>{zh ? (skill.scope === "project" ? "项目" : "用户") : skill.scope}</em>
+          <small className="truncate">{skill.description}</small></>,
+        choose: () => insert(pillContent({ type: "skillRef", name: skill.name, scope: skill.scope })),
       });
     }
   }
@@ -175,49 +187,39 @@ export function useAutocomplete(
   const active = rows.length ? id + "-" + selected : undefined;
   useLayoutEffect(() => {
     if (active) document.getElementById(active)?.scrollIntoView?.({ block: "nearest" });
-  }, [active]);
-  function navigate(event: React.KeyboardEvent) {
-    if (!visible || isImeComposing(event)) return false;
+  }, [active, bot]);
+  function navigate(event: KeyboardEvent | React.KeyboardEvent) {
+    if (!visible || composing.current || isImeComposing(event)) return false;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      if (rows.length) {
-        setIndex((selected + (event.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length);
-      }
+      if (rows.length) setIndex((selected + (event.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length);
       return true;
     }
-    if (event.key !== "Tab" && event.key !== "Enter") return false;
+    if (bot && (event.key === "ArrowLeft" || (event.key === "Backspace" && !query))) {
+      event.preventDefault();
+      back();
+      return true;
+    }
+    if (!(event.key === "ArrowRight" && rows[selected]?.drill) && event.key !== "Tab" && event.key !== "Enter") return false;
     if (event.shiftKey) return false;
     event.preventDefault();
     rows[selected]?.choose();
     return true;
   }
   return {
-    manual,
-    visible,
-    rows,
-    selected,
-    active,
-    id,
-    filter,
-    zh,
-    onPickFiles,
-    close: picker.close,
-    navigate,
-    update,
-    search(value: string) {
-      setFilter(value);
-      setIndex(0);
-    },
+    picker, manual, visible, rows, selected, active, id, filter, zh, onPickFiles, bot, back, composing,
+    skills: slash ? skills : undefined, retry: () => retry(n => n + 1),
+    close: picker.close, navigate, update,
+    search(value: string) { setFilter(value); setIndex(0); },
   };
 }
-
 export function ComposerAutocompleteMenu({ menu }: { menu: ReturnType<typeof useAutocomplete> }) {
   const { manual, visible, rows, selected, active, id, zh, onPickFiles, close } = menu;
   if (!visible) return null;
   // A nonmodal search field for the + shortcut leaves the original selection and draft intact.
   return (
+    <ComposerPopover picker={menu.picker} className="mc-completions" align="start">
     <div
-      className="mc-float mc-completions"
       role={manual ? "dialog" : undefined}
       aria-modal={manual ? false : undefined}
       aria-label={manual ? (zh ? "引用文件或节点" : "Reference a file or node") : undefined}
@@ -248,9 +250,12 @@ export function ComposerAutocompleteMenu({ menu }: { menu: ReturnType<typeof use
           onKeyDown={menu.navigate}
         />
       )}
+      {menu.bot && <button type="button" onMouseDown={e => e.preventDefault()} onClick={menu.back}>
+        <ArrowLeft size={14} />{menu.bot.name}
+      </button>}
       <div id={id} role="listbox" data-open aria-label={zh ? "补全建议" : "Suggestions"}>
-        {!rows.length && <p>{zh ? "没有匹配的记录" : "No matching items"}</p>}
-        {rows.map(({ group, label, choose }, i) => (
+        {!rows.length && menu.skills !== "loading" && <p>{zh ? "没有匹配的记录" : "No matching items"}</p>}
+        {rows.map(({ group, label, content, choose }, i) => (
           <div key={i} role="presentation">
             {group && rows[i - 1]?.group !== group && <small>{group}</small>}
             <button
@@ -260,13 +265,21 @@ export function ComposerAutocompleteMenu({ menu }: { menu: ReturnType<typeof use
               tabIndex={-1}
               aria-selected={selected === i}
               onMouseDown={(e) => e.preventDefault()}
-              onClick={choose}
+              aria-label={label}
+              onClick={() => { if (!menu.composing.current) choose(); }}
             >
-              {label}
+              {content}
             </button>
           </div>
         ))}
+        {menu.skills && !rows.some(row => row.group === (zh ? "技能" : "Skills")) && <>
+          <small>{zh ? "技能" : "Skills"}</small>
+          {menu.skills === "loading" ? <div className="mc-skeleton" role="status"><i /><i /></div>
+            : menu.skills === "error" ? <button type="button" onClick={menu.retry}>{zh ? "加载失败，重试" : "Failed to load. Retry"}</button>
+            : <p>{zh ? "没有匹配的技能" : "No matching skills"}</p>}
+        </>}
       </div>
     </div>
+    </ComposerPopover>
   );
 }

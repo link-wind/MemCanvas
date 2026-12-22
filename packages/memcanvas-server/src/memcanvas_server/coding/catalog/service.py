@@ -137,7 +137,8 @@ class AgentModelCatalog:
 
     async def _discover(self, driver, command):
         try:
-            async with asyncio.timeout(process.PROBE_TIMEOUT):
+            timeout = process.PROBE_TIMEOUT * (2.5 if driver.id == "agy" else 1.0)
+            async with asyncio.timeout(timeout):
                 listing = await _PROBES[driver.id](driver, command)
             return self._entry(driver, listing=listing, error=None if listing.models else "empty")
         except ProbeError as exc:

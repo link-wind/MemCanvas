@@ -1,15 +1,17 @@
 """Goal, immutable draft revisions and atomic approval. No launches from a transaction."""
 from fastapi import HTTPException
 from memcanvas.domain.errors import MemCanvasError
-from memcanvas.storage.coordination_repo import uid,now
+from memcanvas.storage.coordination_repo import now, uid
 from pydantic import Field
 
-from memcanvas_server.bot_home import HomeRequest,bot_home
+from memcanvas_server.bot_home import HomeRequest, bot_home
+
 from .ambient import project_memory
-from .memory_cycle import _local_node_id
 from .cli_draft import planner_scope
-from .drafting import Strict,validate_draft
-from .handoff import baseline,digest
+from .drafting import Strict, validate_draft
+from .handoff import baseline, digest
+from .memory_cycle import _local_node_id
+
 
 class Confirmation(Strict):
     confirmation_key:str=Field(min_length=1,max_length=256)
@@ -52,7 +54,8 @@ def plan_diff(repo,task,draft):
             break
         affected.update(more)
     running={k for k,i in old.items() if repo.latest(i["id"])["status"] in ("running","claiming")}
-    return dict(added_items=sorted(new.keys()-old.keys()),removed_items=sorted(old.keys()-new.keys()),
+    return dict(added_items=sorted(new.keys()-old.keys()),
+        removed_items=sorted(old.keys()-new.keys()),
         modified_items=sorted(modified),affected_future_items=sorted(affected),
         unaffected_running_items=sorted(running-affected))
 
@@ -82,7 +85,9 @@ def save(state,task,items,limit,base,scope,raw=None,failure=None):
     hits, _ = project_memory(state.workspace, state.project_dir, cid, task["goal"],
                              [_local_node_id(cid, ref) for ref in refs])
     if hits or (prev and repo.one(
-        "SELECT 1 FROM coordination_events WHERE task_id=? AND message_type='memory_context' LIMIT 1", tid
+        "SELECT 1 FROM coordination_events WHERE task_id=? "
+        "AND message_type='memory_context' LIMIT 1",
+        tid,
     )):
         repo.event(task, "memory_context", plan_revision=rev, payload={"memory_hits": hits})
     draft={**repo.draft(task),**data}
@@ -94,9 +99,10 @@ def create(state,cid,req):
     ws.scope.require("human",cid,"write")
     repo=ws.coordination
     base=baseline(state.project_dir)
+    prefs = state.coding_preferences()
     with ws.store.transaction():
         view=bot_home(ws,cid,HomeRequest(workspace_dir=str(state.project_dir),bot_id=req.bot_id),
-                      default_agent=state.coding_preferences().preferred_coding_agent)
+                      prefs=prefs)
         bot=repo.get("workbench_bots",view["bot_id"])
         sid=req.source_session_id or bot["home_session_id"]
         session=ws.runs.get_session(sid)
@@ -221,7 +227,8 @@ def approve(state,tid,req):
         ids={i["item_key"]:uid("item") for i in d["items"]}|carried
         for pos,i in enumerate(d["items"]):
             k=i["item_key"]
-            fields={key:v for key,v in i.items() if key not in ("depends_on","hard_path_isolation","transport")}
+            excluded = ("depends_on", "hard_path_isolation", "transport")
+            fields = {key: v for key, v in i.items() if key not in excluded}
             fields["title"]=i["title"] or k
             repo.insert("plan_items",id=uid("item") if k in carried else ids[k],
                 carried_item_id=carried.get(k),plan_id=pid,position=pos,base_sha=d["base_sha"],

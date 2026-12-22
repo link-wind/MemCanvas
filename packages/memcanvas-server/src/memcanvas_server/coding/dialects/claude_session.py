@@ -8,6 +8,12 @@ import uuid
 from contextlib import suppress
 
 from ..attachments import claude_user_content
+from ..context_usage import (
+    claude_context_tokens,
+    claude_window_from_result,
+    claude_window_hint,
+    nonneg_int,
+)
 from ..events import NormalizedStreamEvent, _conversation_frame, _object
 
 
@@ -24,6 +30,8 @@ class ClaudeSession:
         self.turn_id = ""
         self.thread_id = ""
         self.model = ""
+        self.init_model = ""
+        self.response_model = ""
         self.resolved_effort = self.reasoning_effort = None
         self.ready = False
         self.accepted = []
@@ -112,6 +120,7 @@ class ClaudeSession:
                     if msg.get("type") == "system":
                         if msg.get("subtype") == "init":
                             self.thread_id = msg.get("session_id") or self.thread_id
+                            self._usage(msg)
                             self.record_models(msg)
                         continue
                     if msg.get("type") == "keep_alive":
@@ -159,8 +168,14 @@ class ClaudeSession:
             return deny
         # In acceptEdits mode the CLI already handles safe edits. Any remaining
         # prompt (e.g. Bash) must not silently become skip-permissions.
-        elif not await self.interactions.approval(call_id, name, args):
-            return deny
+        else:
+            decision = await self.interactions.approval_decision(
+                call_id, name, args, decline_feedback=True
+            )
+            if not decision.approved:
+                if decision.reason:
+                    deny["message"] = f"The user denied this action and said:\n{decision.reason}"
+                return deny
         return {"behavior": "allow", "updatedInput": args}
 
     async def _respond(self, rid, req):
@@ -174,47 +189,61 @@ class ClaudeSession:
             await self.send(type="control_response", response=response)
 
     def _usage(self, frame):
-        message = _object(frame.get("message"))
         effort = frame.get("effort") or frame.get("reasoning_effort")
         if isinstance(effort, str) and effort:
             self.resolved_effort = self.reasoning_effort = effort
+        if frame.get("parent_tool_use_id") is not None:
+            return None
+        kind = frame.get("type")
+        subtype = frame.get("subtype")
+        if (kind == "system" and subtype == "compact_boundary") or kind == "conversation_reset":
+            self.context.pop("context_tokens", None)
+            return None
+        message = _object(frame.get("message"))
         model = frame.get("model") or message.get("model")
-        if isinstance(model, str):
+        if isinstance(model, str) and model.strip():
             self.model = model
-        by_model = _object(frame.get("modelUsage"))
-        current = _object(by_model.get(self.model))
-        if not current and len(by_model) == 1:
-            current = _object(next(iter(by_model.values())))
+            if kind == "system" and subtype == "init":
+                self.init_model = model
+                if hint := claude_window_hint(model):
+                    self.context.setdefault("context_window", hint)
+            elif kind in ("assistant", "message_start"):
+                self.response_model = model
         usage = _object(frame.get("usage") or message.get("usage"))
-        window = (
-            frame.get("context_window")
-            or usage.get("context_window")
-            or current.get("contextWindow")
-        )
-        if type(window) is int and window > 0:
+        if window := claude_window_from_result(
+            frame, self.init_model or self.model, self.response_model
+        ):
             self.context["context_window"] = window
         counts = {
             k: v
-            for k, v in usage.items()
-            if k
-            in (
+            for k in (
                 "input_tokens",
                 "output_tokens",
                 "cache_read_input_tokens",
                 "cache_creation_input_tokens",
             )
-            and type(v) is int
-            and v >= 0
+            if (v := nonneg_int(usage.get(k))) is not None
         }
         if counts:
             self.usage.update(counts)
-            # The result aggregates all calls. Prefer the last message for context occupancy.
-            if frame.get("type") != "result" or "context_tokens" not in self.context:
-                self.context["context_tokens"] = sum(counts.values())
+            # Result aggregates across tool calls; prefer the newest root assistant occupancy.
+            if (kind != "result" or "context_tokens" not in self.context) and (
+                tokens := claude_context_tokens(usage)
+            ):
+                self.context["context_tokens"] = tokens
+        if counts or ("context_tokens" in self.context and "context_window" in self.context):
+            return NormalizedStreamEvent(
+                kind="context_usage",
+                context_tokens=self.context.get("context_tokens"),
+                context_window=self.context.get("context_window"),
+                usage=counts,
+            )
+        return None
 
     def _events(self, frame):
         kind = frame.get("type")
-        self._usage(frame)
+        if event := self._usage(frame):
+            yield event
         if kind == "system" and frame.get("subtype") == "init":
             self.record_models(frame)
         if session := frame.get("session_id"):
@@ -230,7 +259,8 @@ class ClaudeSession:
             event = _object(frame.get("event"))
             if event.get("type") == "message_start":
                 self.streamed.clear()
-                self._usage(event)
+                if usage_event := self._usage(event):
+                    yield usage_event
         if kind == "control_request":
             rid = frame["request_id"]
             if rid not in self.seen:

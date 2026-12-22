@@ -91,7 +91,7 @@ test("Orca composer: inline popovers, @/ menus, queue tray, steer, docked prompt
     await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
     await page.goto(url);
     const button = (name: string) => page.getByRole("button", { name, exact: true });
-    const composer = page.locator(".desk-main textarea:visible").first();
+    const composer = page.locator(".desk-main .mc-prompt:visible").first();
     await expect(composer).toBeVisible();
 
     // 1. Inline Agent/Model/Effort popover (zero modal dialog) + refresh + focus return.
@@ -102,9 +102,16 @@ test("Orca composer: inline popovers, @/ menus, queue tray, steer, docked prompt
     await button("Codex CLI").click();
     await page.getByRole("textbox", { name: "搜索模型" }).fill("5.4");
     await page.getByRole("button", { name: "GPT-5.4", exact: true }).click();
-    await expect(composer).toBeFocused();
-    await button("思考深度").click();
-    await page.getByRole("menuitemradio", { name: "高", exact: true }).click();
+    const slider = page.getByRole("slider");
+    const model = page.locator(".desk-main .mc-model");
+    await expect(model).toHaveText("GPT-5.4 · 中");
+    await expect(model).toHaveAttribute("aria-expanded", "false");
+    await model.click();
+    const end = (await slider.locator('[data-effort-stop="high"]').boundingBox())!;
+    await page.mouse.click(end.x + 2, end.y + 2);
+    await expect(model).toHaveText("GPT-5.4 · 高");
+    await expect(slider).toBeFocused();
+    await page.keyboard.press("Escape");
     await expect(composer).toBeFocused();
 
     // 2. Inline @ file/memory mention and / slash command autocomplete (zero modal dialog).
@@ -114,8 +121,8 @@ test("Orca composer: inline popovers, @/ menus, queue tray, steer, docked prompt
     await expect(page.getByRole("option", { name: /缓存边界规则/ })).toBeVisible();
     await expect(page.getByRole("option", { name: /app\.py/ })).toBeVisible();
     await composer.press("Enter");
-    await expect(page.locator(".mc-pill-bar")).toContainText("缓存边界规则");
-    await expect(composer).toHaveValue("参考 ");
+    await expect(page.locator('.mc-prompt [data-pill="memoryRef"]')).toContainText("缓存边界规则");
+    await expect(composer).toHaveText("参考 缓存边界规则");
     await composer.fill("/spl");
     await expect(page.getByRole("option", { name: /\/split/ })).toBeVisible();
     await composer.press("Escape");
@@ -127,6 +134,8 @@ test("Orca composer: inline popovers, @/ menus, queue tray, steer, docked prompt
     await page.getByRole("button", { name: /^选择模型，/ }).click();
     await page.getByLabel("搜索模型").fill("normal");
     await button("使用自定义模型 “normal”").click();
+    await expect(model).toHaveText("normal");
+    await page.keyboard.press("Escape");
     await composer.fill("触发停靠审批");
     await button("运行").click();
     const docked = page.locator(".mc-docked-card.desk-question");
@@ -148,8 +157,11 @@ test("Orca composer: inline popovers, @/ menus, queue tray, steer, docked prompt
     await page.getByRole("button", { name: /^选择模型，/ }).click();
     await button("更多模型 (2)").click();
     await page.getByRole("button", { name: "GPT-5.4", exact: true }).click();
-    await button("思考深度").click();
-    await page.getByRole("menuitemradio", { name: "高", exact: true }).click();
+    await expect(model).toHaveText("GPT-5.4 · 高");
+    await expect(model).toHaveAttribute("aria-expanded", "false");
+    await model.click();
+    await expect(slider).toHaveAttribute("aria-valuetext", "高");
+    await page.keyboard.press("Escape");
 
     await composer.fill("ORCA_WAIT 第一轮执行中");
     await button("运行").click();
@@ -162,20 +174,26 @@ test("Orca composer: inline popovers, @/ menus, queue tray, steer, docked prompt
     await composer.fill("队列消息二");
     await composer.press("Enter");
     await expect(page.locator(".mc-queue-card")).toContainText("排队中 · 2");
+    const tray = (await page.locator(".mc-queue-card").boundingBox())!;
+    const box = (await page.locator(".desk-main .chat-box").boundingBox())!;
+    expect(tray.x - box.x).toBe(8);
+    expect(tray.y + tray.height - box.y).toBe(8);
 
     // Edit item 1 inline and delete item 2.
+    await page.locator(".mc-queue-row").first().hover();
     await page.locator(".mc-queue-row").first().getByRole("button", { name: "编辑排队消息" }).click();
     const editBox = page.getByRole("textbox", { name: "编辑排队消息" });
     await editBox.fill("队列消息一-已修改");
     await editBox.press("Enter");
     await expect(page.locator(".mc-queue-row").first()).toContainText("队列消息一-已修改");
+    await page.locator(".mc-queue-row").nth(1).hover();
     await page.locator(".mc-queue-row").nth(1).getByRole("button", { name: "删除排队消息" }).click();
     await expect(page.locator(".mc-queue-card")).toContainText("排队中 · 1");
 
     // Live steer while running with Ctrl+Enter.
     await composer.fill("实时补充约束");
     await composer.press("Control+Enter");
-    await expect(composer).toHaveValue("");
+    await expect(composer).toHaveText("");
 
     // Release active turn -> first completes with steered input, queued item auto-dispatches FIFO!
     await writeFile(join(root, "release-orca"), "go");
@@ -186,9 +204,10 @@ test("Orca composer: inline popovers, @/ menus, queue tray, steer, docked prompt
 
     // Expand TurnWorkingStatus to inspect grouped tool details.
     const statusBtn = page.locator(".mc-working-status").last();
-    await expect(statusBtn).toContainText(/已用时 \d+s/);
+    // The queued read-only turn declines the scripted Git approval.
+    await expect(statusBtn).toContainText(/运行了 git ✗ · \d+s/);
     await statusBtn.click();
-    await expect(page.locator(".chat-detail").last()).toContainText(/codex\.commandExecution/);
+    await expect(page.locator(".mc-tool-line").last()).toContainText("git status --short");
 
     // 5. Stop running turn -> queue auto-pauses -> Send Now resumes cleanly.
     await unlink(join(root, "release-orca"));
@@ -202,6 +221,7 @@ test("Orca composer: inline popovers, @/ menus, queue tray, steer, docked prompt
     await expect(page.locator(".mc-queue-card")).toContainText("队列已暂停 · 1");
     await expect(page.locator('.mc-working-status[data-status="cancelled"]').first()).toContainText("已停止");
     await writeFile(join(root, "release-orca"), "go");
+    await page.locator(".mc-queue-row").first().hover();
     await page.locator(".mc-queue-row").first().getByRole("button", { name: "立即发送" }).click();
     await expect(page.locator(".desk-story")).toContainText("暂停后恢复发送");
     await expect(page.locator(".mc-queue-card")).toHaveCount(0);
@@ -259,7 +279,7 @@ test("Mixed-CLI per-Bot defaults, dynamic settings accounts, parallel Codex+Clau
     await expect(page.getByRole("button", { name: /^选择模型，/ })).toContainText(/Claude/);
 
     // Send a turn on ClaudeBot and confirm real bidirectional Claude session with --effort high!
-    const composer = page.locator(".desk-main textarea:visible").first();
+    const composer = page.locator(".desk-main .mc-prompt:visible").first();
     await composer.fill("用 Claude 执行审查");
     await button("运行").click();
     await expect(page.locator(".desk-story")).toContainText("Claude 完成 · model=sonnet · effort=high");
@@ -353,8 +373,7 @@ test("Mixed-CLI per-Bot defaults, dynamic settings accounts, parallel Codex+Clau
       await expect(page.locator(".desk-resources")).toHaveCount(0);
       await button("切换侧栏").click();
       await page.setViewportSize({ width: 320, height: 680 });
-      await expect(page.getByRole("button", { name: "更多选项" })).toBeVisible();
-      await expect(page.locator(".desk-main .chat-bar")).toHaveAttribute("data-compact", "true");
+      await expect(page.locator(".desk-main .mc-model")).toBeVisible();
       const narrow = await page.evaluate(() => {
         const bar = document.querySelector<HTMLElement>(".desk-main .chat-bar");
         return bar ? bar.scrollWidth - bar.clientWidth : -1;

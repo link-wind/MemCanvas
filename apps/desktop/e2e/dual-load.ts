@@ -21,7 +21,7 @@ export async function measureDualLoad({ page, start, root, requests, pid, width 
   const selectors = ["alpha", "beta"].map(id => '[data-thread="' + id + '"]');
   const logs = selectors.map(selector => split.locator(selector));
   const panes = selectors.map(selector => split.locator("section").filter({ has: page.locator(selector) }).first());
-  const fields = panes.map(pane => pane.locator("textarea").last());
+  const fields = panes.map(pane => pane.locator(".mc-prompt").last());
   const runs = [await start("alpha", "压力 A"), await start("beta", "验证压力 B")];
   await panes[1].getByText("继续", { exact: true }).click();
   await panes[1].getByRole("button", { name: "提交选择" }).click();
@@ -64,7 +64,7 @@ export async function measureDualLoad({ page, start, root, requests, pid, width 
     const tick = performance.now();
     await fields[side].pressSequentially(letter);
     await painted();
-    expect(await fields[side].inputValue()).toBe(drafts[side]);
+    expect(await fields[side].textContent()).toBe(drafts[side]);
     inputs.push(+(performance.now() - tick).toFixed(2));
   }
   const active = await snapshot();
@@ -85,7 +85,7 @@ export async function measureDualLoad({ page, start, root, requests, pid, width 
   await writeFile(join(root, "finish-streams"), "");
   for (const [i, log] of logs.entries()) {
     await expect(log).toContainText(i ? "B 输出结束" : "A 输出结束");
-    await expect(fields[i]).toHaveValue(drafts[i]);
+    await expect(fields[i]).toHaveText(drafts[i]);
   }
   const subscriptions = runs.map(id => requests.filter(p => p.endsWith("/" + id + "/events")).length);
   expect(subscriptions).toEqual([1, 1]);
