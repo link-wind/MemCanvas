@@ -1,16 +1,11 @@
-import { ChevronDown, RefreshCw } from "lucide-react";
-import { useState } from "react";
-import type {
-  AgentModelCatalogEntry,
-  CodingAgentId,
-  CodingTransport,
-  ExecutionLocation,
-} from "../../../api/types";
-import { Button, Input, SelectMenu, isImeComposing } from "../../../components/ui";
-import { useAgentThreadsStore as store } from "../../../stores/useAgentThreadsStore";
+import { Asterisk, Check, ChevronDown, ChevronRight, CodeXml, Orbit, RefreshCw, Sparkles, Terminal } from "lucide-react";
+import { useRef, useState } from "react";
+import type { AgentModelCatalogEntry, AgentModelOption, CodingAgentId, ExecutionLocation } from "../../../api/types";
+import { isImeComposing } from "../../../components/ui";
+import { useModalStore } from "../../../stores/useModalStore";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
-import { ExecutionLocationMenu } from "../../agents/ExecutionLocationMenu";
-import { useCodingCatalog } from "./useCatalogCache";
+import { resolveModel } from "../../modelCatalog";
+import { useAgentCatalogEntry, useCatalogStore, useCodingCatalog } from "./useCatalogCache";
 import type { Picker } from "./usePickerFocusReturn";
 
 export interface ModelChoice {
@@ -24,289 +19,202 @@ export interface ModelProps extends ModelChoice {
   zh: boolean;
   running: boolean;
   location: ExecutionLocation;
-  transport: CodingTransport;
   supportsModel: boolean;
   changing: boolean;
   save: (choice: ModelChoice) => Promise<boolean>;
 }
 
 type Props = ModelProps & { picker: Picker };
+const icons = { codex: CodeXml, claude: Asterisk, gemini: Sparkles, agy: Orbit, custom: Terminal, dsh: Terminal };
+const names = { codex: "Codex", claude: "Claude", gemini: "Gemini", agy: "Antigravity", custom: "Custom", dsh: "DSH" };
+
+function defaultName(entry?: AgentModelCatalogEntry) {
+  return resolveModel(entry)?.label || (entry?.configured_model !== "default" && entry?.configured_model) || "";
+}
 
 export function AgentModelPopover(props: Props) {
   const { picker, zh, executor, model } = props;
-  const client = useWorkspaceStore((s) => s.client);
   const agent = useWorkspaceStore((s) => s.codingAgents.find((a) => a.id === executor));
   const active = picker.panel === "model";
-  const { catalog } = useCodingCatalog(client, active);
-  const entry = catalog.find((c) => c.agent_id === executor);
-  const selected = entry?.models.find((m) => (model ? m.id === model : m.is_default));
-  const displayModel = selected?.label || model || (zh ? "默认模型" : "Default model");
-  const title = `${agent?.name ?? executor} · ${displayModel}`;
+  const entry = useAgentCatalogEntry(executor);
+  const cold = useCatalogStore((s) => !s.loaded && s.busy > 0);
+  const loading = entry ? entry.status === "loading" && !entry.models.length : cold;
+  const unavailable = (agent?.available ?? entry?.available) === false;
+  const label = model ? resolveModel(entry, model)?.label || model : defaultName(entry);
+  const text = unavailable ? names[executor] + (zh ? " 不可用" : " unavailable")
+    : model ? label : loading ? (zh ? "加载模型…" : "Loading…")
+    : label ? label + (zh ? " · 默认" : " · Default") : zh ? "CLI 默认" : "CLI default";
+  const title = [
+    zh ? "选择模型" : "Select model", agent?.name ?? names[executor], label || text,
+    !model && (zh ? "跟随 CLI 默认" : "following CLI default"),
+    unavailable && label && text,
+  ].filter(Boolean).join(zh ? "，" : ", ");
+  const Icon = icons[executor];
   return (
     <>
-      <button
-        type="button"
-        className="chat-secondary mc-model"
-        aria-label={zh ? "Agent · 模型" : "Agent · Model"}
-        title={title}
-        aria-expanded={active}
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={() => (active ? picker.close() : picker.open("model"))}
-      >
-        <span className="truncate">{title}</span>
-        <ChevronDown size={13} />
+      <button type="button" className="chat-secondary mc-model" aria-label={title} title={title}
+        aria-expanded={active} onMouseDown={(e) => e.preventDefault()}
+        onClick={() => active ? picker.close() : picker.open("model")}>
+        <Icon size={14} aria-hidden="true" />
+        <span className="truncate">{text}</span>
+        <ChevronDown size={13} aria-hidden="true" />
       </button>
       {active && <ModelMenu {...props} />}
     </>
   );
 }
 
-function ModelMenu({
-  sessionId,
-  zh,
-  running,
-  transport,
-  location,
-  executor,
-  model,
-  reasoning_effort,
-  supportsModel,
-  changing,
-  save,
-  picker,
-}: Props) {
+function ModelMenu({ zh, running, executor, model, reasoning_effort, changing, save, picker }: Props) {
   const client = useWorkspaceStore((s) => s.client);
   const agents = useWorkspaceStore((s) => s.codingAgents);
-  const agent = agents.find((a) => a.id === executor);
-  const t = (cn: string, en: string) => (zh ? cn : en);
-  const { catalog, loading, failed, refresh } = useCodingCatalog(client, true);
+  const t = (cn: string, en: string) => zh ? cn : en;
+  const [browsed, browse] = useState(executor);
   const [query, setQuery] = useState("");
-  const [custom, setCustom] = useState(model);
+  const [expanded, expand] = useState(false);
+  const search = useRef<HTMLInputElement>(null);
+  const { catalog, loading, failed, refresh } = useCodingCatalog(client, { agent: browsed, waitMs: 2500 });
+  const entry = catalog.find((c) => c.agent_id === browsed);
+  const busy = loading || entry?.status === "loading";
+  const rail = new Set([
+    ...agents.filter(a => a.available).map(a => a.id),
+    ...catalog.filter(c => c.available).map(c => c.agent_id),
+    executor,
+  ]);
+  const name = (id: CodingAgentId) => agents.find(a => a.id === id)?.name ?? names[id];
+  const trimmed = query.trim();
+  const q = trimmed.toLowerCase();
+  const matches = (m: AgentModelOption) =>
+    [m.id, m.label, m.detail, m.description].join(" ").toLowerCase().includes(q);
+  const models = entry?.models ?? [];
+  const current = executor === browsed ? model : undefined;
+  const custom = trimmed && entry?.supports_custom_model !== false && !models.some(m => m.id === trimmed);
+  const legacy = models.filter(m => m.is_legacy && m.id !== current);
+  const visible = models.filter(m => q ? matches(m) : !m.is_legacy);
+  const activeLegacy = models.find(m => m.is_legacy && m.id === current);
+  const historical = current && !models.some(m => m.id === current);
 
-  const entry = catalog.find((c) => c.agent_id === executor);
-  const selected = entry?.models.find((m) => (model ? m.id === model : m.is_default));
-  const configure = store.getState().configure;
-
-  async function commit(choice: ModelChoice, finish = true) {
+  async function commit(id: string) {
     if (changing) return;
-    if (
-      (choice.executor !== executor ||
-        choice.model !== model ||
-        choice.reasoning_effort !== reasoning_effort) &&
-      !(await save(choice))
-    ) {
-      return;
+    if (id !== current) {
+      const next = resolveModel(entry, id);
+      const effort = reasoning_effort && next?.efforts.includes(reasoning_effort) ? reasoning_effort : null;
+      if (!await save({ executor: browsed, model: id, reasoning_effort: effort })) return;
     }
-    if (finish) {
-      if (picker.card.current?.querySelector(".mc-model-menu")) picker.close();
-    } else {
-      setQuery("");
-      setCustom(choice.model);
-    }
+    if (search.current) picker.close();
   }
 
-  const applyCustom = () => {
-    const name = custom.trim();
-    void commit({
-      executor,
-      model: name,
-      reasoning_effort: name === model ? reasoning_effort : null,
-    });
-  };
-
-  const trimmedQuery = query.trim();
-  const q = trimmedQuery.toLowerCase();
-  const canCustom = entry?.supports_custom_model !== false;
-
-  // Order available CLI catalogs with the active executor first for cross-CLI unified search.
-  const orderedEntries: AgentModelCatalogEntry[] = catalog
-    .filter((c) => c.agent_id === executor || c.available)
-    .sort((a, b) => {
-      if (a.agent_id === executor) return -1;
-      if (b.agent_id === executor) return 1;
-      const ai = agents.findIndex((item) => item.id === a.agent_id);
-      const bi = agents.findIndex((item) => item.id === b.agent_id);
-      return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
-    });
-
-  const groups = orderedEntries
-    .map((groupEntry) => {
-      const info = agents.find((a) => a.id === groupEntry.agent_id);
-      const agentName = info?.name ?? groupEntry.agent_id;
-      const models = groupEntry.models.filter(
-        (m) =>
-          !q ||
-          [agentName, groupEntry.agent_id, m.id, m.label, m.description]
-            .join(" ")
-            .toLowerCase()
-            .includes(q),
-      );
-      return { entry: groupEntry, agentName, models };
-    })
-    .filter((g) => g.models.length > 0);
-
-  const hasMatches = groups.length > 0;
+  function row(id: string, label: string, detail?: string | null) {
+    return (
+      <button key={id} type="button" disabled={changing} aria-pressed={id === current}
+        title={detail ? label + " · " + detail : id || label} onClick={() => void commit(id)}>
+        <span>{label}</span>
+        {detail && <small>{detail}</small>}
+        {id === current && <Check size={14} aria-hidden="true" />}
+      </button>
+    );
+  }
 
   return (
     <div className="mc-float mc-glass-popover mc-model-menu">
-      {running && <p>{t("下一回合生效", "Applies next turn")}</p>}
-      {supportsModel && (
-        <>
-          <div className="mc-row mc-model-search">
-            <Input
-              autoFocus
-              fieldSize="sm"
-              className="min-w-0 flex-1"
-              aria-label={t("搜索模型", "Search models")}
-              placeholder={t("搜索模型或 Agent…", "Search models or agents…")}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-            <button
-              type="button"
-              className="chat-secondary mc-icon-btn"
-              aria-label={t("刷新目录", "Refresh catalog")}
-              title={t("刷新目录", "Refresh catalog")}
-              disabled={loading}
-              onClick={() => void refresh(executor)}
-            >
-              <RefreshCw size={14} />
+      <div className="mc-agent-rail" role="group" aria-label="Agents">
+        {[...rail].map(id => {
+          const Icon = icons[id];
+          const hit = catalog.find(c => c.agent_id === id)?.models.some(matches);
+          return (
+            <button type="button" key={id} title={name(id)} aria-label={name(id)}
+              aria-pressed={id === browsed} data-dim={!!q && !hit}
+              onClick={() => { browse(id); expand(false); search.current?.focus(); }}>
+              <Icon size={17} aria-hidden="true" />
             </button>
-          </div>
-          {loading && <p role="status">{t("正在读取模型…", "Loading models…")}</p>}
-          {failed && (
-            <p role="status">{t("目录读取失败，请重试", "Catalog unavailable. Retry refresh.")}</p>
-          )}
-          <div className="mc-models">
-            {groups.map(({ entry: groupEntry, agentName, models }) => (
-              <div key={groupEntry.agent_id} className="mc-model-group">
-                <div className="mc-model-group-head">
-                  <span>{agentName}</span>
-                  {groupEntry.source !== "live" && (
-                    <small title={groupEntry.error ?? undefined}>
-                      {groupEntry.available ? t("精选", "Curated") : t("未检测到", "Unavailable")}
-                    </small>
-                  )}
-                </div>
-                {models.map((m) => {
-                  const isActive = groupEntry.agent_id === executor && m.id === selected?.id;
-                  return (
-                    <button
-                      type="button"
-                      disabled={changing}
-                      key={`${groupEntry.agent_id}:${m.id}`}
-                      title={m.description ?? m.id}
-                      aria-pressed={isActive}
-                      onClick={() =>
-                        void commit({
-                          executor: groupEntry.agent_id,
-                          model: m.id,
-                          reasoning_effort: isActive ? reasoning_effort : m.default_effort,
-                        })
-                      }
-                    >
-                      <span>{m.label}</span>
-                      {m.is_default && <small>{t("默认", "Default")}</small>}
-                    </button>
-                  );
-                })}
-              </div>
-            ))}
-            {!loading && !hasMatches &&
-              (trimmedQuery && canCustom ? (
-                <button
-                  type="button"
-                  disabled={changing}
-                  onClick={() =>
-                    void commit({ executor, model: trimmedQuery, reasoning_effort: null })
-                  }
-                >
-                  <span>
-                    {t(
-                      `使用自定义模型 “${trimmedQuery}”`,
-                      `Use custom model “${trimmedQuery}”`,
-                    )}
-                  </span>
-                </button>
-              ) : (
-                <p>{t("没有匹配的模型", "No matches")}</p>
-              ))}
-          </div>
-        </>
-      )}
-      <details className="mc-advanced">
-        <summary>{t("高级选项", "Advanced")}</summary>
-        <div className="mc-row">
-          <SelectMenu<CodingAgentId>
-            ariaLabel={t("执行器", "Executor")}
-            value={executor}
-            placement="top"
-            size="xs"
-            options={agents.map((a) => ({
-              value: a.id,
-              label: a.name,
-              disabled: changing || !a.available,
-              description: a.available ? t("可用", "Available") : t("不可用", "Unavailable"),
-            }))}
-            onSelect={(id) => {
-              if (id !== executor) {
-                void commit({ executor: id, model: "", reasoning_effort: null }, false);
-              }
-            }}
-          />
+          );
+        })}
+      </div>
+      <div className="mc-model-pane">
+        <div className="mc-model-search">
+          <input ref={search} autoFocus aria-label={t("搜索模型", "Search models")}
+            placeholder={t("搜索模型或输入模型 ID…", "Search models or enter ID…")}
+            value={query} onChange={e => setQuery(e.target.value)}
+            onKeyDown={e => {
+              if (e.key !== "Enter" || isImeComposing(e) || !trimmed) return;
+              e.preventDefault();
+              if (models.some(m => m.id === trimmed) || (custom && !visible.length)) void commit(trimmed);
+            }} />
+          <button type="button" aria-label={t("刷新目录", "Refresh catalog")}
+            title={t("刷新目录", "Refresh catalog")} disabled={loading} onClick={() => void refresh(browsed)}>
+            <RefreshCw size={14} aria-hidden="true" className={busy ? "motion-safe:animate-spin" : ""} />
+          </button>
         </div>
-        {supportsModel && canCustom && (
-          <div className="mc-row">
-            <Input
-              fieldSize="xs"
-              className="min-w-0 flex-1"
-              disabled={changing}
-              aria-label={t("模型", "Model")}
-              value={custom}
-              placeholder={t("自定义模型 ID", "Custom model ID")}
-              onChange={(e) => setCustom(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !isImeComposing(e)) applyCustom();
-              }}
-            />
-            <Button size="xs" disabled={changing} onClick={applyCustom}>
-              {t("应用", "Apply")}
-            </Button>
-          </div>
-        )}
-        <div className="mc-row">
-          {(agent?.supports_acp || agent?.supports_app_server) && (
-            <SelectMenu<CodingTransport>
-              ariaLabel={t("协议", "Transport")}
-              placement="top"
-              value={transport}
-              size="xs"
-              onSelect={(value) => configure(sessionId, { transport: value })}
-              options={
-                agent.supports_app_server
-                  ? [
-                      { value: "app-server", label: "App Server" },
-                      { value: "stream-json", label: "exec" },
-                    ]
-                  : [
-                      { value: "stream-json", label: "stream-json" },
-                      { value: "acp", label: "ACP" },
-                    ]
-              }
-            />
+        <div className="mc-models" key={browsed}>
+          {running && <p>{t("下一回合生效", "Applies next turn")}</p>}
+          <CatalogStatus entry={entry} failed={failed} loading={busy} name={name(browsed)}
+            retry={() => void refresh(browsed)} zh={zh} />
+          {row("", t("跟随 CLI 默认", "Follow CLI default"), defaultName(entry))}
+          {historical && row(current, current)}
+          {activeLegacy && !visible.includes(activeLegacy) && row(activeLegacy.id, activeLegacy.label, activeLegacy.detail)}
+          {visible.map(m => row(m.id, m.label, m.detail))}
+          {!q && legacy.length > 0 && (
+            <>
+              <button className="mc-legacy" type="button" aria-expanded={expanded} onClick={() => expand(!expanded)}>
+                {expanded ? t("收起旧模型", "Fewer models") : t("更多模型", "More models") + " (" + legacy.length + ")"}
+                {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              </button>
+              {expanded && legacy.map(m => row(m.id, m.label, m.detail))}
+            </>
           )}
-          <ExecutionLocationMenu
-            value={location}
-            onSelect={(value) => configure(sessionId, { location: value })}
-          />
-          <Button
-            size="xs"
-            onClick={() => configure(sessionId, { location: undefined, transport: "auto" })}
-          >
-            {t("恢复自动", "Reset to auto")}
-          </Button>
+          {custom && (
+            <button type="button" disabled={changing} onClick={() => void commit(trimmed)}>
+              {t("使用自定义模型", "Use custom model")} “{trimmed}”
+            </button>
+          )}
+          {q && !visible.length && !custom && <p>{t("没有匹配的模型", "No matches")}</p>}
         </div>
-      </details>
+        <button className="mc-manage" type="button" onClick={() => {
+          picker.close();
+          useModalStore.getState().openSettingsModal("coding", browsed);
+        }}>{t("管理本机 Agent…", "Manage local agents…")}</button>
+      </div>
     </div>
   );
+}
+
+function CatalogStatus({ entry, name, failed, loading, retry, zh }: {
+  entry?: AgentModelCatalogEntry;
+  name: string;
+  failed: boolean;
+  loading: boolean;
+  retry: () => void;
+  zh: boolean;
+}) {
+  const t = (cn: string, en: string) => zh ? cn : en;
+  const signedOut = entry?.status === "signed_out";
+  const commands: Partial<Record<CodingAgentId, string>> = {
+    codex: "codex login", claude: "claude auth login", gemini: "gemini",
+  };
+  const command = entry && commands[entry.agent_id];
+  if (entry?.error === "session_required") return <p role="status">{t(
+    "首次发送对话后自动同步模型目录，当前可直接按 CLI 默认或自定义 ID 发送",
+    "Models sync after your first message. Use the CLI default or a custom ID now.",
+  )}</p>;
+  if (entry?.error === "override_blocked") return <p role="status">{t(
+    "工作区自定义 CLI 路径不会自动探测目录，可直接按默认或自定义 ID 发送",
+    "Workspace CLI overrides skip discovery. Use the CLI default or a custom ID.",
+  )}</p>;
+  if (signedOut || failed || entry?.status === "error" || (entry?.stale && !loading)) {
+    return (
+      <div className="mc-catalog-status" role="status">
+        <span>{signedOut ? t("未登录 ", "Signed out of ") + name
+          : entry?.models.length ? t("目录可能已过期", "Catalog may be stale")
+          : t("目录读取失败", "Catalog unavailable")}
+          {signedOut && command && <code>{command}</code>}
+        </span>
+        <button type="button" onClick={retry}>{signedOut ? t("重新检查", "Check again") : t("重试", "Retry")}</button>
+      </div>
+    );
+  }
+  if (loading && !entry?.models.length) return (
+    <div className="mc-skeleton" role="status" aria-label={t("加载模型…", "Loading…")}>
+      <i /><i /><i />
+    </div>
+  );
+  return null;
 }

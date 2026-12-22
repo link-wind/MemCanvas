@@ -69,6 +69,8 @@ class CodingSummaryDriftReport(TypedDict):
 
 
 class CodingSummary(TypedDict):
+    requested_effort: NotRequired[str | None]
+    resolved_effort: NotRequired[str | None]
     reasoning_effort: NotRequired[str | None]
     changed_file_stats: NotRequired[list[ChangedFileStat]]
     usage: NotRequired[dict[str, int]]

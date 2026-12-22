@@ -76,7 +76,7 @@ class DriverCapabilities:
     transports: tuple[Literal["stream-json", "acp", "app-server"], ...] = ("stream-json",)
     read_only: bool = True
     folder_read_only: bool = False
-    effort_transport: CodingTransport | None = None
+    effort_transports: tuple[CodingTransport, ...] = ()
 
 
 def default_permission(permissions: tuple[PermissionMode, ...]) -> PermissionMode:

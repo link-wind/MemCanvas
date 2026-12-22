@@ -6,6 +6,7 @@ type Panel =
   | "permission"
   | "usage"
   | "more"
+  | "runtime"
   | "reference"
   | "autocomplete";
 

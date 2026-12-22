@@ -22,7 +22,7 @@ class RunManager(SessionRuntime):
     def __init__(self, state: ServerState) -> None:
         super().__init__()
         self._state = state
-        self.catalog = AgentModelCatalog()
+        self.catalog = AgentModelCatalog(publish=state.hub.publish_raw)
         self.turn_queue = TurnQueue(state, self)
 
     def cancel_all_runs(self, *, clear_finished=False):

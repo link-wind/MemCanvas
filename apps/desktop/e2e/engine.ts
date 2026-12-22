@@ -1,3 +1,4 @@
+import { offlineCli } from "./offlineCli";
 import { expect, type Page, test as base } from "@playwright/test";
 import { spawn } from "node:child_process";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
@@ -39,14 +40,12 @@ export const test = base.extend<{ legacy: boolean; empty: boolean; v05: boolean;
       ],
       {
         env: {
-          HOME: root,
+          ...offlineCli(root),
           MC_EMPTY_PROJECT: empty ? "1" : "0",
           MC_V05_COPY: v05 ? "1" : "0",
           MC_LEGACY_COPY: legacy ? "1" : "0",
           PATH: process.env.PATH,
           MC_FIXTURE_ROOT: root,
-          MEMCANVAS_CLAUDE_BIN: join(root, "no-claude"),
-          MEMCANVAS_CODEX_BIN: join(desktop, "e2e/fixtures/codex_cli.py"),
         },
       },
     );

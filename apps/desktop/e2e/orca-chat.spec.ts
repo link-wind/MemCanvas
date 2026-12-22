@@ -1,6 +1,7 @@
+import { offlineCli } from "./offlineCli";
 import { expect, test } from "@playwright/test";
 import { execFileSync, spawn } from "node:child_process";
-import { chmod, mkdtemp, realpath, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -21,8 +22,6 @@ async function startMultiCliServer() {
     "-c", "user.email=test@example.com",
     "commit", "-qm", "Initial",
   ]);
-  const claudeBin = join(desktop, "e2e/fixtures/claude_cli.py");
-  await chmod(claudeBin, 0o755);
   const child = spawn(
     join(desktop, "../../.venv/bin/python"),
     [
@@ -36,11 +35,9 @@ async function startMultiCliServer() {
     ],
     {
       env: {
-        HOME: root,
+        ...offlineCli(root, true),
         PATH: process.env.PATH,
         MC_FIXTURE_ROOT: root,
-        MEMCANVAS_CODEX_BIN: join(desktop, "e2e/fixtures/codex_cli.py"),
-        MEMCANVAS_CLAUDE_BIN: claudeBin,
       },
     },
   );
@@ -98,15 +95,16 @@ test("Orca composer: inline popovers, @/ menus, queue tray, steer, docked prompt
     await expect(composer).toBeVisible();
 
     // 1. Inline Agent/Model/Effort popover (zero modal dialog) + refresh + focus return.
-    await button("Agent · 模型").click();
+    await page.getByRole("button", { name: /^选择模型，/ }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
-    await expect(page.getByRole("button", { name: /GPT-5\.4/ })).toBeVisible();
+    await expect(button("更多模型 (2)")).toBeVisible();
     await page.getByRole("button", { name: /刷新目录/ }).click();
+    await button("Codex CLI").click();
     await page.getByRole("textbox", { name: "搜索模型" }).fill("5.4");
-    await page.getByRole("button", { name: /GPT-5\.4/ }).click();
+    await page.getByRole("button", { name: "GPT-5.4", exact: true }).click();
     await expect(composer).toBeFocused();
-    await button("推理力度").click();
-    await page.getByRole("menuitemradio", { name: "high", exact: true }).click();
+    await button("思考深度").click();
+    await page.getByRole("menuitemradio", { name: "高", exact: true }).click();
     await expect(composer).toBeFocused();
 
     // 2. Inline @ file/memory mention and / slash command autocomplete (zero modal dialog).
@@ -126,10 +124,9 @@ test("Orca composer: inline popovers, @/ menus, queue tray, steer, docked prompt
     // 3. Docked approval/question card with collapse-to-strip and focus return.
     await button("权限").click();
     await page.getByRole("menuitemradio", { name: /询问/ }).click();
-    await button("Agent · 模型").click();
-    await page.getByText("高级选项", { exact: true }).click();
-    await page.getByLabel("模型", { exact: true }).fill("normal");
-    await button("应用").click();
+    await page.getByRole("button", { name: /^选择模型，/ }).click();
+    await page.getByLabel("搜索模型").fill("normal");
+    await button("使用自定义模型 “normal”").click();
     await composer.fill("触发停靠审批");
     await button("运行").click();
     const docked = page.locator(".mc-docked-card.desk-question");
@@ -148,10 +145,11 @@ test("Orca composer: inline popovers, @/ menus, queue tray, steer, docked prompt
     // 4. Busy-state queue tray: enqueue 2, edit #1, delete #2, Ctrl+Enter live steer, FIFO auto-dispatch.
     await button("权限").click();
     await page.getByRole("menuitemradio", { name: /只读/ }).click();
-    await button("Agent · 模型").click();
-    await page.getByRole("button", { name: /GPT-5\.4/ }).click();
-    await button("推理力度").click();
-    await page.getByRole("menuitemradio", { name: "high", exact: true }).click();
+    await page.getByRole("button", { name: /^选择模型，/ }).click();
+    await button("更多模型 (2)").click();
+    await page.getByRole("button", { name: "GPT-5.4", exact: true }).click();
+    await button("思考深度").click();
+    await page.getByRole("menuitemradio", { name: "高", exact: true }).click();
 
     await composer.fill("ORCA_WAIT 第一轮执行中");
     await button("运行").click();
@@ -258,7 +256,7 @@ test("Mixed-CLI per-Bot defaults, dynamic settings accounts, parallel Codex+Clau
     await page.getByRole("menuitemradio", { name: "high" }).click();
     await button("保存").click();
     await expect(page.locator(".desk-tabs")).toContainText("ClaudeBot");
-    await expect(button("Agent · 模型")).toContainText(/Claude/);
+    await expect(page.getByRole("button", { name: /^选择模型，/ })).toContainText(/Claude/);
 
     // Send a turn on ClaudeBot and confirm real bidirectional Claude session with --effort high!
     const composer = page.locator(".desk-main textarea:visible").first();
@@ -356,6 +354,7 @@ test("Mixed-CLI per-Bot defaults, dynamic settings accounts, parallel Codex+Clau
       await button("切换侧栏").click();
       await page.setViewportSize({ width: 320, height: 680 });
       await expect(page.getByRole("button", { name: "更多选项" })).toBeVisible();
+      await expect(page.locator(".desk-main .chat-bar")).toHaveAttribute("data-compact", "true");
       const narrow = await page.evaluate(() => {
         const bar = document.querySelector<HTMLElement>(".desk-main .chat-bar");
         return bar ? bar.scrollWidth - bar.clientWidth : -1;

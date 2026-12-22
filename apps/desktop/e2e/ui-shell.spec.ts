@@ -80,12 +80,13 @@ test("v0.61 resizable 3-pane shell, 7 redundancy removals, slim model popover an
   await button("返回对话").click();
   await expect(resources).toBeVisible();
 
-  // 5. Slimmed AgentModelPopover: no permanent Done button or bare custom model input; Advanced reveals custom model.
-  await button("Agent · 模型").click();
+  // 5. One-step custom model selection from search.
+  await page.getByRole("button", { name: /^选择模型，/ }).click();
   await expect(button("完成")).toHaveCount(0);
   await expect(page.getByLabel("模型", { exact: true })).toBeHidden();
-  await page.getByText("高级选项", { exact: true }).click();
-  await expect(page.getByLabel("模型", { exact: true })).toBeVisible();
+  await page.getByLabel("搜索模型").fill("private/own");
+  await expect(button("使用自定义模型 “private/own”")).toBeVisible();
+  await expect(page.locator(".mc-model-menu details")).toHaveCount(0);
   await page.keyboard.press("Escape");
 
   // 6. Unified neutral Settings surface (no purple-blue shift) + SettingsGroup cards + Base UI Switch.

@@ -11,6 +11,8 @@ from fastapi.testclient import TestClient
 from memcanvas_server.app import create_app
 from memcanvas_server.coding import catalog
 from memcanvas_server.coding.accounts import account_agents
+from memcanvas_server.coding.catalog import service as catalog_service
+from memcanvas_server.coding.catalog.probes import process
 from memcanvas_server.coding.dialects.claude_session import ClaudeSession
 from memcanvas_server.coding.dialects.gemini import sign_in_line
 from memcanvas_server.coding.driver import (
@@ -42,6 +44,8 @@ def entries(client):
 
 @pytest.fixture(autouse=True)
 def offline(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / ".codex"))
     for key in list_dialects():
         monkeypatch.setenv(f"MEMCANVAS_{key.upper()}_BIN", str(tmp_path / "missing"))
     monkeypatch.delenv("MEMCANVAS_CUSTOM_CODING_CMD", raising=False)
@@ -49,8 +53,10 @@ def offline(monkeypatch, tmp_path):
 
 CODEX = """
 from pathlib import Path
-assert sys.argv[1:] == ["app-server", "--listen", "stdio://"]
-assert Path.home().resolve() == Path.cwd() == Path(os.environ["CODEX_HOME"]).resolve()
+assert sys.argv[1:] == ["-c","project_root_markers=[]","-c","approval_policy=on-request",
+    "-c","features.plugins=false","app-server", "--listen", "stdio://"]
+assert Path.home().resolve() != Path.cwd()
+assert Path.home()/".codex" == Path(os.environ["CODEX_HOME"])
 assert not os.listdir(".")
 def respond(method, **reply):
     msg = json.loads(input())
@@ -59,6 +65,9 @@ def respond(method, **reply):
     return msg
 respond("initialize",result={})
 assert json.loads(input())["method"] == "initialized"
+account = respond("account/read", result=dict(account=dict(type="apiKey")))
+assert account["params"]=={"refreshToken":False}
+respond("config/read",result=dict(config={}))
 """
 
 
@@ -85,8 +94,8 @@ assert second["params"]["cursor"] == "page"
         assert not marker.exists()
         cold = entries(client)
         assert list(cold) == list(list_dialects())
-        assert cold["codex"]["source"] == cold["claude"]["source"] == "fallback"
-        assert cold["claude"]["models"][0]["efforts"] == ["low", "medium", "high"]
+        assert cold["codex"]["source"] == cold["claude"]["source"] == "unavailable"
+        assert cold["codex"]["status"] == "loading" and not cold["claude"]["models"]
         assert cold["claude"]["supports_custom_model"]
         assert cold["gemini"]["source"] == "unavailable"
         assert not cold["gemini"]["available"]
@@ -97,6 +106,10 @@ assert second["params"]["cursor"] == "page"
         assert [m["id"] for m in live["models"]] == ["c0", "c1"]
         assert live["models"][0] == dict(
             id="c0",
+            is_legacy=False,
+            detail=None,
+            resolved_model=None,
+            effort_options=[dict(value=x, description=None) for x in ("low", "high")],
             label="C0",
             description="local",
             is_default=True,
@@ -111,9 +124,10 @@ assert second["params"]["cursor"] == "page"
 
 
 def test_single_flight_expiry_override_and_failed_refresh(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-credential")
     monkeypatch.setenv("MEMCANVAS_CODEX_BIN", sys.executable)
     now = 1000
-    monkeypatch.setattr(catalog, "time", type("Clock", (), {"monotonic": lambda: now}))
+    monkeypatch.setattr(catalog_service, "time", type("Clock", (), {"monotonic": lambda: now}))
     commands = []
 
     async def scenario():
@@ -125,15 +139,15 @@ def test_single_flight_expiry_override_and_failed_refresh(tmp_path, monkeypatch)
             await gate.wait()
             if len(commands) == 3:
                 raise TimeoutError
-            return catalog.parse_models({"data": [{"id": "fixture"}]})
+            return process.Listing(catalog.parse_models({"data": [{"id": "fixture"}]}))
 
-        monkeypatch.setattr(catalog, "discover_codex", discover)
+        monkeypatch.setitem(catalog_service._PROBES, "codex", discover)
         service = catalog.AgentModelCatalog(ttl=5)
 
         def current():
             return next(e for e in service.snapshot({}) if e.agent_id == "codex")
 
-        assert current().source == "fallback"
+        assert current().source == "unavailable"
         tasks = [asyncio.create_task(service.refresh({}, "codex")) for _ in range(12)]
         await asyncio.sleep(0)
         assert len(commands) == 1 and all(not t.done() for t in tasks)
@@ -141,19 +155,19 @@ def test_single_flight_expiry_override_and_failed_refresh(tmp_path, monkeypatch)
         await asyncio.gather(*tasks)
         assert len(commands) == 1 and current().source == "live"
         now += 6
-        assert current().source == "live"
+        assert current().source == "cached" and current().stale
         await service.refresh({}, "codex")
         assert len(commands) == 2
         (failed,) = await service.refresh({}, "codex")
-        assert failed.source == "fallback" and failed.models and failed.error == "TimeoutError"
+        assert failed.source == "unavailable" and not failed.models and failed.error == "timeout"
         override = install(tmp_path, monkeypatch, "other", "")
         selected = {"codex": str(override)}
         service.snapshot(selected)
         await asyncio.sleep(0)
         assert len(commands) == 3
         (restored,) = await service.refresh(selected, "codex")
-        assert commands[-1] == [str(override)] and restored.source == "live"
-        assert current().source == "fallback"
+        assert len(commands) == 3 and restored.error == "override_blocked"
+        assert current().source == "unavailable"
 
     asyncio.run(scenario())
 
@@ -170,8 +184,8 @@ respond("model/list",error=dict(code=401,message="auth missing, private"))
     )
     service = catalog.AgentModelCatalog()
     (entry,) = asyncio.run(service.refresh({}, "codex"))
-    assert entry.models and entry.source == "fallback" and entry.error == "signed_out"
-    agent = get_dialect("agy", {"agy": sys.executable})
+    assert not entry.models and entry.source == "unavailable" and entry.error == "signed_out"
+    agent = get_dialect("agy")
     service.record_live_models(
         agent,
         {
@@ -180,9 +194,10 @@ respond("model/list",error=dict(code=401,message="auth missing, private"))
                 "availableModels": [{"modelId": "a", "name": "Agent A"}],
             }
         },
+        project="A",
     )
-    service.record_live_models(agent, {"models": []})
-    (live,) = asyncio.run(service.refresh({"agy": sys.executable}, "agy"))
+    service.record_live_models(agent, {"models": []}, project="A")
+    (live,) = asyncio.run(service.refresh({}, "agy", project="A"))
     assert live.source == "live" and live.models[0].is_default and live.models[0].label == "Agent A"
     (cold,) = asyncio.run(service.refresh({}, "agy"))
     assert cold.source == "unavailable"
@@ -355,6 +370,8 @@ def test_claude_fallback_never_replays_delivered_input(desk, tmp_path, monkeypat
         monkeypatch,
         "claude",
         f"""
+assert sys.argv[sys.argv.index("--effort")+1]=="high"
+assert sys.argv[sys.argv.index("--model")+1]=="fixture"
 with open({str(log)!r},"a") as out:
     out.write("control " if "--input-format" in sys.argv else "fallback")
 if "--input-format" not in sys.argv:
@@ -371,7 +388,7 @@ if {scenario!r} == "control":
         + CLAUDE
         + "sys.exit(1)",
     )
-    path = launch(desk, "fixture", coding_agent="claude")
+    path = launch(desk, "fixture", coding_agent="claude", reasoning_effort="high")
     run = wait(desk[0], path)
     if scenario == "after_input":
         assert run["status"] == "failed" and log.read_text() == "control "
@@ -427,7 +444,7 @@ def test_gemini_acp_approval_hot_update_and_native_resume(desk, tmp_path, monkey
     assert driver.executable() == [str(binary)] and resolve_coding_transport(driver) == "acp"
     assert get_dialect("gemini", {"gemini": sys.executable}).executable() == [sys.executable]
     assert client.get("/api/coding-agents/gemini/account").json() == {"status": "signed_in"}
-    assert entries(client)["gemini"]["models"][0]["id"] == "auto"
+    assert entries(client)["gemini"]["error"] == "session_required"
     sid = None
     for mode, allow in [("ask", True), ("ask", False), ("auto", True), ("read-only", False)]:
         path = launch(desk, "fixture", coding_agent="gemini", permission_mode=mode, session_id=sid)
@@ -443,8 +460,8 @@ def test_gemini_acp_approval_hot_update_and_native_resume(desk, tmp_path, monkey
         assert run["cost"]["coding_summary"]["external_session_id"] == "native"
         sid = run["session_id"]
         row = entries(client)["gemini"]
-        assert row["source"] == "live" and row["models"][0]["efforts"] == ["low", "high"]
-        assert row["models"][0]["default_effort"] == "high"
+        assert row["source"] == "live" and row["models"][0]["efforts"] == []
+        assert row["models"][0]["default_effort"] is None
         assert not client.get("/api/agent/inbox").json()
 
 
@@ -549,7 +566,7 @@ Path({str(marker)!r}).write_text(str(Path.cwd()))
 time.sleep(60)
 """,
     )
-    monkeypatch.setattr(catalog, "PROBE_TIMEOUT", 1.0)
+    monkeypatch.setattr(process, "PROBE_TIMEOUT", 1.0)
     (entry,) = asyncio.run(catalog.AgentModelCatalog().refresh({}, "codex"))
-    assert entry.source == "fallback" and entry.error == "TimeoutError"
+    assert entry.source == "unavailable" and entry.error == "timeout"
     assert not Path(marker.read_text()).exists()

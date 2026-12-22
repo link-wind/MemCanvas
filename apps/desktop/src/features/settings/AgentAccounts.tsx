@@ -14,6 +14,7 @@ import type { MemCanvasApiClient } from "../../api/client";
 import type { AccountAgent, AgentAccount, AgentModelCatalogEntry, CodingAgentId } from "../../api/types";
 import { Switch } from "../../components/ui";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
+import { useCodingCatalog } from "../../stores/useCatalogStore";
 
 type Translate = (zh: string, en: string) => string;
 type Props = { api: MemCanvasApiClient; t: Translate; configure: (id: CodingAgentId) => void };
@@ -69,12 +70,14 @@ function statusText(account: AgentAccount | undefined, t: Translate) {
 
 function catalogSummary(entry: AgentModelCatalogEntry | undefined, t: Translate) {
   if (!entry) return "";
+  if (entry.status === "loading") return t("正在读取模型…", "Loading models…");
+  if (entry.status === "signed_out") return t("未登录", "Signed out");
   const count = entry.models.length;
   const src =
     entry.source === "live"
       ? t("实时目录", "Live")
-      : entry.source === "fallback"
-        ? t("精选目录", "Curated")
+      : entry.source === "cached"
+        ? t("缓存目录", "Cached")
         : t("目录不可用", "Unavailable");
   return count ? `${src} · ${t(`${count} 个模型`, `${count} models`)}` : src;
 }
@@ -85,7 +88,7 @@ export function AgentAccounts({ api, t, configure }: Props) {
   const [refresh, setRefresh] = useState(0);
   const [providerIds, setProviderIds] = useState<AccountAgent[]>(fallbackProviders);
   const [accounts, setAccounts] = useState<Partial<Record<AccountAgent, AgentAccount>>>({});
-  const [catalog, setCatalog] = useState<Partial<Record<CodingAgentId, AgentModelCatalogEntry>>>({});
+  const { catalog, refresh: refreshCatalog, reload } = useCodingCatalog(api);
   const [refreshingCatalog, setRefreshingCatalog] = useState<CodingAgentId | "all" | null>(null);
   const [pending, setPending] = useState(0);
   const [expanded, setExpanded] = useState<Partial<Record<CodingAgentId, boolean>>>({ codex: true });
@@ -116,15 +119,7 @@ export function AgentAccounts({ api, t, configure }: Props) {
             setPending((n) => Math.max(0, n - 1));
           });
       }
-      if (api.getCodingCatalog) {
-        void api
-          .getCodingCatalog()
-          .then((entries) => {
-            if (!current) return;
-            setCatalog(Object.fromEntries(entries.map((entry) => [entry.agent_id, entry])));
-          })
-          .catch(() => {});
-      }
+      if (refresh) void reload();
     }
     void load();
     return () => {
@@ -144,14 +139,7 @@ export function AgentAccounts({ api, t, configure }: Props) {
     if (!api.refreshCodingCatalog || refreshingCatalog) return;
     setRefreshingCatalog(agent ?? "all");
     try {
-      const entries = await api.refreshCodingCatalog(agent);
-      setCatalog((prev) => {
-        const next = { ...prev };
-        for (const entry of entries) next[entry.agent_id] = entry;
-        return next;
-      });
-    } catch {
-      /* Preserve existing catalog entries when offline. */
+      await refreshCatalog(agent);
     } finally {
       setRefreshingCatalog(null);
     }
@@ -218,7 +206,7 @@ export function AgentAccounts({ api, t, configure }: Props) {
       <div className="account-directory" aria-busy={pending > 0} aria-live="polite">
         {rows.map(({ id, name, Icon, command }) => {
           const data = accounts[id];
-          const entry = catalog[id];
+          const entry = catalog.find((row) => row.agent_id === id);
           const signedIn = data?.status === "signed_in";
           const open = !!expanded[id];
           const status = statusText(data, t);

@@ -8,11 +8,13 @@ from fastapi import (
     APIRouter,
     FastAPI,
     HTTPException,
+    Query,
     Request,
     Response,
 )
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from memcanvas.storage.project_repo import current_project, project
 
 from memcanvas_server.coding.accounts import account_agents, account_summary
 from memcanvas_server.coding.adapters import list_coding_agents
@@ -92,16 +94,25 @@ def router(state: ServerState, workspace_change_lock: asyncio.Lock) -> APIRouter
             "preferred_coding_agent": preferences.preferred_coding_agent,
         }
 
+    def catalog_scope():
+        pid = current_project.get() or project(state.workspace.store._conn)["id"]
+        return {"workspace_id": state.workspace_dir, "project_id": pid}
+
     @api.get("/api/coding-agents/catalog")
-    async def catalog() -> list[AgentModelCatalogEntry]:
-        return state.run_manager.catalog.snapshot(state.coding_preferences().cli_overrides)
+    async def catalog(
+        wait_ms: int = Query(0, ge=0, le=4000),
+        agent: sessions.CodingAgentId | None = None,
+    ) -> list[AgentModelCatalogEntry]:
+        return await state.run_manager.catalog.read(
+            state.coding_preferences().cli_overrides, agent, wait_ms=wait_ms, **catalog_scope()
+        )
 
     @api.post("/api/coding-agents/catalog/refresh")
     async def refresh_catalog(
         agent: sessions.CodingAgentId | None = None,
     ) -> list[AgentModelCatalogEntry]:
         return await state.run_manager.catalog.refresh(
-            state.coding_preferences().cli_overrides, agent
+            state.coding_preferences().cli_overrides, agent, **catalog_scope()
         )
 
     @api.get(

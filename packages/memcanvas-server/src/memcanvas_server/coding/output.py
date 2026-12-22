@@ -35,6 +35,7 @@ class _Output:
         self.tools: list[dict[str, Any]] = []
 
     def started(self, adapter, env, packet, transport, started_at, model=None, effort=None):
+        self.requested_effort = effort
         run_id, context = self.run_id, packet.compiled_context
         yield AgentEvent(
             run_id=run_id,
@@ -223,6 +224,8 @@ class _Output:
 
         summary = {
             **diff,
+            "requested_effort": self.requested_effort,
+            "resolved_effort": None,
             "coding_agent": adapter.id,
             "transport": transport,
             "external_session_id": self.session_id,
@@ -237,6 +240,7 @@ class _Output:
         if codex is not None:
             summary.update(
                 reasoning_effort=codex.reasoning_effort,
+                resolved_effort=codex.resolved_effort,
                 turn_id=codex.turn_id, resolved_model=codex.model, accepted_inputs=codex.accepted
             )
         usage = {}
@@ -247,6 +251,7 @@ class _Output:
                 usage = claude.usage
                 summary.update(
                     reasoning_effort=claude.reasoning_effort,
+                    resolved_effort=claude.resolved_effort,
                     turn_id=claude.turn_id,
                     resolved_model=claude.model,
                     accepted_inputs=claude.accepted,

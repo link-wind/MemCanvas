@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { BotDefaultsFields, type BotDefaults } from "../../bots/BotDefaultsFields";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MemCanvasApiClient } from "../../../api/client";
@@ -59,6 +61,8 @@ const catalogEntries: AgentModelCatalogEntry[] = [
     agent_id: "codex",
     available: true,
     source: "live",
+    status: "ready",
+    catalog_epoch: 1, revision: 1,
     supports_custom_model: true,
     updated_at: "2026-12-21T00:00:00Z",
     error: null,
@@ -84,7 +88,9 @@ const catalogEntries: AgentModelCatalogEntry[] = [
   {
     agent_id: "claude",
     available: true,
-    source: "fallback",
+    source: "live",
+    status: "ready",
+    catalog_epoch: 1, revision: 1,
     supports_custom_model: true,
     updated_at: "2026-12-21T00:00:00Z",
     error: null,
@@ -222,10 +228,10 @@ describe("T3-aligned Orca bottom composer", () => {
     const textarea = screen.getByRole("textbox", { name: "任务描述" });
 
     // Split effort pill renders directly on toolbar once catalog loads.
-    const effortBtn = await screen.findByRole("button", { name: "推理力度" });
-    expect(effortBtn).toHaveTextContent("medium");
+    const effortBtn = await screen.findByRole("button", { name: "思考深度" });
+    expect(effortBtn).toHaveTextContent("中");
     fireEvent.click(effortBtn);
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: "high" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "高" }));
     await waitFor(() =>
       expect(client.updateSession).toHaveBeenCalledWith(
         baseSession.id,
@@ -235,20 +241,26 @@ describe("T3-aligned Orca bottom composer", () => {
     expect(document.activeElement).toBe(textarea);
 
     // Model popover opens inline (no dialog), refreshes catalog, and searches across CLIs in 1 click.
-    fireEvent.click(screen.getByRole("button", { name: "Agent · 模型" }));
+    fireEvent.click(screen.getByRole("button", { name: /^选择模型，Codex/ }));
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(await screen.findByRole("button", { name: /GPT-5\.4/ })).toBeVisible();
+    expect(await screen.findByRole("button", { name: "GPT-5.4" })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "刷新目录" }));
     await waitFor(() => expect(client.refreshCodingCatalog).toHaveBeenCalledWith("codex"));
 
-    // Cross-CLI search finds Claude Sonnet while Codex is active and switches in one click.
+    // A matching Claude model never hides the custom Codex action.
     fireEvent.change(screen.getByRole("textbox", { name: "搜索模型" }), { target: { value: "sonnet" } });
-    expect(screen.queryByRole("button", { name: /GPT-5\.4/ })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /Claude Sonnet/ }));
+    expect(screen.queryByRole("button", { name: "GPT-5.4" })).toBeNull();
+    expect(screen.getByText("使用自定义模型 “sonnet”")).toBeVisible();
+    const claude = screen.getByRole("button", { name: "Claude Code" });
+    expect(claude).toHaveAttribute("data-dim", "false");
+    fireEvent.click(claude);
+    expect(client.updateSession).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("使用自定义模型 “sonnet”")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Claude Sonnet" }));
     await waitFor(() =>
       expect(client.updateSession).toHaveBeenCalledWith(
         baseSession.id,
-        expect.objectContaining({ executor: "claude", model: "sonnet", reasoning_effort: "medium" }),
+        expect.objectContaining({ executor: "claude", model: "sonnet", reasoning_effort: "high" }),
       ),
     );
     expect(document.activeElement).toBe(textarea);
@@ -423,7 +435,7 @@ describe("T3-aligned Orca bottom composer", () => {
     vi.stubGlobal("ResizeObserver", MockResizeObserver);
     setupWorkspace();
     const { container } = render(<ThreadComposer session={baseSession} compact />);
-    await screen.findByRole("button", { name: "推理力度" });
+    await screen.findByRole("button", { name: "思考深度" });
     const bar = container.querySelector(".chat-bar")!;
 
     // Fresh session hides empty context ring (Subtraction #2).
@@ -431,15 +443,15 @@ describe("T3-aligned Orca bottom composer", () => {
 
     triggerWidth(720);
     expect(bar.getAttribute("data-compact")).toBe("false");
-    expect(screen.queryByRole("button", { name: "更多选项" })).toBeNull();
+    expect(screen.getByRole("button", { name: "更多选项" })).toBeVisible();
     expect(screen.getByRole("button", { name: "引用文件或节点" })).toBeVisible();
     expect(screen.getByRole("button", { name: "权限" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "推理力度" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "思考深度" })).toBeVisible();
 
     triggerWidth(390);
     expect(bar.getAttribute("data-compact")).toBe("true");
     expect(screen.getByRole("button", { name: "更多选项" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "Agent · 模型" })).toBeVisible();
+    expect(screen.getByRole("button", { name: /^选择模型，Codex/ })).toBeVisible();
     expect(screen.getByRole("button", { name: "运行" })).toBeVisible();
 
     triggerWidth(320);
@@ -448,7 +460,7 @@ describe("T3-aligned Orca bottom composer", () => {
     fireEvent.click(moreBtn);
     expect(screen.getByRole("button", { name: "引用文件或节点" })).toBeVisible();
     expect(screen.getByRole("button", { name: "权限" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "推理力度" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "思考深度" })).toBeVisible();
   });
 
   it("opens context usage breakdown on hover/click without stealing textarea focus when data is present", () => {
@@ -599,5 +611,249 @@ describe("T3-aligned Orca bottom composer", () => {
     expect(
       sendState({ running: true, hasDraft: true, canSteer: true, cmdOrCtrlHeld: true, disabled: false, steerDisabled: false }),
     ).toEqual({ action: "steer", disabled: false });
+  });
+});
+
+describe("CLI model defaults", () => {
+  it("keeps an implicit model when changing just the effort", async () => {
+    const client = setupWorkspace();
+    const session = { ...baseSession, model: "", reasoning_effort: null };
+    useAgentThreadsStore.setState({ sessionsById: { [session.id]: session } });
+    render(<ThreadComposer session={session} compact />);
+    fireEvent.click(await screen.findByRole("button", { name: "思考深度" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "高" }));
+    await waitFor(() => expect(client.updateSession).toHaveBeenCalledWith(
+      session.id, expect.objectContaining({ model: "", reasoning_effort: "high" }),
+    ));
+  });
+
+  it.each(["", "gateway/own"])("sends %s with an empty catalog", async (model) => {
+    setupWorkspace({
+      getCodingCatalog: vi.fn().mockResolvedValue([
+        { ...catalogEntries[0], status: "unavailable", source: "unavailable", models: [] },
+      ]),
+    });
+    const session = { ...baseSession, model, reasoning_effort: null };
+    const launch = vi.fn().mockResolvedValue(undefined);
+    useAgentThreadsStore.setState({ sessionsById: { [session.id]: session }, launch });
+    render(<ThreadComposer session={session} compact />);
+    await waitFor(() => expect(useCatalogStore.getState().loaded).toBe(true));
+    expect(screen.queryByRole("button", { name: "思考深度" })).toBeNull();
+    fireEvent.change(screen.getByRole("textbox", { name: "任务描述" }), { target: { value: "hello" } });
+    fireEvent.click(screen.getByRole("button", { name: "运行" }));
+    await waitFor(() => expect(launch).toHaveBeenCalledOnce());
+    expect(launch.mock.calls[0][2].model || "").toBe(model);
+  });
+
+  it("preserves the Bot custom field and focus when discovery resolves", async () => {
+    let resolve!: (rows: AgentModelCatalogEntry[]) => void;
+    const pending = new Promise<AgentModelCatalogEntry[]>((done) => { resolve = done; });
+    setupWorkspace({ getCodingCatalog: vi.fn().mockReturnValue(pending) });
+    function Form() {
+      const [value, setValue] = useState<BotDefaults>({
+        default_agent: "codex", default_model: null, default_effort: "high",
+      });
+      return <BotDefaultsFields zh value={value} onChange={setValue} />;
+    }
+    render(<Form />);
+    fireEvent.click(screen.getByRole("button", { name: "默认推理力度" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "默认" }));
+    const field = screen.getByRole("textbox", { name: "自定义模型 ID" });
+    field.focus();
+    fireEvent.change(field, { target: { value: "gateway/private" } });
+    await act(async () => resolve(catalogEntries));
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("gateway/private");
+    expect(screen.queryByRole("button", { name: "默认推理力度" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "默认模型" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "沿用 CLI 默认" }));
+    expect(field).toHaveValue("");
+    expect(screen.getByRole("button", { name: "默认推理力度" })).toBeVisible();
+  });
+
+  it("resolves Claude configured_model via resolved_model when following CLI default", async () => {
+    const claudeEntry: AgentModelCatalogEntry = {
+      agent_id: "claude",
+      available: true,
+      status: "ready",
+      source: "live",
+      stale: false,
+      catalog_epoch: 1,
+      revision: 1,
+      configured_model: "claude-opus-5-5",
+      configured_effort: "medium",
+      supports_custom_model: true,
+      updated_at: null,
+      error: null,
+      models: [
+        {
+          id: "opus",
+          label: "Opus 5.5",
+          description: null,
+          is_default: true,
+          detail: "opus → claude-opus-5-5",
+          is_legacy: false,
+          resolved_model: "claude-opus-5-5",
+          efforts: ["low", "medium", "high", "max"],
+          effort_options: ["low", "medium", "high", "max"].map((v) => ({ value: v, description: null })),
+          default_effort: null,
+        },
+        {
+          id: "sonnet",
+          label: "Opus 5.5",
+          description: null,
+          is_default: false,
+          detail: "sonnet → claude-opus-5-5",
+          is_legacy: false,
+          resolved_model: "claude-opus-5-5",
+          efforts: ["low", "medium", "high", "max"],
+          effort_options: ["low", "medium", "high", "max"].map((v) => ({ value: v, description: null })),
+          default_effort: null,
+        },
+      ],
+    };
+    setupWorkspace({ getCodingCatalog: vi.fn().mockResolvedValue([claudeEntry]) });
+    const session = { ...baseSession, executor: "claude" as const, model: "", reasoning_effort: null };
+    useAgentThreadsStore.setState({ sessionsById: { [session.id]: session } });
+    render(<ThreadComposer session={session} compact />);
+    expect(await screen.findByRole("button", { name: "思考深度" })).toHaveTextContent("中");
+    fireEvent.click(screen.getByRole("button", { name: /^选择模型，Claude Code，Opus 5.5，跟随 CLI 默认/ }));
+    expect(screen.getByText("opus → claude-opus-5-5")).toBeVisible();
+    expect(screen.getByText("sonnet → claude-opus-5-5")).toBeVisible();
+  });
+});
+
+describe("v0.63 composer catalog", () => {
+  const button = (name: string | RegExp) => screen.getByRole("button", { name });
+  const field = () => screen.getByRole("textbox", { name: "任务描述" });
+  const radio = (name: string) => screen.getByRole("menuitemradio", { name });
+  async function mount(patch: Partial<AgentModelCatalogEntry>, model = "", effort: string | null = null) {
+    const client = setupWorkspace({
+      getCodingCatalog: vi.fn().mockResolvedValue([{ ...catalogEntries[0], ...patch }, catalogEntries[1]]),
+    });
+    const session = { ...baseSession, model, reasoning_effort: effort };
+    useAgentThreadsStore.setState({ sessionsById: { [session.id]: session } });
+    render(<ThreadComposer session={session} compact />);
+    await waitFor(() => expect(useCatalogStore.getState().loaded).toBe(true));
+    return client;
+  }
+
+  it("keeps the selected legacy row visible and resets incompatible effort without upgrading", async () => {
+    const [main, old] = catalogEntries[0].models;
+    const client = await mount({ models: [
+      { ...main, efforts: ["high"], default_effort: "high" }, { ...old, is_legacy: true },
+      { ...old, id: "prior", label: "Prior", is_legacy: true },
+    ] }, old.id, "low");
+    const trigger = button(/^选择模型，Codex，GPT-5.3 Codex$/);
+    expect(trigger).toHaveTextContent(/^GPT-5.3 Codex$/);
+    expect(trigger.title).toBe(trigger.getAttribute("aria-label"));
+    fireEvent.click(trigger);
+    expect(button("GPT-5.3 Codex")).toHaveAttribute("aria-pressed", "true");
+    expect(button("更多模型 (1)")).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("Prior")).toBeNull();
+    const search = screen.getByLabelText("搜索模型");
+    fireEvent.change(search, { target: { value: "prior" } });
+    expect(button("Prior")).toBeVisible();
+    fireEvent.change(search, { target: { value: "" } });
+    fireEvent.click(button("GPT-5.4"));
+    await waitFor(() => expect(client.updateSession).toHaveBeenCalledWith(
+      baseSession.id, { executor: "codex", model: main.id, reasoning_effort: null },
+    ));
+  });
+
+  it("shows historical IDs and submits a trimmed custom ID on Enter even with matches elsewhere", async () => {
+    const client = await mount({}, "my/old");
+    fireEvent.click(button(/^选择模型/));
+    expect(button("my/old")).toHaveAttribute("aria-pressed", "true");
+    const search = screen.getByLabelText("搜索模型");
+    fireEvent.change(search, { target: { value: "  sonnet  " } });
+    fireEvent.keyDown(search, { key: "Enter" });
+    await waitFor(() => expect(client.updateSession).toHaveBeenCalledWith(
+      baseSession.id, { executor: "codex", model: "sonnet", reasoning_effort: null },
+    ));
+  });
+
+  it.each(["loading", "signed_out", "error"] as const)("shows %s without guessed models", async status => {
+    const client = await mount({ status, models: [], source: "unavailable" });
+    const trigger = button(/^选择模型/);
+    expect(trigger).toHaveTextContent(status === "loading" ? "加载模型…" : "CLI 默认");
+    fireEvent.click(trigger);
+    expect(screen.queryByText("GPT-5.4")).toBeNull();
+    expect(button("跟随 CLI 默认")).toHaveAttribute("aria-pressed", "true");
+    if (status === "loading") {
+      expect(screen.getByRole("status").querySelectorAll("i")).toHaveLength(3);
+      await waitFor(() => expect(client.getCodingCatalog).toHaveBeenCalledWith({ agent: "codex", waitMs: 2500 }));
+    } else {
+      if (status === "signed_out") expect(screen.getByText("codex login")).toBeVisible();
+      fireEvent.click(button(status === "signed_out" ? "重新检查" : "重试"));
+      await waitFor(() => expect(client.refreshCodingCatalog).toHaveBeenCalledWith("codex"));
+    }
+  });
+
+  it.each([
+    ["session_required", /首次发送对话后自动同步模型目录/],
+    ["override_blocked", /工作区自定义 CLI 路径不会自动探测目录/],
+  ] as const)("explains %s without blocking a custom ID", async (error, hint) => {
+    await mount({ status: "unavailable", source: "unavailable", error, models: [] });
+    fireEvent.click(button(/^选择模型/));
+    expect(screen.getByRole("status")).toHaveTextContent(hint);
+    fireEvent.change(screen.getByLabelText("搜索模型"), { target: { value: "my/custom" } });
+    expect(button("使用自定义模型 “my/custom”")).toBeEnabled();
+    expect(button("跟随 CLI 默认")).toBeEnabled();
+  });
+
+  it("shows stale listings with retry and never exposes raw error details", async () => {
+    await mount({ status: "error", source: "cached", stale: true, error: "probe_failed" });
+    fireEvent.click(button(/^选择模型/));
+    expect(button("GPT-5.4")).toBeVisible();
+    expect(button("重试")).toBeVisible();
+    expect(screen.queryByText("probe_failed")).toBeNull();
+  });
+
+  it("ignores the effort shortcut for an unknown model even when capabilities arrive later", async () => {
+    await mount({}, "unknown");
+    fireEvent.keyDown(field(), { key: "E", metaKey: true, shiftKey: true });
+    const state = useCatalogStore.getState();
+    act(() => state.merge(state.context!, [{
+      ...catalogEntries[0], revision: 2, models: [{ ...catalogEntries[0].models[0], id: "unknown" }],
+    }]));
+    expect(button("思考深度")).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("navigates structured efforts, preserves unknown labels, and clears only the effort", async () => {
+    const efforts = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent", "custom"];
+    const client = await mount({ models: [{
+      ...catalogEntries[0].models[0], efforts, effort_options: efforts.map(value => ({ value, description: "CLI hint" })),
+    }] }, "", "high");
+    fireEvent.keyDown(field(), { key: "E", ctrlKey: true, shiftKey: true });
+    expect(radio("高")).toHaveFocus();
+    expect(radio("高")).toHaveTextContent("深度分析，适合复杂推理与编码");
+    expect(radio("custom")).toHaveTextContent("CLI hint");
+    expect(radio("极致").querySelectorAll("rect")).toHaveLength(4);
+    const key = (key: string) => fireEvent.keyDown(document.activeElement!, { key });
+    key("ArrowDown");
+    expect(radio("超高")).toHaveFocus();
+    key("End");
+    expect(radio("custom")).toHaveFocus();
+    key("ArrowUp");
+    expect(radio("持久")).toHaveFocus();
+    key("Escape");
+    expect(field()).toHaveFocus();
+    fireEvent.click(button("思考深度"));
+    expect(radio("高")).toHaveFocus();
+    key("Home");
+    expect(radio("跟随 CLI")).toHaveFocus();
+    key(" ");
+    await waitFor(() => expect(field()).toHaveFocus());
+    expect(client.updateSession).toHaveBeenCalledWith(baseSession.id, {
+      executor: "codex", model: "", reasoning_effort: null,
+    });
+    fireEvent.click(button("思考深度"));
+    expect(radio("跟随 CLI")).toHaveFocus();
+    key("ArrowDown");
+    key("Enter");
+    await waitFor(() => expect(client.updateSession).toHaveBeenLastCalledWith(
+      baseSession.id, { executor: "codex", model: "", reasoning_effort: "off" },
+    ));
   });
 });

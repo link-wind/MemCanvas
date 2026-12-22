@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
-import type { AgentModelCatalogEntry, CodingAgentId } from "../../api/types";
+import { useAgentCatalogEntry } from "../../stores/useCatalogStore";
+import type { CodingAgentId } from "../../api/types";
 import { Input, SelectMenu } from "../../components/ui";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
+import { resolveModel } from "../modelCatalog";
 
 export type BotDefaults = {
   default_agent: CodingAgentId | null;
@@ -18,28 +19,15 @@ export function BotDefaultsFields({
   onChange: (next: BotDefaults) => void;
   zh: boolean;
 }) {
-  const client = useWorkspaceStore((s) => s.client);
   const agents = useWorkspaceStore((s) => s.codingAgents);
   const preferred = useWorkspaceStore((s) => s.preferredCodingAgent);
-  const [catalog, setCatalog] = useState<AgentModelCatalogEntry[]>([]);
-
-  useEffect(() => {
-    let live = true;
-    void client?.getCodingCatalog?.().then((rows) => {
-      if (live) setCatalog(rows);
-    }).catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, [client]);
-
   const t = (cn: string, en: string) => (zh ? cn : en);
   const effectiveAgent = value.default_agent ?? preferred;
-  const entry = catalog.find((item) => item.agent_id === effectiveAgent);
+  const entry = useAgentCatalogEntry(effectiveAgent);
   const models = entry?.models ?? [];
-  const selectedModel = models.find((m) => m.id === value.default_model)
-    ?? models.find((m) => m.is_default);
+  const selectedModel = resolveModel(entry, value.default_model);
   const efforts = selectedModel?.efforts ?? [];
+  const custom = value.default_model && !selectedModel ? value.default_model : null;
 
   return (
     <div className="space-y-2.5 rounded-md border border-border-subtle p-3">
@@ -70,34 +58,39 @@ export function BotDefaultsFields({
       </div>
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs">{t("默认模型", "Default model")}</span>
-        {models.length > 0 ? (
-          <SelectMenu
-            size="sm"
-            ariaLabel={t("默认模型", "Default model")}
-            value={value.default_model ?? ""}
-            options={[
-              { value: "", label: t("沿用 CLI 默认", "CLI default") },
-              ...models.map((m) => ({ value: m.id, label: m.label || m.id })),
-            ]}
-            onSelect={(next) =>
-              onChange({
-                ...value,
-                default_model: next || null,
-                default_effort: null,
-              })
-            }
-          />
-        ) : (
+        <SelectMenu
+          size="sm"
+          ariaLabel={t("默认模型", "Default model")}
+          value={value.default_model ?? ""}
+          options={[
+            { value: "", label: t("沿用 CLI 默认", "CLI default") },
+            ...(custom ? [{ value: custom, label: custom }] : []),
+            ...models.map((m) => ({ value: m.id, label: m.label || m.id })),
+          ]}
+          onSelect={(next) =>
+            onChange({
+              ...value,
+              default_model: next || null,
+              default_effort: null,
+            })
+          }
+        />
+      </div>
+      {entry?.supports_custom_model !== false && (
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs">{t("自定义模型 ID", "Custom model ID")}</span>
           <Input
-            aria-label={t("默认模型", "Default model")}
+            aria-label={t("自定义模型 ID", "Custom model ID")}
             className="max-w-44"
             placeholder={t("沿用 CLI 默认", "CLI default")}
             value={value.default_model ?? ""}
-            onChange={(e) => onChange({ ...value, default_model: e.target.value.trim() || null })}
+            onChange={(e) =>
+              onChange({ ...value, default_model: e.target.value.trim() || null, default_effort: null })
+            }
           />
-        )}
-      </div>
-      {efforts.length > 0 && (
+        </div>
+      )}
+      {(efforts.length > 0 || value.default_effort) && (
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs">{t("默认推理力度", "Default effort")}</span>
           <SelectMenu
@@ -106,6 +99,8 @@ export function BotDefaultsFields({
             value={value.default_effort ?? ""}
             options={[
               { value: "", label: t("默认", "Default") },
+              ...(value.default_effort && !efforts.includes(value.default_effort)
+                ? [{ value: value.default_effort, label: value.default_effort }] : []),
               ...efforts.map((ef) => ({ value: ef, label: ef })),
             ]}
             onSelect={(next) => onChange({ ...value, default_effort: next || null })}

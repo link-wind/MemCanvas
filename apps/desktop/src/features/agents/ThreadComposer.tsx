@@ -247,7 +247,6 @@ export function ThreadComposer({
           executor,
           model,
           reasoning_effort,
-          transport: options.transport,
           supportsModel: !!options.supportsModel,
           location,
           permissions,

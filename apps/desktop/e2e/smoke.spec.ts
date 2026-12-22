@@ -1,3 +1,4 @@
+import { offlineCli } from "./offlineCli";
 import { createHash } from "node:crypto";
 import { execFileSync, spawn, type ChildProcess, type ChildProcessByStdio } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -149,7 +150,7 @@ test.beforeAll(async ({ request }) => {
     "--parent-pid", String(process.pid),
   ], {
     cwd: root,
-    env: { ...gitEnvironment, MEMCANVAS_PROVIDERS_TOML: providers, PYTHONDONTWRITEBYTECODE: "1" },
+    env: { ...gitEnvironment, ...offlineCli(root), MEMCANVAS_PROVIDERS_TOML: providers },
     stdio: ["ignore", "pipe", "pipe"],
   });
   server = child;
@@ -407,12 +408,11 @@ test("repository canvas, workspace settings, drift and a live coding run", async
     await page.getByRole("complementary", { name: "Node details" }).getByRole("button", { name: "Dispatch" }).click();
     await expect(agents).toHaveAttribute("aria-current", "page");
     const stage = page.getByRole("main");
-    await stage.getByRole("button", { name: "Agent · Model" }).click();
-    await stage.getByText("Advanced", { exact: true }).click();
-    await stage.getByRole("button", { name: "Executor" }).click();
-    await page.getByRole("menuitemradio", { name: /Custom CLI/ }).click();
-    await expect(stage.getByRole("button", { name: "Executor" })).toContainText("Custom CLI");
-    await page.keyboard.press("Escape");
+    const picker = stage.getByRole("button", { name: /^Select model,/ });
+    await picker.click();
+    await stage.getByRole("button", { name: "Custom CLI", exact: true }).click();
+    await stage.getByRole("button", { name: /^Follow CLI default/ }).click();
+    await expect(picker).toHaveAccessibleName(/Custom CLI/);
     await writeFile(source, "value = 4\n");
     await rm(releaseFile);
     const message = stage.getByRole("textbox", { name: "Message" });
@@ -479,10 +479,10 @@ test("repository canvas, workspace settings, drift and a live coding run", async
     const rail = page.getByRole("navigation", { name: "Workbench" });
     await rail.getByRole("button", { name: "Agents" }).click();
     const stage = page.getByRole("main");
-    await stage.getByRole("button", { name: "Agent · Model" }).click();
-    await stage.getByText("Advanced", { exact: true }).click();
+    await stage.getByRole("button", { name: "More options" }).click();
+    await stage.getByText("Session runtime settings…", { exact: true }).click();
     await stage.getByRole("button", { name: "Execution location" }).click();
-    await page.getByRole("menuitemradio", { name: "Worktree" }).click();
+    await page.getByRole("menuitemradio", { name: "Isolated worktree" }).click();
     await page.keyboard.press("Escape");
     await stage.getByRole("textbox", { name: "Message" }).fill(codingPrompt);
     const launch = page.waitForRequest(req => req.method() === "POST" && req.url().endsWith("/coding/runs"));

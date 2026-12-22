@@ -13,6 +13,7 @@ from memcanvas.storage.run_repo import AgentRunRecord, AgentSessionRecord
 from memcanvas.workspace import MemCanvasWorkspace
 
 from memcanvas_server.coding.attachments import ResolvedAttachment, codex_exec_image_args
+from memcanvas_server.coding.catalog.identity import catalog_identity
 from memcanvas_server.coding.checkout import (
     ExecutionEnv,
     prepare_execution_env,
@@ -136,8 +137,23 @@ async def execute_run(
                 active, on_peer_event, follow_up=bool(follow_up_of_attempt_id)
             )
 
+            workspace_id = runtime._state.workspace_dir
+            project_id = runtime._state.canvas_project(canvas_id)
+            identity = (
+                catalog_identity(adapter)
+                if adapter.cli_override is None and adapter.id in ("gemini", "agy", "claude")
+                else None
+            )
+
             def record_models(frame):
-                runtime.catalog.record_live_models(adapter, frame)
+                runtime.catalog.record_live_models(
+                    adapter,
+                    frame,
+                    workspace_id=workspace_id,
+                    project_id=project_id,
+                    transport=effective_transport,
+                    identity=identity,
+                )
 
             async def execute(packet, resume):
                 if effective_transport == "app-server":
@@ -170,7 +186,8 @@ async def execute_run(
                         resume_session_id=resume,
                     )
                     if adapter.id == "codex" and resolved_attachments:
-                        argv = [*argv[:-1], *codex_exec_image_args(list(resolved_attachments)), argv[-1]]
+                        images = codex_exec_image_args(list(resolved_attachments))
+                        argv = [*argv[:-1], *images, argv[-1]]
                 if non_git and effective_transport == "stream-json":
                     argv = adapter.folder_command(argv)
                 stream = stream_coding_run(

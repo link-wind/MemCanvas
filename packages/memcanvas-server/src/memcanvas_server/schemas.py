@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from memcanvas.domain.models import (
     Attachment,
@@ -13,7 +13,7 @@ from memcanvas.domain.models import (
     NodeProgress,
     NodeStatus,
 )
-from pydantic import AliasChoices, BaseModel, Field
+from pydantic import AfterValidator, AliasChoices, BaseModel, Field
 
 from memcanvas_server.coding.adapters import CodingAgentId, CodingTransport, PermissionMode
 from memcanvas_server.coding.attachments import ComposerAttachmentRef
@@ -248,24 +248,30 @@ class ExpandCapsuleRequest(BaseModel):
     actor_id: str = "human"
 
 
+# Omitted fields retain their defaults. An explicit null model must survive
+# exclude_none on PATCH as the session store's empty-string reset.
+SessionModel = Annotated[str | None, AfterValidator(lambda value: value or "")]
+SessionEffort = Annotated[str | None, AfterValidator(lambda value: value or None)]
+
+
 class SessionCreate(BaseModel):
     bot_id: str | None = None
-    reasoning_effort: str | None = None
+    reasoning_effort: SessionEffort = None
     title: str = ""
     executor: CodingAgentId | None = Field(
         None, validation_alias=AliasChoices("executor", "coding_agent")
     )
-    model: str = ""
+    model: SessionModel = None
     bound_node_ids: list[str] = Field(default_factory=list)
 
 
 class SessionPatch(BaseModel):
-    reasoning_effort: str | None = None
+    reasoning_effort: SessionEffort = None
     title: str | None = None
     executor: CodingAgentId | None = Field(
         None, validation_alias=AliasChoices("executor", "coding_agent")
     )
-    model: str | None = None
+    model: SessionModel = None
     bound_node_ids: list[str] | None = None
     archived: bool | None = None
 
@@ -292,6 +298,10 @@ class CodingRunRequest(BaseModel):
     auto_sync_drift: bool | None = None
     attachments: list[ComposerAttachmentRef] = Field(default_factory=list)
     actor_id: str = "human"
+
+    def launch_options(self):
+        # Preserve the actor and other API defaults while inheriting only omitted overrides.
+        return self.model_dump(exclude={"model", "reasoning_effort"} - self.model_fields_set)
 
 
 class CodexSteerRequest(BaseModel):

@@ -7,6 +7,7 @@ from typing import Any
 from memcanvas.domain.errors import InvalidReferenceError
 
 from ..account_utils import _PROBE_ERRORS, _label
+from ..catalog.identity import classify_codex_account
 from ..driver import AgentDriver, DriverCapabilities
 from ..events import NormalizedStreamEvent, _conversation_frame, _error, _object, _session, _text
 
@@ -108,12 +109,13 @@ async def _codex(process: asyncio.subprocess.Process) -> dict[str, Any]:
         await rpc(1, "initialize", {"clientInfo": {"name": "memcanvas", "version": "0.3.0"}})
         await rpc(None, "initialized", {})
         reply = await rpc(2, "account/read", {"refreshToken": False})
-    if "account" in reply and reply["account"] is None:
-        return {"status": "signed_out"}
-    account = reply.get("account")
-    if not isinstance(account, dict) or account.get("type") not in ("chatgpt", "apiKey"):
-        return {"status": "unavailable"}
-    if account["type"] == "apiKey":
+    kind = classify_codex_account(reply)
+    if kind in ("signed_out", "unavailable"):
+        return {"status": kind}
+    if kind == "custom":
+        return {"status": "signed_in", "plan": "Custom Provider"}
+    account = reply["account"]
+    if kind == "apiKey":
         return {"status": "signed_in", "plan": "API Key"}
     summary: dict[str, Any] = {
         "status": "signed_in",
@@ -131,7 +133,7 @@ async def _codex(process: asyncio.subprocess.Process) -> dict[str, Any]:
 
 class CodexAdapter(AgentDriver):
     capabilities = DriverCapabilities(
-        effort_transport="app-server",
+        effort_transports=("app-server", "stream-json"),
         native_resume=True,
         account_probe=True,
         folder_read_only=True,
@@ -185,6 +187,16 @@ class CodexAdapter(AgentDriver):
             allow_questions=self.capabilities.questions and not follow_up,
         )
         return [*executable, *self.account_args]
+
+    @staticmethod
+    def exec_effort(argv, effort):
+        if effort not in (
+            "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"
+        ):
+            return argv, None
+        # Keep global exec options before resume, session id and image arguments.
+        pos = argv.index("exec") + 1
+        return [*argv[:pos], "-c", f"model_reasoning_effort={effort}", *argv[pos:]], effort
 
     def folder_command(self, argv):
         argv.insert(argv.index("exec") + 1, "--skip-git-repo-check")

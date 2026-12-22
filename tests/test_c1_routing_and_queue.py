@@ -79,7 +79,7 @@ model = option("--model")
 if model == "legacy":
     if "--input-format" in sys.argv:
         sys.exit(1)
-    assert "--effort" not in sys.argv
+    assert option("--effort") == "high"
     sys.stdin.read()
     (root / "legacy").touch()
     while not (root / "finish").exists():

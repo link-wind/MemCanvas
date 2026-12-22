@@ -32,3 +32,8 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     for item in items:
         if item.path.name in RESEARCH_SUITES:
             item.add_marker(pytest.mark.research)
+
+
+@pytest.fixture(autouse=True)
+def isolated_model_cache(monkeypatch, tmp_path):
+    monkeypatch.setenv("MEMCANVAS_MODEL_CACHE_PATH", str(tmp_path / "cache" / "models.db"))

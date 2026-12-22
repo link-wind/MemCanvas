@@ -1,5 +1,5 @@
 import type { MemCanvasApiClient } from "../api/client";
-import type { ServerEvent, TaskSnapshot } from "../api/types";
+import type { AgentModelCatalogEntry, ServerEvent, TaskSnapshot } from "../api/types";
 
 type Listener = () => void;
 
@@ -12,6 +12,13 @@ export class RuntimeSync {
   private revisions = new Map<string, number>();
   private snapshots = new Map<string, number>();
   private listeners = new Map<string, Set<Listener>>();
+
+  private catalogs = new Set<(entry: AgentModelCatalogEntry) => void>();
+
+  onCatalog(listener: (entry: AgentModelCatalogEntry) => void) {
+    this.catalogs.add(listener);
+    return () => this.catalogs.delete(listener);
+  }
 
   get generation() { return this.epoch; }
   get sinceRev() { return this.cursor; }
@@ -81,6 +88,14 @@ export class RuntimeSync {
 
   apply(event: ServerEvent, projectId?: string) {
     const { rev, canvas_id: canvas, event_type: kind } = event;
+    if (kind === "catalog.updated") {
+      if (rev != null && rev <= this.cursor) return false;
+      if (rev != null) this.cursor = rev;
+      if (event.project_id != null && event.project_id !== projectId) return false;
+      const entry = event.payload?.entry as AgentModelCatalogEntry | undefined;
+      if (entry?.agent_id && Array.isArray(entry.models)) this.catalogs.forEach(fn => fn(entry));
+      return true;
+    }
     if (projectId && event.project_id && projectId !== event.project_id) {
       if (rev != null) this.cursor = Math.max(this.cursor, rev);
       return false;

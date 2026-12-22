@@ -24,7 +24,7 @@ class ClaudeSession:
         self.turn_id = ""
         self.thread_id = ""
         self.model = ""
-        self.reasoning_effort = None
+        self.resolved_effort = self.reasoning_effort = None
         self.ready = False
         self.accepted = []
         self.pending = {}
@@ -40,7 +40,7 @@ class ClaudeSession:
         return value if value in ("low", "medium", "high", "xhigh", "max") else None
 
     @staticmethod
-    def command(argv, reasoning_effort=None):
+    def command(argv, reasoning_effort=None, *, control=True):
         args = [
             *argv,
             "--input-format",
@@ -48,7 +48,7 @@ class ClaudeSession:
             "--include-partial-messages",
             "--permission-prompt-tool",
             "stdio",
-        ]
+        ] if control else list(argv)
         if ClaudeSession.supported_effort(reasoning_effort):
             args.extend(["--effort", reasoning_effort])
         return args
@@ -177,7 +177,7 @@ class ClaudeSession:
         message = _object(frame.get("message"))
         effort = frame.get("effort") or frame.get("reasoning_effort")
         if isinstance(effort, str) and effort:
-            self.reasoning_effort = effort
+            self.resolved_effort = self.reasoning_effort = effort
         model = frame.get("model") or message.get("model")
         if isinstance(model, str):
             self.model = model

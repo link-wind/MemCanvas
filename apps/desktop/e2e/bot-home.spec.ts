@@ -1,3 +1,4 @@
+import { offlineCli } from "./offlineCli";
 import { expect, test } from "@playwright/test";
 import { spawn, execFileSync } from "node:child_process";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
@@ -34,7 +35,7 @@ for (const width of [1440, 1024])
       ],
       {
         env: {
-          HOME: root,
+          ...offlineCli(root),
           PATH: process.env.PATH,
           MC_FIXTURE_ROOT: root,
         },

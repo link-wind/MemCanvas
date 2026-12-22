@@ -6,6 +6,7 @@ import asyncio
 import json
 import uuid
 from datetime import UTC, datetime
+from enum import Enum
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Literal
@@ -39,6 +40,10 @@ if TYPE_CHECKING:
     from memcanvas_server.state import ServerState
 
 
+class _Unset(Enum):
+    INHERIT = 0
+
+
 def launch(
     runtime: RunManager,
     state: ServerState,
@@ -52,8 +57,8 @@ def launch(
     permission_mode: PermissionMode | None = None,
     execution_location: Literal["direct", "worktree"] = "direct",
     allow_dangerous_auto: bool = False,
-    model: str | None = None,
-    reasoning_effort: str | None = None,
+    model: str | None | _Unset = _Unset.INHERIT,
+    reasoning_effort: str | None | _Unset = _Unset.INHERIT,
     inherit_session_options: bool = True,
     session_id: str | None = None,
     idempotency_key: str | None = None,
@@ -85,10 +90,17 @@ def launch(
         adapter = get_coding_adapter(
             coding_agent or preferences.preferred_coding_agent, preferences.cli_overrides
         )
-        if inherit_session_options and session and session.executor == adapter.id:
-            model = model or session.model or None
-            if reasoning_effort is None:
-                reasoning_effort = session.reasoning_effort
+        inherit = (
+            session
+            if inherit_session_options and session and session.executor == adapter.id
+            else None
+        )
+        if model is _Unset.INHERIT:
+            model = inherit.model if inherit else None
+        if reasoning_effort is _Unset.INHERIT:
+            reasoning_effort = inherit.reasoning_effort if inherit else None
+        model = model or None
+        reasoning_effort = reasoning_effort or None
         effective_transport = resolve_coding_transport(adapter, transport)
         permissions = adapter.supported_permissions(effective_transport)
         permission_mode = permission_mode or default_permission(permissions)

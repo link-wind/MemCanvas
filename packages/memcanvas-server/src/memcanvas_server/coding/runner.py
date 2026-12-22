@@ -167,8 +167,10 @@ async def stream_coding_run(
     process: asyncio.subprocess.Process | None = None
     exit_code: int | None = None
 
-    if transport != adapter.capabilities.effort_transport:
+    if transport not in adapter.capabilities.effort_transports:
         reasoning_effort = None
+    elif adapter.id == "codex" and transport == "stream-json":
+        argv, reasoning_effort = adapter.exec_effort(argv, reasoning_effort)
     elif claude:
         reasoning_effort = claude.reasoning_effort = claude.supported_effort(reasoning_effort)
     for event in output.started(
@@ -187,7 +189,9 @@ async def stream_coding_run(
                 payload={"content": "", "reasoning": claude.fallback},
             )
         process = None
-        command = control.command(argv, reasoning_effort=reasoning_effort) if control else argv
+        command = (
+            claude.command(argv, reasoning_effort, control=control is not None) if claude else argv
+        )
         spawn = asyncio.create_task(
             asyncio.create_subprocess_exec(
                 *command,

@@ -1372,8 +1372,8 @@ test("P2 direct reply truncates large patches and opens Git review only on deman
   await page.goto(url);
   await button("权限").click();
   await page.getByRole("menuitemradio", { name: "询问" }).click();
-  await button("Agent · 模型").click(); await page.getByText("高级选项", { exact: true }).click();
-  await page.getByLabel("模型", { exact: true }).fill("p2-large"); await button("应用").click();
+  await page.getByRole("button", { name: /^选择模型，/ }).click();
+  await page.getByLabel("搜索模型").fill("p2-large"); await button("使用自定义模型 “p2-large”").click();
   const draft = page.getByLabel("任务描述", { exact: true });
   await draft.fill("P2 original");
   await button("运行").click();
@@ -1441,8 +1441,8 @@ test("P3 verified rule adoption, new session, drift and lossless canvas round tr
 
   await button("权限").click();
   await page.getByRole("menuitemradio", { name: "询问" }).click();
-  await button("Agent · 模型").click(); await page.getByText("高级选项", { exact: true }).click();
-  await page.getByLabel("模型", { exact: true }).fill("p2-native"); await button("应用").click();
+  await page.getByRole("button", { name: /^选择模型，/ }).click();
+  await page.getByLabel("搜索模型").fill("p2-native"); await button("使用自定义模型 “p2-native”").click();
   const draft = page.getByLabel("任务描述", { exact: true });
   await draft.fill("P2 original 核对订单冲突");
   await button("运行").click();

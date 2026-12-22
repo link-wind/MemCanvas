@@ -37,14 +37,35 @@ def workspace_lifespan(
                 except sqlite3.Error:
                     _LOGGER.exception("Failed to poll workspace events")
 
+    async def prewarm():
+        try:
+            prefs = state.coding_preferences()
+            # The schema default alone does not indicate user intent.
+            agents = (
+                [prefs.preferred_coding_agent]
+                if "preferred_coding_agent" in prefs.model_fields_set
+                else []
+            )
+            recent = state.workspace.store._conn.execute(
+                "SELECT executor FROM agent_sessions WHERE archived=0 AND turn_count>0 "
+                "ORDER BY updated_at DESC LIMIT 12"
+            ).fetchall()
+            agents.extend(row[0] for row in recent)
+            await state.run_manager.catalog.prewarm(prefs.cli_overrides, agents)
+        except Exception:
+            _LOGGER.warning("Skipping optional catalog prewarm")
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         state.hub.bind_loop(asyncio.get_running_loop())
+        warm_task = asyncio.create_task(prewarm())
         poll_task = asyncio.create_task(poll_workspace_events())
         try:
             yield
         finally:
+            warm_task.cancel()
             poll_task.cancel()
+            await asyncio.gather(warm_task, return_exceptions=True)
             try:
                 with suppress(asyncio.CancelledError):
                     await poll_task

@@ -1,3 +1,4 @@
+import { offlineCli } from "./offlineCli";
 import { expect, test } from "@playwright/test";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
@@ -45,8 +46,7 @@ test("Codex App Server in Bot Home: approve, reload, answer and steer", async ({
     ],
     {
       env: {
-        HOME: root,
-        MEMCANVAS_CODEX_BIN: join(desktop, "e2e/fixtures/codex_cli.py"),
+        ...offlineCli(root),
         PATH: process.env.PATH,
         MC_FIXTURE_ROOT: root,
       },
@@ -86,13 +86,12 @@ test("Codex App Server in Bot Home: approve, reload, answer and steer", async ({
       await button(label).click();
       await page.getByRole("menuitemradio", { name }).click();
     };
-    await expect(button("Agent · 模型")).toContainText("Codex CLI");
+    await expect(page.getByRole("button", { name: /^选择模型，/ })).toHaveAccessibleName(/Codex CLI/);
     await expect(button("协议")).toHaveCount(0);
     await choose("权限", "询问");
-    await button("Agent · 模型").click();
-    await page.getByText("高级选项", { exact: true }).click();
-    await page.getByLabel("模型", { exact: true }).fill("steer");
-    await button("应用").click();
+    await page.getByRole("button", { name: /^选择模型，/ }).click();
+    await page.getByLabel("搜索模型").fill("steer");
+    await button("使用自定义模型 “steer”").click();
     const composer = page.locator(".desk-main textarea:visible").first();
     await composer.fill("检查 Git 状态");
     await button("运行").click();

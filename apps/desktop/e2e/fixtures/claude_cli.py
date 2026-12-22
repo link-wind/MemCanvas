@@ -48,7 +48,20 @@ if "--input-format" in args and "stream-json" in args:
         if msg.get("type") == "control_request":
             req = msg.get("request") or {}
             subtype = req.get("subtype")
-            if subtype == "initialize":
+            if subtype in ("list_models", "get_settings"):
+                body = {"applied": {"model": "sonnet", "effort": "medium"}}
+                if subtype == "list_models":
+                    body = {"models": [
+                        {"value": "sonnet", "displayName": "Claude Sonnet", "isDefault": True,
+                         "resolvedModel": "claude-sonnet-4-6", "supportedEffortLevels": ["medium", "high"]},
+                        {"value": "opus", "displayName": "Claude Opus", "resolvedModel": "claude-opus-5-5",
+                         "supportedEffortLevels": ["medium", "high", "max"]},
+                        {"value": "claude-opus-5-5", "displayName": "Claude Opus"},
+                    ]}
+                emit({"type": "control_response", "response": {
+                    "subtype": "success", "request_id": msg["request_id"], "response": body,
+                }})
+            elif subtype == "initialize":
                 emit({
                     "type": "control_response",
                     "response": {

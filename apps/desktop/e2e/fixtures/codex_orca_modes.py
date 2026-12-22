@@ -12,35 +12,60 @@ from pathlib import Path
 from typing import Any
 
 
+def handle_account(send, rpc, request, probe):
+    params = request["params"]
+    assert params == {"refreshToken": False}
+    send(id=request["id"], result={"account": {
+        "type": "chatgpt", "planType": "Plus", "email": "developer@example.test",
+        "ignored": "never-forward",
+    }})
+    if probe:
+        send(id=rpc("config/read")["id"], result={"config": {
+            "model": "gpt-6.3-astra", "model_reasoning_effort": "medium",
+        }})
+        listing = rpc("model/list")
+        assert listing["params"] == {"includeHidden": False}
+        handle_model_list(send, listing["id"])
+        return
+    send(id=rpc("account/rateLimits/read")["id"], result={"rateLimits": {
+        "primary": {"windowDurationMins": 300, "usedPercent": 0},
+        "secondary": {"windowDurationMins": 10080, "usedPercent": 31},
+    }})
+
+
 def handle_model_list(send: Callable[..., None], request_id: Any) -> None:
-    send(
-        id=request_id,
-        result={
-            "data": [
-                {
-                    "id": "gpt-5.4",
-                    "displayName": "GPT-5.4",
-                    "isDefault": True,
-                    "defaultReasoningEffort": "medium",
-                    "supportedReasoningEfforts": [
-                        {"reasoningEffort": "medium"},
-                        {"reasoningEffort": "high"},
-                    ],
-                },
-                {
-                    "id": "gpt-5.3-codex",
-                    "displayName": "GPT-5.3 Codex",
-                    "isDefault": False,
-                    "defaultReasoningEffort": "medium",
-                    "supportedReasoningEfforts": [
-                        {"reasoningEffort": "low"},
-                        {"reasoningEffort": "medium"},
-                        {"reasoningEffort": "high"},
-                    ],
-                },
-            ]
-        },
-    )
+    home = Path(os.environ["CODEX_HOME"])
+    assert home == Path.home() / ".codex" and home.parent.name.startswith(("mc-", "memcanvas-e2e-"))
+    home.mkdir(exist_ok=True)
+    # Tests can hold the result until the socket and initial loading GET are both observed.
+    deadline = time.monotonic() + 4
+    while (home.parent / "hold-catalog").exists():
+        assert time.monotonic() < deadline
+        time.sleep(.02)
+    options = [
+        {"reasoningEffort": key, "description": text}
+        for key, text in [
+            ("low", "Quick answers"), ("medium", "Balanced reasoning"),
+            ("high", "Deep analysis"), ("xhigh", "Extra reasoning for difficult tasks"),
+            ("max", "Maximum reasoning budget"),
+        ]
+    ]
+    models = [
+        {
+            "id": key, "displayName": label, "isDefault": key == "gpt-6.3-astra",
+            "defaultReasoningEffort": "medium", "supportedReasoningEfforts": options[:count],
+        }
+        for key, label, count in [
+            ("gpt-6.3-astra", "GPT-6.3-Astra", 5),
+            ("gpt-6.3-mini", "GPT-6.3-Mini", 3),
+            ("gpt-6.1-sol", "GPT-6.1-Sol", 4),
+            ("gpt-6.0-codex", "GPT-6.0-Codex", 4),
+            ("gpt-5.4", "GPT-5.4", 3),
+            ("gpt-5.3-codex", "GPT-5.3 Codex", 3),
+        ]
+    ]
+    (home / "models_cache.json").write_text(json.dumps({"models": models}))
+    send(id=request_id, result={"data": models})
 
 
 def handle_orca_turn(

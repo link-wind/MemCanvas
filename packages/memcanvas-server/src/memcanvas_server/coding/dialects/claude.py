@@ -31,7 +31,7 @@ async def _claude(process: asyncio.subprocess.Process) -> dict[str, Any]:
 
 class ClaudeCodeAdapter(AgentDriver):
     capabilities = DriverCapabilities(
-        effort_transport="stream-json",
+        effort_transports=("stream-json",),
         approvals=True,
         questions=True,
         steering=True,

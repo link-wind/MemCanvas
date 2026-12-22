@@ -1,3 +1,4 @@
+import { hydrateCatalog, useCatalogStore } from "../stores/useCatalogStore";
 import { runtimeSync } from "./runtimeSync";
 import { useEffect } from "react";
 import { useCanvasStore } from "../stores/useCanvasStore";
@@ -8,6 +9,9 @@ import { useRepoStore } from "../stores/useRepoStore";
 export function useWorkspaceRuntime() {
   const client = useWorkspaceStore((s) => s.client);
   const workspaceDir = useWorkspaceStore((s) => s.workspace?.workspace_dir);
+  const projectId = useWorkspaceStore((s) => s.client?.projectId);
+  const workspaceProject = useWorkspaceStore((s) => s.workspace?.project_id);
+  const repo = useWorkspaceStore((s) => s.workspace?.repo_root);
   const connectionState = useWorkspaceStore((s) => s.connectionState);
   const setWsConnected = useWorkspaceStore((s) => s.setWsConnected);
   const activeCanvasId = useCanvasStore((s) => s.activeCanvasId);
@@ -18,15 +22,24 @@ export function useWorkspaceRuntime() {
     if (!client || connectionState !== "ready") return;
     let live = true;
     const valid = () =>
-      live &&
+      live && client.projectId === projectId &&
+      useWorkspaceStore.getState().workspace?.project_id === workspaceProject &&
+      useWorkspaceStore.getState().workspace?.repo_root === repo &&
       useWorkspaceStore.getState().client === client &&
       useWorkspaceStore.getState().workspace?.workspace_dir === workspaceDir;
+    const unsubscribe = runtimeSync.onCatalog((entry) => {
+      if (!valid()) return;
+      const store = useCatalogStore.getState();
+      store.merge(store.bind(client), [entry]);
+    });
     const disconnect = runtimeSync.connect(client, valid, event => {
       const threads = useAgentThreadsStore.getState();
       const kind = event.event_type;
+      if (kind === "catalog.updated") return;
       const reset = kind === "sync.reset";
       const id = event.canvas_id ?? useCanvasStore.getState().activeCanvasId;
       if (reset) {
+        hydrateCatalog(client);
         void useWorkspaceStore.getState().refreshWorkspaceLists().catch(() => {});
         void refreshActiveCanvas().catch(() => {});
         if (id) void threads.loadHistory(id).catch(() => {});
@@ -47,12 +60,18 @@ export function useWorkspaceRuntime() {
         if ((deskTool ?? activePage) === "files") void useRepoStore.getState().refresh();
       }
       threads.handleServerEvent(event);
-    }, ok => setWsConnected(ok, client));
+    }, ok => {
+      setWsConnected(ok, client);
+      if (ok && valid()) hydrateCatalog(client);
+    });
+    useCatalogStore.getState().bind(client);
     return () => {
       live = false;
+      unsubscribe();
+      useCatalogStore.getState().reset();
       disconnect?.();
     };
-  }, [client, workspaceDir, connectionState, handleServerEvent, setWsConnected, refreshActiveCanvas]);
+  }, [client, workspaceDir, projectId, workspaceProject, repo, connectionState, handleServerEvent, setWsConnected, refreshActiveCanvas]);
 
   useEffect(() => {
     if (!client || connectionState !== "ready" || !workspaceDir) return;

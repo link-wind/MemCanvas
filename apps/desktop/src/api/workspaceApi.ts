@@ -78,8 +78,12 @@ export function workspaceApi(http: Transport) {
     return http.request("/api/coding-agents");
   }
 
-  function getCodingCatalog() {
-    return http.request<AgentModelCatalogEntry[]>("/api/coding-agents/catalog", { cache: "no-store" });
+  function getCodingCatalog(options: { waitMs?: number; agent?: CodingAgentId } = {}) {
+    const params = new URLSearchParams();
+    if (options.waitMs != null) params.set("wait_ms", String(options.waitMs));
+    if (options.agent) params.set("agent", options.agent);
+    const query = params.size ? "?" + params : "";
+    return http.request<AgentModelCatalogEntry[]>("/api/coding-agents/catalog" + query, { cache: "no-store" });
   }
 
   function refreshCodingCatalog(agent?: CodingAgentId) {

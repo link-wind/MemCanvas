@@ -49,6 +49,7 @@ def _envelope(data: dict[str, Any], rev: int) -> RuntimeEvent:
         "bot": "bot",
         "task": "task",
         "workspace": "workspace",
+        "catalog": "workspace",
         "checkout": "git",
         "session": "session",
         "sync": "workspace",
@@ -63,6 +64,7 @@ def _envelope(data: dict[str, Any], rev: int) -> RuntimeEvent:
         "edge_id",
         "candidate_id",
         "checkout_id",
+        "agent_id",
         "id",
     )
     entity = next((payload[k] for k in keys if payload.get(k)), None)

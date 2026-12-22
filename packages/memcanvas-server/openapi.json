@@ -149,6 +149,32 @@
             "title": "Available",
             "type": "boolean"
           },
+          "catalog_epoch": {
+            "title": "Catalog Epoch",
+            "type": "integer"
+          },
+          "configured_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Configured Effort"
+          },
+          "configured_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Configured Model"
+          },
           "error": {
             "anyOf": [
               {
@@ -167,13 +193,33 @@
             "title": "Models",
             "type": "array"
           },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
           "source": {
             "enum": [
               "live",
-              "fallback",
+              "cached",
               "unavailable"
             ],
             "title": "Source",
+            "type": "string"
+          },
+          "stale": {
+            "default": false,
+            "title": "Stale",
+            "type": "boolean"
+          },
+          "status": {
+            "enum": [
+              "ready",
+              "loading",
+              "signed_out",
+              "unavailable",
+              "error"
+            ],
+            "title": "Status",
             "type": "string"
           },
           "supports_custom_model": {
@@ -195,7 +241,10 @@
         "required": [
           "agent_id",
           "available",
+          "status",
           "source",
+          "catalog_epoch",
+          "revision",
           "models",
           "supports_custom_model",
           "updated_at",
@@ -228,10 +277,30 @@
             ],
             "title": "Description"
           },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "effort_options": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/EffortOption"
+            },
+            "title": "Effort Options",
+            "type": "array"
+          },
           "efforts": {
             "items": {
               "type": "string"
             },
+            "readOnly": true,
             "title": "Efforts",
             "type": "array"
           },
@@ -243,17 +312,33 @@
             "title": "Is Default",
             "type": "boolean"
           },
+          "is_legacy": {
+            "default": false,
+            "title": "Is Legacy",
+            "type": "boolean"
+          },
           "label": {
             "title": "Label",
             "type": "string"
+          },
+          "resolved_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved Model"
           }
         },
         "required": [
           "id",
           "label",
           "is_default",
-          "efforts",
-          "default_effort"
+          "default_effort",
+          "efforts"
         ],
         "title": "AgentModelOption",
         "type": "object"
@@ -3292,6 +3377,28 @@
             ],
             "title": "Reasoning Effort"
           },
+          "requested_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Effort"
+          },
+          "resolved_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved Effort"
+          },
           "turn_id": {
             "title": "Turn Id",
             "type": "string"
@@ -3918,6 +4025,28 @@
               }
             ],
             "title": "Reasoning Effort"
+          },
+          "requested_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Effort"
+          },
+          "resolved_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved Effort"
           },
           "resolved_model": {
             "title": "Resolved Model",
@@ -6816,6 +6945,30 @@
           }
         },
         "title": "EditDraft",
+        "type": "object"
+      },
+      "EffortOption": {
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "EffortOption",
         "type": "object"
       },
       "ExecutionLocation": {
@@ -13419,9 +13572,15 @@
             "title": "Executor"
           },
           "model": {
-            "default": "",
-            "title": "Model",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
           },
           "reasoning_effort": {
             "anyOf": [
@@ -19895,6 +20054,36 @@
     "/api/coding-agents/catalog": {
       "get": {
         "operationId": "catalog_api_coding_agents_catalog_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "wait_ms",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 4000,
+              "minimum": 0,
+              "title": "Wait Ms",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "agent",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/CodingAgentId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Agent"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -19909,6 +20098,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "summary": "Catalog"

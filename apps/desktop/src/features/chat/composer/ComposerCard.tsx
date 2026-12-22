@@ -11,6 +11,8 @@ import { ComposerToolbar, type ToolbarOptions } from "./ComposerToolbar";
 import { sendState, type Action } from "./sendState";
 import { useComposerMediaStore } from "./useComposerMediaStore";
 import { useComposerUploads } from "./useComposerUploads";
+import { resolveModel } from "../../modelCatalog";
+import { useAgentCatalogEntry } from "./useCatalogCache";
 import { usePickerFocusReturn } from "./usePickerFocusReturn";
 import { usePromptHistory } from "./usePromptHistory";
 import "../chat-tokens.css";
@@ -53,6 +55,12 @@ export function ComposerCard({
 }: Props) {
   const { sessionId, zh, running } = options;
   const picker = usePickerFocusReturn();
+  const entry = useAgentCatalogEntry(options.executor);
+  const hasEfforts = options.supportsModel && !!resolveModel(entry, options.model)?.efforts.length;
+  const { panel, close } = picker;
+  useEffect(() => {
+    if (panel === "effort" && !hasEfforts) close();
+  }, [panel, hasEfforts, close]);
   const fileInput = useRef<HTMLInputElement>(null);
   const composing = useRef(false);
   const [held, setHeld] = useState(false);
@@ -206,7 +214,7 @@ export function ComposerCard({
                 picker.open("model");
                 return;
               }
-              if (lower === "e") {
+              if (lower === "e" && hasEfforts) {
                 e.preventDefault();
                 picker.open("effort");
                 return;

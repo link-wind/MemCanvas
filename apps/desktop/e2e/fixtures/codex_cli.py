@@ -32,7 +32,11 @@ if sys.argv[1:2] == ["exec"] and "--ephemeral" in sys.argv:
     }]}))
     sys.exit()
 
-assert sys.argv[1:] == ["app-server", "--listen", "stdio://"]
+assert sys.argv[-3:] == ["app-server", "--listen", "stdio://"]
+probe = sys.argv[1:-3]
+if probe:
+    assert probe == ["-c", "project_root_markers=[]", "-c", "approval_policy=on-request",
+                     "-c", "features.plugins=false"]
 
 
 def send(**message):
@@ -67,21 +71,10 @@ send(id=rpc("initialize")["id"], result={"userAgent": "fixture"})
 rpc("initialized")
 request = receive()
 params = request["params"]
-if request["method"] == "model/list":
-    from codex_orca_modes import handle_model_list
-
-    handle_model_list(send, request["id"])
-    sys.exit()
 if request["method"] == "account/read":
-    assert params == {"refreshToken": False}
-    send(id=request["id"], result={"account": {
-        "type": "chatgpt", "planType": "Plus", "email": "developer@example.test",
-        "ignored": "never-forward",
-    }})
-    send(id=rpc("account/rateLimits/read")["id"], result={"rateLimits": {
-        "primary": {"windowDurationMins": 300, "usedPercent": 0},
-        "secondary": {"windowDurationMins": 10080, "usedPercent": 31},
-    }})
+    from codex_orca_modes import handle_account
+
+    handle_account(send, rpc, request, probe)
     sys.exit()
 cwd = str(Path.cwd())
 assert params["cwd"] == cwd

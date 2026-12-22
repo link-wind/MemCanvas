@@ -24,11 +24,11 @@ from memcanvas_server.bot_home import (
 )
 from memcanvas_server.contracts import bots, runs, sessions
 from memcanvas_server.orchestration.inbox import unified
+from memcanvas_server.routers.attachments import router as attachments_router
 from memcanvas_server.routers.common import (
     _ensure_canvas_role,
     _is_allowed_ws_origin,
 )
-from memcanvas_server.routers.attachments import router as attachments_router
 from memcanvas_server.routers.queue import router as queue_router
 from memcanvas_server.schemas import (
     AnswerQuestionRequest,
@@ -94,7 +94,7 @@ def router(state: ServerState, workspace_change_lock: asyncio.Lock) -> APIRouter
     async def create_session(canvas_id: str, req: SessionCreate) -> dict[str, Any]:
         async with workspace_change_lock:
             ws = state.workspace
-            # Read preferences before entering the SQLite lock to preserve _switch_lock -> store lock order.
+            # Preserve _switch_lock -> store lock order when reading preferences.
             default_agent = state.coding_preferences().preferred_coding_agent
             with ws.store.transaction():
                 ws.store.get_canvas(canvas_id)
@@ -205,13 +205,13 @@ def router(state: ServerState, workspace_change_lock: asyncio.Lock) -> APIRouter
     )
     async def launch_coding_run(canvas_id: str, req: CodingRunRequest) -> dict[str, Any]:
         async with workspace_change_lock:
-            run_id = state.run_manager.start_coding_run(canvas_id=canvas_id, **req.model_dump())
+            run_id = state.run_manager.start_coding_run(canvas_id=canvas_id, **req.launch_options())
             return _launch_response(run_id)
 
     @api.post("/api/canvases/{canvas_id}/coding/stream")
     async def stream_coding_agent(canvas_id: str, req: CodingRunRequest) -> StreamingResponse:
         async with workspace_change_lock:
-            run_id = state.run_manager.start_coding_run(canvas_id=canvas_id, **req.model_dump())
+            run_id = state.run_manager.start_coding_run(canvas_id=canvas_id, **req.launch_options())
         return _sse_run(run_id)
 
     @api.get(

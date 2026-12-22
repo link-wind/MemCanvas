@@ -199,6 +199,8 @@ class SteerReceipt(TypedDict):
 
 
 class CodexTurn(TypedDict):
+    requested_effort: NotRequired[str | None]
+    resolved_effort: NotRequired[str | None]
     reasoning_effort: NotRequired[str | None]
     permission_mode: CodingPermissionMode
     execution_location: ExecutionLocation
