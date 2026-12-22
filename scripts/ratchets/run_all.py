@@ -23,6 +23,7 @@ def main() -> int:
         [sys.executable, SCRIPTS / "check_max_lines.py", *shared, *shrink],
         ["node", SCRIPTS / "check_frontend_boundaries.mjs", *shared, *shrink],
         [sys.executable, SCRIPTS / "check_package_boundaries.py", *shared],
+        [sys.executable, SCRIPTS / "check_ui_design.py", *shared, *shrink],
     ]
     if (root / "packages/memcanvas-server").is_dir() or root == ROOT:
         checks.append([sys.executable, SCRIPTS / "check_openapi_sync.py", *shared])

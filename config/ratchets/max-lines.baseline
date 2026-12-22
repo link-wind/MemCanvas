@@ -1,4 +1,4 @@
-apps/desktop/e2e/m2-coordination.spec.ts 1448
+apps/desktop/e2e/m2-coordination.spec.ts 1447
 apps/desktop/src/components/TopBar.tsx 595
 apps/desktop/src/features/bots/useDeskNavigation.ts 484
 apps/desktop/src/features/canvas/CanvasNodeCard.tsx 781
@@ -10,7 +10,6 @@ apps/desktop/src/features/inspector/ContextInspectorTab.tsx 806
 apps/desktop/src/features/memory/ProjectMemoryPanel.tsx 440
 apps/desktop/src/features/repo/CodeViewer.tsx 422
 apps/desktop/src/features/repo/RepoPage.tsx 539
-apps/desktop/src/features/settings/SettingsPage.tsx 449
 apps/desktop/src/stores/useAgentThreadsStore.ts 460
 apps/desktop/src/stores/useInspectorStore.ts 820
 apps/desktop/src/stores/useWorkspaceStore.ts 676

@@ -190,7 +190,7 @@ importlib.import_module("umap")
 def test_runner_requires_build_and_checks_real_static_edges(tmp_path):
     desktop = tmp_path / "apps/desktop"
     (desktop / "src").mkdir(parents=True)
-    assert "3/3" in run(tmp_path, RUN)
+    assert "4/4" in run(tmp_path, RUN)
     assert "Missing apps/desktop/dist" in run(tmp_path, RUN, "--require-dist", fails=True)
     audit = "e2e/check-chat-bundle.mjs"
     write(desktop, audit, (ROOT / "apps/desktop" / audit).read_text())
@@ -203,6 +203,20 @@ def test_runner_requires_build_and_checks_real_static_edges(tmp_path):
         write(desktop, f"dist/assets/{chunk}-1.js", "export {};")
         imports += f'import("./{chunk}-1.js");\n'
     write(desktop, "dist/assets/index-1.js", imports)
-    assert "4/4" in run(tmp_path, RUN, "--require-dist")
+    assert "5/5" in run(tmp_path, RUN, "--require-dist")
     write(desktop, "dist/assets/BotHome-1.js", 'import "./RepoPage-1.js";')
     assert "Failed: check-chat-bundle.mjs" in run(tmp_path, RUN, fails=True)
+
+
+def test_ui_design_ratchet_blocks_new_css_and_raw_hex(tmp_path):
+    ui_script = "check_ui_design.py"
+    write(tmp_path, "apps/desktop/src/styles/app.css", ":root { --ok: #121213; }\n")
+    write(tmp_path, "apps/desktop/src/features/demo.tsx", 'export const x = "var(--ok)";\n')
+    assert "0 errors" in run(tmp_path, ui_script)
+    bad_css = write(tmp_path, "apps/desktop/src/features/rogue.css", ".x { color: red; }\n")
+    assert "new stylesheet forbidden" in run(tmp_path, ui_script, fails=True)
+    bad_css.unlink()
+    bad_tsx = write(tmp_path, "apps/desktop/src/features/hex.tsx", 'export const c = "#11121b";\n')
+    assert "raw #hex" in run(tmp_path, ui_script, fails=True)
+    bad_tsx.unlink()
+    assert "0 errors" in run(tmp_path, ui_script)
