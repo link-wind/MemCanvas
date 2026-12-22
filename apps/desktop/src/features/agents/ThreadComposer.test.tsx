@@ -3,10 +3,14 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { AgentSession, CodingAgentInfo, RepoStatusResponse } from "../../api/types";
 import { useAgentThreadsStore } from "../../stores/useAgentThreadsStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
+import { useCatalogStore } from "../chat/composer/useCatalogCache";
+import { useComposerMediaStore } from "../chat/composer/useComposerMediaStore";
 import { ThreadComposer } from "./ThreadComposer";
 
 afterEach(() => {
   cleanup();
+  useCatalogStore.getState().reset();
+  useComposerMediaStore.getState().resetAll();
   useWorkspaceStore.setState(useWorkspaceStore.getInitialState(), true);
   useAgentThreadsStore.setState(useAgentThreadsStore.getInitialState(), true);
 });
@@ -145,9 +149,12 @@ it.each([
       composerBySession: { s: { permission } },
     });
     render(<ThreadComposer session={session} parallel={parallel} />);
-    expect(screen.getAllByRole("button")).toHaveLength(4);
+    expect(screen.getAllByRole("button")).toHaveLength(6);
     expect(screen.queryByRole("textbox", { name: "Model" })).toBeNull();
     expect(screen.getByRole("button", { name: "Permission" })).toHaveTextContent(permission);
+    expect(screen.getByRole("button", { name: "Toggle workspace mode" })).toHaveTextContent(
+      location === "worktree" ? "Worktree" : "Local",
+    );
     fireEvent.click(screen.getByRole("button", { name: "Run" }));
     expect(launch).toHaveBeenCalledWith(
       "c",
@@ -161,7 +168,7 @@ it.each([
   },
 );
 
-it("does not invent a context percentage for legacy results missing cost data", () => {
+it("hides the context ring when legacy results have no token or budget data", () => {
   useWorkspaceStore.setState({ locale: "en" });
   useAgentThreadsStore.setState({
     runsById: {
@@ -169,5 +176,5 @@ it("does not invent a context percentage for legacy results missing cost data", 
     } as unknown as ReturnType<typeof useAgentThreadsStore.getState>["runsById"],
   });
   render(<ThreadComposer session={session} />);
-  expect(screen.getByRole("img", { name: "Context usage unavailable" })).toBeVisible();
+  expect(screen.queryByRole("img", { name: "Context usage unavailable" })).toBeNull();
 });

@@ -21,6 +21,11 @@ from memcanvas_server.coding.adapters import (
     get_coding_adapter,
     resolve_coding_transport,
 )
+from memcanvas_server.coding.attachments import (
+    ComposerAttachmentRef,
+    format_attachments_section,
+    resolve_attachments,
+)
 from memcanvas_server.coding.checkout import _is_git_root
 from memcanvas_server.coding.driver import default_permission, list_dialects
 from memcanvas_server.coding.packet import build_coding_task_packet
@@ -61,6 +66,7 @@ def launch(
     focused_node_id: str | None = None,
     working_budget: int = 1600,
     auto_sync_drift: bool | None = None,
+    attachments: list[ComposerAttachmentRef | dict[str, Any]] | None = None,
 ) -> str:
     with state.repo_workspace() as (ws, ws_dir):
         ws.store.get_canvas(canvas_id)
@@ -111,6 +117,8 @@ def launch(
                 root = Path(runtime._scratch[ws_dir].name).resolve()
             elif not root.is_dir():
                 raise InvalidReferenceError("The bound folder is unavailable.")
+        resolved_attachments = resolve_attachments(ws_dir, attachments)
+        attachments_section = format_attachments_section(resolved_attachments)
         hits, rules = turn_memory(
             ws, ws_dir, canvas_id, prompt, session, focused_node_id, artifact_seed
         )
@@ -124,6 +132,7 @@ def launch(
                 canvas_id,
                 prompt=prompt,
                 ambient_rules=rules,
+                attachments_section=attachments_section,
                 focused_node_id=focused_node_id,
                 working_budget=working_budget,
                 read_only_folder=root if non_git else None,
@@ -190,6 +199,16 @@ def launch(
                             direct_packet.budget.model_dump() if direct_packet else None
                         ),
                         "auto_sync_drift": sync_drift,
+                        "attachments": [
+                            {
+                                "id": a.id,
+                                "name": a.name,
+                                "media_type": a.media_type,
+                                "size_bytes": a.size_bytes,
+                                "kind": a.kind,
+                            }
+                            for a in resolved_attachments
+                        ],
                     },
                     created_at=datetime.now(UTC).isoformat(),
                 )
@@ -219,6 +238,8 @@ def launch(
         model=model,
         direct_packet=direct_packet,
         rules=rules,
+        resolved_attachments=resolved_attachments,
+        attachments_section=attachments_section,
         resume_session_id=resume_session_id,
         replay_prompt=replay_prompt,
         create_worktree=create_worktree,

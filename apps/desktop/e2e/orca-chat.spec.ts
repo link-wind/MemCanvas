@@ -105,8 +105,8 @@ test("Orca composer: inline popovers, @/ menus, queue tray, steer, docked prompt
     await page.getByRole("textbox", { name: "搜索模型" }).fill("5.4");
     await page.getByRole("button", { name: /GPT-5\.4/ }).click();
     await expect(composer).toBeFocused();
-    await button("Agent · 模型").click();
-    await page.getByRole("button", { name: "high", exact: true }).click();
+    await button("推理力度").click();
+    await page.getByRole("menuitemradio", { name: "high", exact: true }).click();
     await expect(composer).toBeFocused();
 
     // 2. Inline @ file/memory mention and / slash command autocomplete (zero modal dialog).
@@ -116,7 +116,8 @@ test("Orca composer: inline popovers, @/ menus, queue tray, steer, docked prompt
     await expect(page.getByRole("option", { name: /缓存边界规则/ })).toBeVisible();
     await expect(page.getByRole("option", { name: /app\.py/ })).toBeVisible();
     await composer.press("Enter");
-    await expect(composer).toHaveValue(/参考 @/);
+    await expect(page.locator(".mc-pill-bar")).toContainText("缓存边界规则");
+    await expect(composer).toHaveValue("参考 ");
     await composer.fill("/spl");
     await expect(page.getByRole("option", { name: /\/split/ })).toBeVisible();
     await composer.press("Escape");
@@ -149,8 +150,8 @@ test("Orca composer: inline popovers, @/ menus, queue tray, steer, docked prompt
     await page.getByRole("menuitemradio", { name: /只读/ }).click();
     await button("Agent · 模型").click();
     await page.getByRole("button", { name: /GPT-5\.4/ }).click();
-    await button("Agent · 模型").click();
-    await page.getByRole("button", { name: "high", exact: true }).click();
+    await button("推理力度").click();
+    await page.getByRole("menuitemradio", { name: "high", exact: true }).click();
 
     await composer.fill("ORCA_WAIT 第一轮执行中");
     await button("运行").click();

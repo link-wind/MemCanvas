@@ -55,6 +55,20 @@ def handle_orca_turn(
 ) -> None:
     root = Path(os.environ["MC_FIXTURE_ROOT"]).resolve()
     effort = turn["params"].get("effort") or "default"
+    if "ORCA_MEDIA" in text:
+        blocks = turn["params"].get("input") or []
+        images = [
+            b for b in blocks
+            if isinstance(b, dict)
+            and b.get("type") == "localImage"
+            and Path(str(b.get("path") or "")).is_file()
+            and Path(str(b.get("path") or "")).read_bytes().startswith(b"\x89PNG")
+        ]
+        has_pasted = "## Attached Files & Context" in text and "pasted-" in text
+        answer = f"MEDIA_OK images={len(images)} has_pasted_text={has_pasted} model={mode} effort={effort}"
+        event("item/completed", item={"type": "agentMessage", "id": "media", "text": answer})
+        event("turn/completed", turn={"id": "turn", "status": "completed"})
+        return
     if "ORCA_LONG" in text:
         body = "\n\n".join(f"历史段落 {i}: 保持阅读位置不被流式输出抢滚。" for i in range(1, 35))
         event("item/completed", item={"type": "agentMessage", "id": "long", "text": body})

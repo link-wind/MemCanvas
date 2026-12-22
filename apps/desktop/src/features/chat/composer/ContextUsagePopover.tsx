@@ -50,12 +50,14 @@ export function ContextUsagePopover({ sessionId, zh, picker, hidden }: {
   };
   const ring = <svg role="img" aria-label={label} className="chat-ring" viewBox="0 0 20 20">
     <circle cx="10" cy="10" r="7" opacity=".25" />
-    {known && <circle cx="10" cy="10" r="7" pathLength="100" transform="rotate(-90 10 10)"
-      strokeDasharray={percent + " 100"} />}
+    <circle cx="10" cy="10" r="7" pathLength="100" transform="rotate(-90 10 10)"
+      strokeDasharray={percent + " 100"} />
   </svg>;
+  if (!known) return null;
   return <>
-    {(!hidden || picker.panel === "more") && <span className="mc-usage" data-priority="0" {...hover}
-      role={known || hidden ? "button" : undefined} tabIndex={0} aria-expanded={visible} aria-label={title}
+    {(!hidden || picker.panel === "more") && <span className="mc-usage" data-priority="0"
+      data-high={percent >= 70 || undefined} {...hover}
+      role="button" tabIndex={0} aria-expanded={visible} aria-label={title}
       onClick={toggle} onKeyDown={e => {
         if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); }
       }}>{ring}{hidden && title}</span>}

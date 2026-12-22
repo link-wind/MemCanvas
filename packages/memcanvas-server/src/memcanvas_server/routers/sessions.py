@@ -28,6 +28,7 @@ from memcanvas_server.routers.common import (
     _ensure_canvas_role,
     _is_allowed_ws_origin,
 )
+from memcanvas_server.routers.attachments import router as attachments_router
 from memcanvas_server.routers.queue import router as queue_router
 from memcanvas_server.schemas import (
     AnswerQuestionRequest,
@@ -43,6 +44,7 @@ from memcanvas_server.state import ServerState
 def router(state: ServerState, workspace_change_lock: asyncio.Lock) -> APIRouter:
     api = APIRouter()
     api.include_router(queue_router(state, workspace_change_lock))
+    api.include_router(attachments_router(state, workspace_change_lock))
 
     @api.post(
         "/api/canvases/{canvas_id}/bot-home",
@@ -92,11 +94,11 @@ def router(state: ServerState, workspace_change_lock: asyncio.Lock) -> APIRouter
     async def create_session(canvas_id: str, req: SessionCreate) -> dict[str, Any]:
         async with workspace_change_lock:
             ws = state.workspace
+            # Read preferences before entering the SQLite lock to preserve _switch_lock -> store lock order.
+            default_agent = state.coding_preferences().preferred_coding_agent
             with ws.store.transaction():
                 ws.store.get_canvas(canvas_id)
-                session = create_bot_session(
-                    ws, canvas_id, req, state.coding_preferences().preferred_coding_agent
-                )
+                session = create_bot_session(ws, canvas_id, req, default_agent)
             return changed(session)
 
     @api.get(

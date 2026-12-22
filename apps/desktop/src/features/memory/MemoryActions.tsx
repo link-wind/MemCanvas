@@ -2,6 +2,7 @@ import { useAgentThreadsStore } from "../../stores/useAgentThreadsStore";
 import { isCanvasReadOnly, useCanvasStore } from "../../stores/useCanvasStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import { useSessionDraft } from "../../stores/useSessionDraft";
+import { useComposerMediaStore } from "../chat/composer/useComposerMediaStore";
 import { X } from "lucide-react";
 import { Button } from "../../components/ui";
 import type { NodeKind } from "../../api/types";
@@ -23,12 +24,7 @@ export function ChatReferences({ sessionId, zh, start }: {
 }) {
   const draft = useAgentThreadsStore(s => s.draftsBySession[sessionId] ?? "");
   const detail = useCanvasStore(s => s.detail);
-  if (!detail || !draft.trim()) return null;
-  if (!draft.includes("@HEAD:")) return <div className="desk-chat-refs">
-    <button className="desk-link" onClick={() => start([], draft.trim())}>
-      {zh ? "用这段话起草分工" : "Plan from this message"}
-    </button>
-  </div>;
+  if (!detail || !draft.includes("@HEAD:")) return null;
   const refs = detail.nodes.flatMap(node => {
     if (node.status !== "active") return [];
     const token = `@[${node.title}](${detail.canvas.id}@HEAD:${node.id})`;
@@ -70,9 +66,15 @@ export function MemoryActions({ task, sessionId, archived, zh, onDraft }: {
     if (!detail) return;
     const threads = useAgentThreadsStore.getState();
     if (threads.sessionsById[sessionId]?.canvas_id !== detail.canvas.id) return;
-    const draft = threads.draftsBySession[sessionId] ?? "";
-    const refs = chosen.map(n => `@[${n.title}](${detail.canvas.id}@HEAD:${n.id})`).filter(r => !draft.includes(r));
-    if (refs.length) threads.setDraft(sessionId, draft + (draft && !/\s$/.test(draft) ? " " : "") + refs.join(" ") + " ");
+    const media = useComposerMediaStore.getState();
+    for (const node of chosen) {
+      media.addMemoryRef(sessionId, {
+        canvasId: detail.canvas.id,
+        nodeId: node.id,
+        title: node.title,
+        kind: node.kind,
+      });
+    }
     setPicked([]);
     useWorkspaceStore.getState().showDeskTool(null);
   }

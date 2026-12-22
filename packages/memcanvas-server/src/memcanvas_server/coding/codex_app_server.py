@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from memcanvas.runtime import AgentEvent
 
 from .adapters import NormalizedStreamEvent, PermissionMode
+from .attachments import codex_turn_input
 from .dialects.codex_interactions import Pending, handle_request, remove, reply
 
 if TYPE_CHECKING:
@@ -155,7 +156,7 @@ class CodexAppServer:
                         )
                     return msg["result"]
 
-    async def _start(self, prompt, resume, permission, model):
+    async def _start(self, prompt, resume, permission, model, attachments=()):
         await self._rpc(
             1,
             "initialize",
@@ -201,7 +202,7 @@ class CodexAppServer:
             "turn/start",
             {
                 "threadId": self.thread_id,
-                "input": [{"type": "text", "text": prompt}],
+                "input": codex_turn_input(prompt, list(attachments)),
                 **({"effort": self.reasoning_effort} if self.reasoning_effort else {}),
             },
         )
@@ -283,6 +284,7 @@ class CodexAppServer:
         permission: PermissionMode,
         model: str | None,
         reasoning_effort: str | None = None,
+        attachments: list[Any] = (),  # type: ignore[assignment]
     ) -> AsyncIterator[NormalizedStreamEvent]:
         self.reader, self.writer = process.stdout, process.stdin
         self.reasoning_effort = reasoning_effort
@@ -291,7 +293,7 @@ class CodexAppServer:
         self.stop = asyncio.create_task(self.active.cancel_event.wait())
         self.early: list[Frame] = []
         try:
-            await self._start(prompt, resume, permission, model)
+            await self._start(prompt, resume, permission, model, attachments)
             yield NormalizedStreamEvent(kind="session", session_id=self.thread_id)
             while True:
                 msg = self.early.pop(0) if self.early else await self._read()

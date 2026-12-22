@@ -1,28 +1,35 @@
-import { useEntityField, useEntityEntry } from "../../stores/keyed";
-import { NoteSender, withNotes, withoutSent, type DiffNote } from "../chat/diffNotes";
-import { ComposerTrayStack } from "../chat/ComposerTrayStack";
-import { ComposerCard } from "../chat/composer/ComposerCard";
-import type { ModelChoice } from "../chat/composer/AgentModelPopover";
 import { useContext, useEffect, useImperativeHandle, useState } from "react";
 import type { AgentSession, CodingPermissionMode } from "../../api/types";
 import { Button } from "../../components/ui";
 import { scope } from "../../runtime/runRegistry";
+import { useEntityEntry, useEntityField } from "../../stores/keyed";
 import { useAgentThreadsStore } from "../../stores/useAgentThreadsStore";
-import { useCanvasStore, isCanvasReadOnly } from "../../stores/useCanvasStore";
+import { isCanvasReadOnly, useCanvasStore } from "../../stores/useCanvasStore";
 import { codingRunOptions } from "../../stores/useInspectorStore";
-import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
-import { reportError } from "./dispatch";
-
 import { useModalStore } from "../../stores/useModalStore";
+import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
+import { ComposerTrayStack } from "../chat/ComposerTrayStack";
+import type { ModelChoice } from "../chat/composer/AgentModelPopover";
+import { ComposerCard } from "../chat/composer/ComposerCard";
+import {
+  EMPTY_ATTACHMENTS,
+  EMPTY_MEMORY_REFS,
+  serializeOutgoingPrompt,
+  useComposerMediaStore,
+} from "../chat/composer/useComposerMediaStore";
+import { NoteSender, withNotes, withoutSent, type DiffNote } from "../chat/diffNotes";
+import { reportError } from "./dispatch";
 
 export function ThreadComposer({
   session: initial,
   compact = false,
   parallel = false,
+  onStartPlanWithRefs,
 }: {
   session: AgentSession;
   compact?: boolean;
   parallel?: boolean;
+  onStartPlanWithRefs?: (ids: string[], goal: string) => void;
 }) {
   const { client, locale, codingAgents, repoStatus, preferredCodingAgent, discoveringCodingAgents } =
     useWorkspaceStore();
@@ -30,7 +37,14 @@ export function ThreadComposer({
   const zh = locale === "zh";
   const prompt = useAgentThreadsStore((s) => s.draftsBySession[session.id] ?? "");
   const notes = useAgentThreadsStore((s) => s.notesBySession[session.id])?.filter((n) => n.attached) ?? [];
-  const outgoing = withNotes(prompt, notes);
+  const attachments = useComposerMediaStore(
+    (s) => s.attachmentsBySession[session.id] ?? EMPTY_ATTACHMENTS,
+  );
+  const memoryRefs = useComposerMediaStore(
+    (s) => s.memoryRefsBySession[session.id] ?? EMPTY_MEMORY_REFS,
+  );
+  const outgoing = serializeOutgoingPrompt(prompt, notes, memoryRefs);
+  const hasDraft = !!outgoing.trim() || !!attachments.length;
   const runId = useEntityEntry(useAgentThreadsStore, "activeRunBySession", session.id);
   useEffect(() => {
     void useAgentThreadsStore.getState().refreshQueue(session.id).catch(reportError);
@@ -69,7 +83,7 @@ export function ThreadComposer({
     ? (draft?.reasoning_effort !== undefined ? draft.reasoning_effort : (session.reasoning_effort ?? null))
     : null;
   const unavailable = !supported || readOnly || session.archived || posting || changing || (starting && !runId);
-  const disabled = !outgoing.trim() || unavailable;
+  const disabled = !hasDraft || unavailable;
   const sender = useContext(NoteSender);
   useImperativeHandle(sender, () => (fileNotes) => send(fileNotes));
 
@@ -94,8 +108,25 @@ export function ThreadComposer({
     }
   }
 
+  const effectivePrompt = outgoing.trim()
+    ? outgoing
+    : zh
+      ? "请查看附件。"
+      : "Please inspect the attached files.";
+  const attachmentPayload = attachments.map(
+    ({ id, name, media_type, size_bytes, kind, line_count, preview_text }) => ({
+      id,
+      name,
+      media_type,
+      size_bytes,
+      kind,
+      line_count,
+      preview_text,
+    }),
+  );
+
   const request = {
-    prompt: outgoing,
+    prompt: effectivePrompt,
     focused_node_id: session.bound_node_ids[0],
     permission_mode: permission,
     coding_agent: executor,
@@ -103,25 +134,32 @@ export function ThreadComposer({
     transport: options.transport,
     model: model || undefined,
     reasoning_effort,
+    ...(attachmentPayload.length ? { attachments: attachmentPayload } : {}),
   } as const;
 
   function accepted(sent: DiffNote[], consumeDraft: boolean) {
-    if (sent.length) threads.editNotes(session.id, prev => withoutSent(prev, sent));
-    if (consumeDraft && useAgentThreadsStore.getState().draftsBySession[session.id] === prompt)
-      threads.setDraft(session.id, "");
+    if (sent.length) threads.editNotes(session.id, (prev) => withoutSent(prev, sent));
+    if (consumeDraft) {
+      useComposerMediaStore.getState().pushHistory(session.id, prompt);
+      useComposerMediaStore.getState().clearSession(session.id);
+      if (useAgentThreadsStore.getState().draftsBySession[session.id] === prompt) {
+        threads.setDraft(session.id, "");
+      }
+    }
   }
 
   async function followUp(steer: boolean) {
-    if (!runId || !client || posting || !outgoing.trim() || readOnly || session.archived) return;
-    if (steer ? !turn?.can_steer : unavailable) return;
+    if (!runId || !client || posting || readOnly || session.archived) return;
+    if (steer ? (!turn?.can_steer || !outgoing.trim()) : (!hasDraft || unavailable)) return;
     const { current } = scope();
     setPosting(true);
     try {
       if (steer && turn) {
         const result = await client.steerTurn(runId, session.id, turn.turn_id, outgoing);
         if (!current()) return;
-        if (!result.accepted || result.turn_id !== turn.turn_id || result.run_id !== runId)
+        if (!result.accepted || result.turn_id !== turn.turn_id || result.run_id !== runId) {
           throw new Error(zh ? "指令未确认" : "Input not acknowledged");
+        }
         useWorkspaceStore.getState().pushToast(zh ? "已收到补充指令" : "Input received", "info");
       } else {
         await client.enqueueTurn(session.id, request);
@@ -140,26 +178,42 @@ export function ThreadComposer({
     const originCanvas = useCanvasStore.getState().activeCanvasId;
     const { current } = scope();
     if (unavailable || runId || (originCanvas && originCanvas !== session.canvas_id)) {
-      if (fileNotes)
+      if (fileNotes) {
         reportError(new Error(zh ? "当前无法发送，请稍后重试" : "Composer unavailable. Try again later."));
+      }
       return;
     }
     const sent = fileNotes ?? notes;
     setStarting(true);
-    const body = { ...request, session_id: session.id, prompt: fileNotes ? withNotes("", fileNotes) : outgoing };
+    const body = {
+      ...request,
+      session_id: session.id,
+      prompt: fileNotes ? withNotes("", fileNotes) : effectivePrompt,
+      ...(fileNotes ? { attachments: undefined } : {}),
+    };
+    const needsCallback = sent.length > 0 || attachments.length > 0 || memoryRefs.length > 0;
     try {
       if (
         session.executor !== executor ||
         session.model !== model ||
         (session.reasoning_effort ?? null) !== reasoning_effort
-      )
+      ) {
         await threads.updateSession(session.id, { executor, model, reasoning_effort });
-      if (useCanvasStore.getState().activeCanvasId !== originCanvas || !current() ||
-          !useAgentThreadsStore.getState().sessionsById[session.id]) return;
-      if (sent.length) {
-        await threads.launch(session.canvas_id, "coding", body, undefined, () => accepted(sent, !fileNotes));
+      }
+      if (
+        useCanvasStore.getState().activeCanvasId !== originCanvas ||
+        !current() ||
+        !useAgentThreadsStore.getState().sessionsById[session.id]
+      ) {
+        return;
+      }
+      if (needsCallback) {
+        await threads.launch(session.canvas_id, "coding", body, undefined, () =>
+          accepted(sent, !fileNotes),
+        );
       } else {
         await threads.launch(session.canvas_id, "coding", body);
+        if (!fileNotes) useComposerMediaStore.getState().pushHistory(session.id, prompt);
       }
       if (
         client === useWorkspaceStore.getState().client &&
@@ -179,76 +233,91 @@ export function ThreadComposer({
     <>
       <ComposerTrayStack sessionId={session.id} zh={zh} />
       <ComposerCard
-      key={session.id}
-      canvasId={session.canvas_id}
-      compact={compact}
-      prompt={prompt}
-      notes={notes}
-      options={{
-        zh, sessionId: session.id, running: !!runId, executor, model, reasoning_effort,
-        transport: options.transport, supportsModel: !!options.supportsModel, location,
-        permissions, permission, onPermission: setPermission, changing, save,
-      }}
-      canSteer={!!turn?.can_steer}
-      disabled={disabled}
-      steerDisabled={!outgoing.trim() || readOnly || posting || session.archived}
-      onSend={() => void send()}
-      onQueue={() => void followUp(false)}
-      onSteer={() => void followUp(true)}
-      onStop={() =>
-        runId &&
-        void client
-          ?.cancelAgentRun(runId)
-          .then((result) => {
-            if (client !== useWorkspaceStore.getState().client) return;
-            useWorkspaceStore
-              .getState()
-              .pushToast(
-                result.cancelled
-                  ? zh
-                    ? "已请求停止"
-                    : "Stop requested"
-                  : zh
-                    ? "运行已结束或不可用"
-                    : "Run ended or unavailable",
-                "info",
-              );
-            if (!result.cancelled) void threads.loadHistory(session.canvas_id, session.id).catch(reportError);
-          })
-          .catch(reportError)
-      }
-      notice={
-        !supported && (
-          <div
-            className="flex flex-wrap items-center gap-1 px-1 pt-1 text-xs text-ink-secondary"
-            role="status"
-          >
-            {discoveringCodingAgents ? (
-              zh ? (
-                "正在检测本机 Agent，可先输入目标"
+        key={session.id}
+        canvasId={session.canvas_id}
+        compact={compact}
+        prompt={prompt}
+        notes={notes}
+        hasDraft={hasDraft}
+        onStartPlanWithRefs={onStartPlanWithRefs}
+        options={{
+          zh,
+          sessionId: session.id,
+          running: !!runId,
+          executor,
+          model,
+          reasoning_effort,
+          transport: options.transport,
+          supportsModel: !!options.supportsModel,
+          location,
+          permissions,
+          permission,
+          onPermission: setPermission,
+          changing,
+          save,
+        }}
+        canSteer={!!turn?.can_steer}
+        disabled={disabled}
+        steerDisabled={!outgoing.trim() || readOnly || posting || session.archived}
+        onSend={() => void send()}
+        onQueue={() => void followUp(false)}
+        onSteer={() => void followUp(true)}
+        onStop={() =>
+          runId &&
+          void client
+            ?.cancelAgentRun(runId)
+            .then((result) => {
+              if (client !== useWorkspaceStore.getState().client) return;
+              useWorkspaceStore
+                .getState()
+                .pushToast(
+                  result.cancelled
+                    ? zh
+                      ? "已请求停止"
+                      : "Stop requested"
+                    : zh
+                      ? "运行已结束或不可用"
+                      : "Run ended or unavailable",
+                  "info",
+                );
+              if (!result.cancelled) {
+                void threads.loadHistory(session.canvas_id, session.id).catch(reportError);
+              }
+            })
+            .catch(reportError)
+        }
+        notice={
+          !supported && (
+            <div
+              className="flex flex-wrap items-center gap-1 px-1 pt-1 text-xs text-ink-secondary"
+              role="status"
+            >
+              {discoveringCodingAgents ? (
+                zh ? (
+                  "正在检测本机 Agent，可先输入目标"
+                ) : (
+                  "Checking local agents. You can draft now."
+                )
+              ) : !adapter?.available ? (
+                <>
+                  {zh ? "未检测到所选 Agent" : "Selected agent not detected"}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => useModalStore.getState().openSettingsModal("coding", executor)}
+                  >
+                    {zh ? "配置本机 Agent" : "Configure local agents"}
+                  </Button>
+                </>
               ) : (
-                "Checking local agents. You can draft now."
-              )
-            ) : !adapter?.available ? (
-              <>
-                {zh ? "未检测到所选 Agent" : "Selected agent not detected"}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => useModalStore.getState().openSettingsModal("coding", executor)}
-                >
-                  {zh ? "配置本机 Agent" : "Configure local agents"}
+                <Button size="sm" variant="ghost" onClick={() => useModalStore.getState().openWorkspaceModal()}>
+                  {zh ? "打开 Git 项目以运行 Agent" : "Open a Git project to run an agent"}
                 </Button>
-              </>
-            ) : (
-              <Button size="sm" variant="ghost" onClick={() => useModalStore.getState().openWorkspaceModal()}>
-                {zh ? "打开 Git 项目以运行 Agent" : "Open a Git project to run an agent"}
-              </Button>
-            )}
-          </div>
-        )
-      }
-    />
+              )}
+            </div>
+          )
+        }
+      />
     </>
   );
 }

@@ -7,6 +7,7 @@ import json
 import uuid
 from contextlib import suppress
 
+from ..attachments import claude_user_content
 from ..events import NormalizedStreamEvent, _conversation_frame, _object
 
 
@@ -67,10 +68,10 @@ class ClaudeSession:
         self.writer.write((json.dumps(frame, ensure_ascii=False) + "\n").encode())
         await asyncio.wait_for(self.writer.drain(), 5)
 
-    async def user(self, text):
+    async def user(self, text, attachments=()):
         await self.send(
             type="user",
-            message={"role": "user", "content": text},
+            message={"role": "user", "content": claude_user_content(text, list(attachments))},
             parent_tool_use_id=None,
             session_id=self.thread_id,
         )
@@ -251,7 +252,7 @@ class ClaudeSession:
         if kind == "assistant":
             self.streamed.clear()
 
-    async def events(self, process, prompt, permission, model, resume):
+    async def events(self, process, prompt, permission, model, resume, attachments=()):
         self.permission, self.model, self.thread_id = permission, model or "", resume or ""
         self.writer, reader = process.stdin, process.stdout
         stop = asyncio.create_task(self.active.cancel_event.wait())
@@ -261,7 +262,7 @@ class ClaudeSession:
             if stop.done():
                 return
             read.result()
-            await self.user(prompt)
+            await self.user(prompt, attachments)
             if self.thread_id:
                 yield NormalizedStreamEvent(kind="session", session_id=self.thread_id)
             read = asyncio.create_task(reader.readline())

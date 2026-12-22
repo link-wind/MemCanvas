@@ -13,6 +13,8 @@ import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 import { ThreadComposer } from "../../agents/ThreadComposer";
 import { ComposerCommands } from "./ComposerAutocompleteMenu";
 import { sendState } from "./sendState";
+import { useCatalogStore } from "./useCatalogCache";
+import { useComposerMediaStore } from "./useComposerMediaStore";
 
 const resizeCallbacks = new Set<ResizeObserverCallback>();
 class MockResizeObserver {
@@ -125,13 +127,40 @@ function setupWorkspace(overrides: Partial<MemCanvasApiClient> = {}) {
       ...baseSession,
       ...patch,
     })),
+    uploadComposerAttachment: vi.fn().mockImplementation(async (_cid: string, file: File) => ({
+      id: `att_${Math.random().toString(16).slice(2, 18).padEnd(16, "0")}`,
+      name: file.name,
+      media_type: file.type || "application/octet-stream",
+      size_bytes: file.size,
+      kind: file.type.startsWith("image/") ? "image" : file.type.startsWith("text/") ? "text" : "file",
+      line_count: file.type.startsWith("text/") ? 200 : null,
+      preview_text: file.type.startsWith("text/") ? "line 1\nline 2" : null,
+    })),
+    deleteComposerAttachment: vi.fn().mockResolvedValue({ deleted: true }),
+    composerAttachmentUrl: vi.fn().mockImplementation((cid: string, aid: string) => `/api/canvases/${cid}/composer-attachments/${aid}`),
+    getRepoStatus: vi.fn().mockResolvedValue({ bound: true, is_git_repo: true, branch: "feat/composer", dirty_files: [] }),
+    getCanvasDetail: vi.fn().mockResolvedValue({
+      canvas: { id: baseSession.canvas_id, title: "Main", working_rev: 1, latest_version: 1 },
+      nodes: [],
+      edges: [],
+      imports: [],
+      imported_capsules: {},
+      view_states: [],
+    }),
+    lintCanvas: vi.fn().mockResolvedValue({ issues: [] }),
+    listSnapshots: vi.fn().mockResolvedValue({ snapshots: [] }),
     ...overrides,
   } as unknown as MemCanvasApiClient;
 
   useWorkspaceStore.setState({
     client,
     locale: "zh",
-    repoStatus: { bound: true, is_git_repo: true } as RepoStatusResponse,
+    repoStatus: {
+      bound: true,
+      is_git_repo: true,
+      branch: "feat/composer",
+      dirty_files: [{ path: "a.ts", status: "M", staged: false }],
+    } as unknown as RepoStatusResponse,
     codingAgents: [
       {
         id: "codex",
@@ -161,8 +190,8 @@ function setupWorkspace(overrides: Partial<MemCanvasApiClient> = {}) {
     detail: {
       canvas: { id: baseSession.canvas_id, title: "Main", working_rev: 1, latest_version: 1 },
       nodes: [
-        { id: "n1", title: "认证约束", status: "active" },
-        { id: "n2", title: "已归档旧节点", status: "archived" },
+        { id: "n1", title: "认证约束", kind: "decision", status: "active" },
+        { id: "n2", title: "已归档旧节点", kind: "decision", status: "archived" },
       ],
       edges: [],
       imports: [],
@@ -179,53 +208,57 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  useCatalogStore.getState().reset();
+  useComposerMediaStore.getState().resetAll();
   useWorkspaceStore.setState(useWorkspaceStore.getInitialState(), true);
   useAgentThreadsStore.setState(useAgentThreadsStore.getInitialState(), true);
   useCanvasStore.setState(useCanvasStore.getInitialState(), true);
 });
 
-describe("Orca-style bottom composer", () => {
-  it("switches model, searches catalog, sets effort, and merges refresh without modal dialogs", async () => {
+describe("T3-aligned Orca bottom composer", () => {
+  it("supports unified cross-CLI model search, split 1-click effort pill, and focus return", async () => {
     const client = setupWorkspace();
     render(<ThreadComposer session={baseSession} compact />);
     const textarea = screen.getByRole("textbox", { name: "任务描述" });
 
+    // Split effort pill renders directly on toolbar once catalog loads.
+    const effortBtn = await screen.findByRole("button", { name: "推理力度" });
+    expect(effortBtn).toHaveTextContent("medium");
+    fireEvent.click(effortBtn);
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "high" }));
+    await waitFor(() =>
+      expect(client.updateSession).toHaveBeenCalledWith(
+        baseSession.id,
+        expect.objectContaining({ executor: "codex", model: "gpt-5.4", reasoning_effort: "high" }),
+      ),
+    );
+    expect(document.activeElement).toBe(textarea);
+
+    // Model popover opens inline (no dialog), refreshes catalog, and searches across CLIs in 1 click.
     fireEvent.click(screen.getByRole("button", { name: "Agent · 模型" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(await screen.findByRole("button", { name: /GPT-5\.4/ })).toBeVisible();
-
-    // Refresh preserves sibling agent entries in catalog state.
-    fireEvent.click(screen.getByRole("button", { name: /刷新目录/ }));
+    fireEvent.click(screen.getByRole("button", { name: "刷新目录" }));
     await waitFor(() => expect(client.refreshCodingCatalog).toHaveBeenCalledWith("codex"));
 
-    // Search filters visible models and picks reasoning effort.
-    fireEvent.change(screen.getByRole("textbox", { name: "搜索模型" }), { target: { value: "5.3" } });
+    // Cross-CLI search finds Claude Sonnet while Codex is active and switches in one click.
+    fireEvent.change(screen.getByRole("textbox", { name: "搜索模型" }), { target: { value: "sonnet" } });
     expect(screen.queryByRole("button", { name: /GPT-5\.4/ })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /GPT-5\.3 Codex/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Claude Sonnet/ }));
     await waitFor(() =>
       expect(client.updateSession).toHaveBeenCalledWith(
         baseSession.id,
-        expect.objectContaining({ executor: "codex", model: "gpt-5.3-codex", reasoning_effort: "medium" }),
+        expect.objectContaining({ executor: "claude", model: "sonnet", reasoning_effort: "medium" }),
       ),
     );
-    // Focus returns to the composer textarea after selection.
     expect(document.activeElement).toBe(textarea);
-
-    // Reopen and pick reasoning effort high.
-    fireEvent.click(screen.getByRole("button", { name: "Agent · 模型" }));
-    const highBtn = await screen.findByRole("button", { name: "high" });
-    fireEvent.click(highBtn);
-    await waitFor(() =>
-      expect(client.updateSession).toHaveBeenCalledWith(
-        baseSession.id,
-        expect.objectContaining({ reasoning_effort: "high" }),
-      ),
-    );
   });
 
-  it("provides inline @ mentions and / slash autocomplete above composer without modal dialogs", async () => {
+  it("renders clean memory node pills in pill bar instead of raw @HEAD tokens, and supports /clear & /plan", async () => {
     setupWorkspace();
     const runPlan = vi.fn();
+    const launch = vi.fn().mockResolvedValue(undefined);
+    useAgentThreadsStore.setState({ launch });
     render(
       <ComposerCommands.Provider value={[{ name: "plan", label: "新建目标分工", run: runPlan }]}>
         <ThreadComposer session={baseSession} compact />
@@ -233,40 +266,175 @@ describe("Orca-style bottom composer", () => {
     );
     const textarea = screen.getByRole("textbox", { name: "任务描述" }) as HTMLTextAreaElement;
 
-    // Trigger @ inline autocomplete.
+    // Select memory node via @ -> clean pill rendered, textarea stays free of raw @HEAD markup!
     fireEvent.change(textarea, { target: { value: "请检查 @", selectionStart: 5 } });
     const listbox = await screen.findByRole("listbox", { name: "补全建议" });
     expect(listbox).toBeVisible();
-    expect(screen.queryByRole("dialog")).toBeNull();
     expect(await screen.findByRole("option", { name: "认证约束" })).toBeVisible();
     expect(await screen.findByRole("option", { name: "src/app.py" })).toBeVisible();
     expect(screen.queryByRole("option", { name: "已归档旧节点" })).toBeNull();
 
-    // Navigate down to src/app.py and select via Enter.
-    fireEvent.keyDown(textarea, { key: "ArrowDown" });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(useAgentThreadsStore.getState().draftsBySession[baseSession.id]).toBe("请检查 ");
+    expect(screen.getByText("决策 · 认证约束")).toBeVisible();
+
+    // Selecting a repo file inserts clean @src/app.py inline.
+    fireEvent.change(textarea, { target: { value: "请检查 @src", selectionStart: 8 } });
+    expect(await screen.findByRole("option", { name: "src/app.py" })).toBeVisible();
     fireEvent.keyDown(textarea, { key: "Enter" });
     expect(useAgentThreadsStore.getState().draftsBySession[baseSession.id]).toBe("请检查 @src/app.py ");
-    expect(document.activeElement).toBe(textarea);
 
-    // Trigger / slash command and execute /plan via Enter.
+    // Sending serializes the structured memory pill into outgoing prompt!
+    fireEvent.click(screen.getByRole("button", { name: "运行" }));
+    await waitFor(() =>
+      expect(launch).toHaveBeenCalledWith(
+        baseSession.canvas_id,
+        "coding",
+        expect.objectContaining({
+          prompt: expect.stringContaining("@[认证约束](cvs-1@HEAD:n1)"),
+        }),
+        undefined,
+        expect.any(Function),
+      ),
+    );
+
+    // /clear clears both draft and memory pills.
+    fireEvent.change(textarea, { target: { value: "/cl", selectionStart: 3 } });
+    expect(await screen.findByRole("option", { name: /\/clear/ })).toBeVisible();
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(useAgentThreadsStore.getState().draftsBySession[baseSession.id]).toBe("");
+    expect(useComposerMediaStore.getState().memoryRefsBySession[baseSession.id]).toBeUndefined();
+
+    // /plan executes plan command.
     fireEvent.change(textarea, { target: { value: "/pl", selectionStart: 3 } });
     expect(await screen.findByRole("option", { name: /\/plan/ })).toBeVisible();
     fireEvent.keyDown(textarea, { key: "Enter" });
     expect(runPlan).toHaveBeenCalledTimes(1);
-    expect(useAgentThreadsStore.getState().draftsBySession[baseSession.id]).toBe("");
   });
 
-  it("collapses lower-priority toolbar items into overflow popover at 320px/390px while preserving 720px full bar", () => {
+  it("handles T3 keyboard workflows: ArrowUp/Down history, Shift+Tab permission cycle, Cmd+Shift shortcuts & env bar", async () => {
+    setupWorkspace();
+    useComposerMediaStore.getState().pushHistory(baseSession.id, "第一条历史");
+    useComposerMediaStore.getState().pushHistory(baseSession.id, "第二条历史");
+    render(<ThreadComposer session={baseSession} compact />);
+    const textarea = screen.getByRole("textbox", { name: "任务描述" }) as HTMLTextAreaElement;
+
+    // 24px Git env bar shows branch, dirty count, and 1-click Local/Worktree toggle.
+    expect(screen.getByText("feat/composer")).toBeVisible();
+    expect(screen.getByText("+1")).toBeVisible();
+    const locToggle = screen.getByRole("button", { name: "切换工作区模式" });
+    expect(locToggle).toHaveTextContent("本机工作区");
+    fireEvent.click(locToggle);
+    expect(locToggle).toHaveTextContent("隔离工作树");
+
+    // Shift+Tab cycles permission mode cleanly.
+    expect(screen.getByRole("button", { name: "权限" })).toHaveTextContent("只读");
+    fireEvent.keyDown(textarea, { key: "Tab", shiftKey: true });
+    expect(screen.getByRole("button", { name: "权限" })).toHaveTextContent("询问");
+    fireEvent.keyDown(textarea, { key: "Tab", shiftKey: true });
+    expect(screen.getByRole("button", { name: "权限" })).toHaveTextContent("自动");
+
+    // ArrowUp / ArrowDown recalls history while preserving unsent draft.
+    fireEvent.change(textarea, { target: { value: "未发送草稿", selectionStart: 0, selectionEnd: 0 } });
+    textarea.setSelectionRange(0, 0);
+    fireEvent.keyDown(textarea, { key: "ArrowUp" });
+    expect(textarea.value).toBe("第二条历史");
+    textarea.setSelectionRange(0, 0);
+    fireEvent.keyDown(textarea, { key: "ArrowUp" });
+    expect(textarea.value).toBe("第一条历史");
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    fireEvent.keyDown(textarea, { key: "ArrowDown" });
+    expect(textarea.value).toBe("第二条历史");
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    fireEvent.keyDown(textarea, { key: "ArrowDown" });
+    expect(textarea.value).toBe("未发送草稿");
+
+    // Cmd/Ctrl+Shift+M opens model popover inline.
+    fireEvent.keyDown(textarea, { key: "M", ctrlKey: true, shiftKey: true });
+    expect(await screen.findByRole("textbox", { name: "搜索模型" })).toBeVisible();
+  });
+
+  it("uploads pasted screenshots, folds >16 KiB text pastes (bypassable via Shift+V), and accepts drag-and-drop", async () => {
+    const client = setupWorkspace();
+    const launch = vi.fn().mockImplementation(async (_c, _m, _b, _l, onAccepted) => onAccepted?.());
+    useAgentThreadsStore.setState({ launch });
+    const { container } = render(<ThreadComposer session={baseSession} compact />);
+    const textarea = screen.getByRole("textbox", { name: "任务描述" });
+
+    // 1. Paste PNG screenshot -> uploads & renders image pill.
+    const png = new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" });
+    fireEvent.paste(textarea, {
+      clipboardData: {
+        items: [{ kind: "file", getAsFile: () => png }],
+        getData: () => "",
+      },
+    });
+    await waitFor(() => expect(client.uploadComposerAttachment).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText("shot.png")).toBeVisible();
+
+    // 2. Paste >16 KiB plain text -> auto-collapses into pasted-Nlines.txt attachment chip.
+    const bigText = "log line\n".repeat(2500);
+    fireEvent.paste(textarea, {
+      clipboardData: { items: [], getData: () => bigText },
+    });
+    await waitFor(() => expect(client.uploadComposerAttachment).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(/pasted-\d+lines\.txt/)).toBeVisible();
+
+    // 3. Cmd/Ctrl+Shift+V marks next paste raw (does NOT upload!).
+    fireEvent.keyDown(textarea, { key: "V", ctrlKey: true, shiftKey: true });
+    fireEvent.paste(textarea, {
+      clipboardData: { items: [], getData: () => bigText },
+    });
+    expect(client.uploadComposerAttachment).toHaveBeenCalledTimes(2);
+
+    // 4. Drag-and-drop file onto .chat-box uploads cleanly.
+    const box = container.querySelector(".chat-box")!;
+    const dropFile = new File(["hello"], "spec.md", { type: "text/markdown" });
+    fireEvent.dragEnter(box, { dataTransfer: { types: ["Files"] } });
+    expect(screen.getByText("松开以添加图片或文件附件")).toBeVisible();
+    fireEvent.drop(box, { dataTransfer: { files: [dropFile] } });
+    await waitFor(() => expect(client.uploadComposerAttachment).toHaveBeenCalledTimes(3));
+    expect(await screen.findByText("spec.md")).toBeVisible();
+
+    // 5. Remove one attachment chip calls deleteComposerAttachment.
+    fireEvent.click(screen.getByRole("button", { name: "移除附件 spec.md" }));
+    expect(client.deleteComposerAttachment).toHaveBeenCalledTimes(1);
+
+    // 6. Send turn carries the remaining 2 attachments and clears them after acceptance.
+    fireEvent.click(screen.getByRole("button", { name: "运行" }));
+    await waitFor(() =>
+      expect(launch).toHaveBeenCalledWith(
+        baseSession.canvas_id,
+        "coding",
+        expect.objectContaining({
+          attachments: expect.arrayContaining([
+            expect.objectContaining({ name: "shot.png", kind: "image" }),
+            expect.objectContaining({ kind: "text" }),
+          ]),
+        }),
+        undefined,
+        expect.any(Function),
+      ),
+    );
+    expect(useComposerMediaStore.getState().attachmentsBySession[baseSession.id]).toBeUndefined();
+  });
+
+  it("collapses lower-priority toolbar items into overflow popover at 320px/390px and hides empty context ring", async () => {
     vi.stubGlobal("ResizeObserver", MockResizeObserver);
     setupWorkspace();
     const { container } = render(<ThreadComposer session={baseSession} compact />);
+    await screen.findByRole("button", { name: "推理力度" });
     const bar = container.querySelector(".chat-bar")!;
+
+    // Fresh session hides empty context ring (Subtraction #2).
+    expect(screen.queryByRole("button", { name: "上下文用量" })).toBeNull();
 
     triggerWidth(720);
     expect(bar.getAttribute("data-compact")).toBe("false");
     expect(screen.queryByRole("button", { name: "更多选项" })).toBeNull();
     expect(screen.getByRole("button", { name: "引用文件或节点" })).toBeVisible();
     expect(screen.getByRole("button", { name: "权限" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "推理力度" })).toBeVisible();
 
     triggerWidth(390);
     expect(bar.getAttribute("data-compact")).toBe("true");
@@ -280,10 +448,10 @@ describe("Orca-style bottom composer", () => {
     fireEvent.click(moreBtn);
     expect(screen.getByRole("button", { name: "引用文件或节点" })).toBeVisible();
     expect(screen.getByRole("button", { name: "权限" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "上下文用量" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "推理力度" })).toBeVisible();
   });
 
-  it("opens context usage breakdown on hover/click without stealing textarea focus", () => {
+  it("opens context usage breakdown on hover/click without stealing textarea focus when data is present", () => {
     vi.useFakeTimers();
     setupWorkspace();
     useAgentThreadsStore.setState({
@@ -335,13 +503,12 @@ describe("Orca-style bottom composer", () => {
     expect(screen.queryByText(/1800 \/ 8000 tokens/)).toBeNull();
   });
 
-  it("handles busy-state stop double-click guard, queueing, Cmd/Ctrl steer preview, and IME Enter safety", async () => {
+  it("handles busy-state stop guard, removes redundant .mc-status strip, queues, steers, and guards slash commands", async () => {
     const client = setupWorkspace();
     const launch = vi.fn();
     useAgentThreadsStore.setState({ launch });
 
-    // Idle IME composition Enter must not submit.
-    render(<ThreadComposer session={baseSession} compact />);
+    const { container } = render(<ThreadComposer session={baseSession} compact />);
     const textarea = screen.getByRole("textbox", { name: "任务描述" });
     fireEvent.change(textarea, { target: { value: "中文输入" } });
     fireEvent.compositionStart(textarea);
@@ -349,7 +516,6 @@ describe("Orca-style bottom composer", () => {
     expect(launch).not.toHaveBeenCalled();
     fireEvent.compositionEnd(textarea);
 
-    // Switch session into active running state with steering capability.
     act(() => {
       useAgentThreadsStore.setState({
         draftsBySession: { [baseSession.id]: "" },
@@ -375,8 +541,9 @@ describe("Orca-style bottom composer", () => {
       });
     });
 
-    // Empty draft while running shows Stop; double-click (detail > 1) is ignored,
-    // and clicking Stop from outside the textarea must not steal focus into the editor.
+    // Subtraction #3: bottom .mc-status bar is completely gone!
+    expect(container.querySelector(".mc-status")).toBeNull();
+
     const outside = document.createElement("button");
     document.body.appendChild(outside);
     outside.focus();
@@ -388,7 +555,6 @@ describe("Orca-style bottom composer", () => {
     expect(document.activeElement).toBe(outside);
     outside.remove();
 
-    // Non-empty draft while running switches primary button to Queue.
     fireEvent.change(textarea, { target: { value: "下一步跑测试" } });
     const queueBtn = screen.getByRole("button", { name: "加入队列" });
     expect(queueBtn.getAttribute("data-action")).toBe("queue");
@@ -399,6 +565,11 @@ describe("Orca-style bottom composer", () => {
         expect.objectContaining({ prompt: "下一步跑测试" }),
       ),
     );
+
+    // Slash guard: /plan + Ctrl+Enter must NOT steer.
+    fireEvent.change(textarea, { target: { value: "/plan" } });
+    fireEvent.keyDown(textarea, { key: "Enter", ctrlKey: true });
+    expect(client.steerTurn).not.toHaveBeenCalled();
 
     // Holding Cmd/Ctrl previews Steer and Ctrl+Enter dispatches steerTurn.
     fireEvent.change(textarea, { target: { value: "补充约束：别改公开接口" } });

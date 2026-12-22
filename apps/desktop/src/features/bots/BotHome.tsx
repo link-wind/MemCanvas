@@ -1,4 +1,6 @@
 import { ComposerCommands } from "../chat/composer/ComposerAutocompleteMenu";
+import { useComposerMediaStore } from "../chat/composer/useComposerMediaStore";
+import { useAgentThreadsStore } from "../../stores/useAgentThreadsStore";
 import { ArrowLeft, FolderOpen } from "lucide-react";
 import type { BotView } from "../../api/types";
 import { ResizablePaneShell } from "../../components/ui";
@@ -72,18 +74,30 @@ function Desktop({ view, request }: { view: BotView; request: Request }) {
     desk;
   const { openSettingsModal } = useModalStore.getState();
   const { showDirectory, showInspector, left, right } = desk.layout;
-  const { setActiveTaskId, setDraftSeedNodes, taskForSession } = desk.plan;
+  const { setActiveTaskId, setDraftSeedNodes, setSeedGoal, taskForSession } = desk.plan;
   const { openSession } = desk.tabs;
   const { monitor, storage, watch, startWatch } = desk.watcher;
+  const startPlanFromDraft = () => {
+    const draft = (useAgentThreadsStore.getState().draftsBySession[bot.home_session_id] ?? "").trim();
+    const refs = useComposerMediaStore.getState().memoryRefsBySession[bot.home_session_id] ?? [];
+    setActiveTaskId("new");
+    if (refs.length) {
+      setDraftSeedNodes(refs.map((r) => r.nodeId));
+      useComposerMediaStore.getState().clearMemoryRefs(bot.home_session_id);
+    }
+    if (draft) setSeedGoal(draft);
+  };
   const actions = [
-    { name: "plan", label: t("新建目标分工", "New goal plan"), run: () => setActiveTaskId("new") },
+    { name: "plan", label: t("新建目标分工", "New goal plan"), run: startPlanFromDraft },
     { name: "split", label: dual, run: () => startWatch() },
     ...(bot.archived ? [] : [{ name: "link", label: t("关联独立会话", "Link a session"), run: () => show("link") }]),
     { name: "session", label: t("新建独立会话", "New independent session"), run: () => show("session") },
+    { name: "new", label: t("新建独立会话", "New session"), run: () => show("session") },
     { name: "nodes", label: t("按节点分工", "Plan from nodes"), run: () => show("plan") },
     { name: "settings", label: t("配置本机 Agent", "Configure local agents"), run: () => openSettingsModal("coding") },
     { name: "canvas", label: t("查看项目结构", "Project structure"), run: () => showDeskTool("canvas") },
     { name: "files", label: t("文件与 Git", "Files & Git"), run: () => showDeskTool("files") },
+    { name: "diff", label: t("查看文件与变更", "Files & Git diff"), run: () => showDeskTool("files") },
   ];
   const hasLeft = left || showDirectory;
   const hasRight = showInspector || (right && !monitor && !deskTool);

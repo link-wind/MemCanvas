@@ -112,6 +112,7 @@ def build_coding_task_packet(
     read_only_folder: Path | None = None,
     read_only: bool = False,
     ambient_rules: str = "",
+    attachments_section: str = "",
 ) -> CodingTaskPacket:
     bound = load_workspace_repo_root(workspace_dir)
     repo_root = read_only_folder or workdir or bound
@@ -256,6 +257,7 @@ def build_coding_task_packet(
         f"Canvas `{canvas_id}`, revision {canvas.working_rev}. "
         f"{instruction}\n\n"
         f"## User Task\n\n{prompt}\n\n"
+        f"{f'{attachments_section}\n' if attachments_section else ''}"
         f"## Target Module & Code Refs\n\n"
         f"{f'Focus: {_summary(focus)} (`{focus.id}`).' if focus else 'Focus: canvas-wide.'}\n"
         f"{code_lines or 'No code references are mounted on the target canvas.'}\n\n"

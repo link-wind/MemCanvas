@@ -1,6 +1,6 @@
 import type {
-  QueueCreate, QueueDelivery, QueuedTurnItem, QueuePatch, RunLaunch, RuntimeEvent,
-  SendNow, SessionCreate, SteerReceipt,
+  ComposerAttachment, QueueCreate, QueueDelivery, QueuedTurnItem, QueuePatch, RunLaunch,
+  RuntimeEvent, SendNow, SessionCreate, SteerReceipt,
 } from "./schema.generated";
 import type {
   AgentStreamEvent, AgentSession, AgentRunDetail, AgentInboxItem, CodingRunRequest,
@@ -92,6 +92,33 @@ export function sessionApi(http: Transport) {
     const query = new URLSearchParams({ limit: String(limit) });
     if (sessionId) query.set("session_id", sessionId);
     return http.request(`/api/canvases/${encodeURIComponent(canvasId)}/agent/runs?${query}`);
+  }
+
+  function uploadComposerAttachment(canvasId: string, file: File): Promise<ComposerAttachment> {
+    const body = new FormData();
+    body.append("file", file, file.name);
+    return http.request(`/api/canvases/${encodeURIComponent(canvasId)}/composer-attachments`, {
+      method: "POST", body,
+    });
+  }
+
+  function deleteComposerAttachment(canvasId: string, attachmentId: string): Promise<{ id: string; deleted: boolean }> {
+    return http.request(
+      `/api/canvases/${encodeURIComponent(canvasId)}/composer-attachments/${encodeURIComponent(attachmentId)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  function composerAttachmentUrl(canvasId: string, attachmentId: string): string {
+    const base = `${http.conn.baseUrl}/api/canvases/${encodeURIComponent(canvasId)}/composer-attachments/${encodeURIComponent(attachmentId)}`;
+    return base;
+  }
+
+  async function fetchComposerAttachmentBlobUrl(canvasId: string, attachmentId: string): Promise<string> {
+    const res = await http.fetchResponse(
+      `/api/canvases/${encodeURIComponent(canvasId)}/composer-attachments/${encodeURIComponent(attachmentId)}`,
+    );
+    return URL.createObjectURL(await res.blob());
   }
 
   function queuePath(sessionId: string, itemId?: string) {
@@ -265,7 +292,9 @@ export function sessionApi(http: Transport) {
 
   return {
     listSessions, createSession, updateSession, launchRun, getAgentRun, getAgentInbox, streamRunEvents,
-    streamCodingAgent, listAgentRuns, steerTurn, steerCodex: steerTurn, cancelAgentRun, approveAgentTool,
+    streamCodingAgent, listAgentRuns, uploadComposerAttachment, deleteComposerAttachment,
+    composerAttachmentUrl, fetchComposerAttachmentBlobUrl, steerTurn, steerCodex: steerTurn,
+    cancelAgentRun, approveAgentTool,
     listQueuedTurns, enqueueTurn, editQueuedTurn, deleteQueuedTurn, sendQueuedTurnNow,
     answerAgentQuestion, connectEvents,
   };

@@ -9,7 +9,6 @@ import { AgentsStage, InboxPrompt } from "../agents/AgentsStage";
 import { ThreadComposer } from "../agents/ThreadComposer";
 import { lazy, Suspense, useRef, useState } from "react";
 import { InlineGoal } from "../chat/InlineGoal";
-import { ChatReferences } from "../memory/MemoryActions";
 import { Timeline } from "./Timeline";
 import type { DeskNavigation } from "./useDeskNavigation";
 
@@ -159,22 +158,22 @@ export function ChatHost({ desk }: { desk: DeskNavigation }) {
           />
           {!archived && home && view.writable && (
             <>
-              <ChatReferences
-                sessionId={home.id}
-                zh={zh}
-                start={(ids, goal) => {
-                  setActiveTaskId("new");
-                  setDraftSeedNodes(ids);
-                  setSeedGoal(goal);
-                }}
-              />
               <ComposerDock tasks={tasks} inbox={otherPrompts} zh={zh} peek={setPeek} />
               <DockedPromptCard
                 items={homePrompts}
                 zh={zh}
                 renderItem={(item) => <InboxPrompt item={item} inline />}
               />
-              <ThreadComposer session={home} key={home.id} compact />
+              <ThreadComposer
+                session={home}
+                key={home.id}
+                compact
+                onStartPlanWithRefs={(ids, goal) => {
+                  setActiveTaskId("new");
+                  setDraftSeedNodes(ids);
+                  setSeedGoal(goal);
+                }}
+              />
             </>
           )}
           {archived && <p className="desk-note">{t("已归档，仅供查阅", "Archived · read only")}</p>}

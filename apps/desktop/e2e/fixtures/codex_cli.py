@@ -123,7 +123,7 @@ if "R4_FOLDER_READ" in text:
     event("item/completed", item={"type": "agentMessage", "id": "reply", "text": answer})
     event("turn/completed", turn={"id": "turn", "status": "completed"})
     sys.exit()
-if mode == "orca-queue" or "ORCA_WAIT" in text or "ORCA_LONG" in text or "ORCA_MIX" in text:
+if mode == "orca-queue" or any(k in text for k in ("ORCA_WAIT", "ORCA_LONG", "ORCA_MIX", "ORCA_MEDIA")):
     from codex_orca_modes import handle_orca_turn
 
     handle_orca_turn(mode=mode, text=text, cwd=cwd, readonly=readonly, turn=turn, send=send, event=event)

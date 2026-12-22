@@ -107,9 +107,9 @@ test("Codex App Server in Bot Home: approve, reload, answer and steer", async ({
     await expect(prompt).toContainText("选择验证方式");
     await button("本机").click();
     await expect(prompt).toHaveCount(0);
-    await expect(button("补充指令")).toBeVisible();
+    await expect(page.locator(".mc-status")).toHaveCount(0);
     await composer.fill("检查依赖");
-    await button("补充指令").click();
+    await composer.press("Control+Enter");
     await expect(page.locator(".desk-main")).toContainText("ready answered done!");
     await expect(page.locator(".desk-user").filter({ hasText: "检查依赖" })).toHaveCount(1);
     await expect(composer).toHaveValue("");

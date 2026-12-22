@@ -68,8 +68,8 @@ test("P4 parallel order workers, quiet relay, review, native follow-up and recal
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await page.goto(url);
   const draft = page.getByRole("textbox", { name: "任务描述", exact: true });
-  await draft.fill("订单模块同 key 不同金额抛 ValueError。抛异常时保持原订单不变。");
-  await button("用这段话起草分工").click();
+  await draft.fill("订单模块同 key 不同金额抛 ValueError。抛异常时保持原订单不变。\n/plan");
+  await draft.press("Enter");
   const created = page.waitForResponse(url + "/api/canvases/empty_m2/tasks");
   await button("创建目标草案").click();
   const goal = await (await created).json();

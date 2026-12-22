@@ -408,6 +408,7 @@ test("repository canvas, workspace settings, drift and a live coding run", async
     await expect(agents).toHaveAttribute("aria-current", "page");
     const stage = page.getByRole("main");
     await stage.getByRole("button", { name: "Agent · Model" }).click();
+    await stage.getByText("Advanced", { exact: true }).click();
     await stage.getByRole("button", { name: "Executor" }).click();
     await page.getByRole("menuitemradio", { name: /Custom CLI/ }).click();
     await expect(stage.getByRole("button", { name: "Executor" })).toContainText("Custom CLI");

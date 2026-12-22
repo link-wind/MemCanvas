@@ -12,6 +12,7 @@ from memcanvas.domain.errors import NotFoundError, RunConflictError
 from memcanvas.storage.project_repo import project_scope
 from pydantic import BaseModel, Field, field_validator
 
+from memcanvas_server.coding.attachments import ComposerAttachmentRef
 from memcanvas_server.coding.driver import (
     CodingAgentId,
     CodingTransport,
@@ -28,6 +29,7 @@ class QueueOptions(BaseModel, extra="forbid"):
     execution_location: Literal["direct", "worktree"] = "direct"
     transport: CodingTransport = "auto"
     focused_node_id: str | None = None
+    attachments: list[ComposerAttachmentRef] = Field(default_factory=list)
 
     @field_validator("prompt", check_fields=False)
     @classmethod

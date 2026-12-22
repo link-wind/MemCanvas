@@ -22,8 +22,8 @@ test("M2 acceptance 3.9: empty canvas -> cancel draft -> revise -> parallel -> f
   expect(canvasDetail.nodes).toEqual([]);
 
   // 1. Open new goal workbench from Bot Home
-  await page.getByLabel("任务描述", { exact: true }).fill("排查桌面启动延迟并汇总方案");
-  await page.getByRole("button", { name: "用这段话起草分工" }).click();
+  await page.getByLabel("任务描述", { exact: true }).fill("排查桌面启动延迟并汇总方案\n/plan");
+  await page.getByLabel("任务描述", { exact: true }).press("Enter");
   await expect(page.getByLabel("目标描述")).toHaveValue("排查桌面启动延迟并汇总方案");
   await page.getByRole("button", { name: "创建目标草案" }).click();
   await page.getByRole("button", { name: "调整细节" }).click();
@@ -537,7 +537,7 @@ test("linked canvas preserves the conversation and reuses a reviewed decision in
   const transform = await viewport.evaluate(el => (el as HTMLElement).style.transform);
   await capture("linked-map");
   await button("引用到对话").click();
-  await expect(prompt).toHaveValue(/检查启动路径.*启动约定/);
+  await expect(page.locator(".mc-pill-bar")).toContainText("启动约定");
   await button("带引用起草分工").click();
   await button("调整细节").click();
   const goal = page.getByLabel("目标描述");
@@ -1139,8 +1139,8 @@ test("P1 drafting and validation stay inline until Edit details", async ({page, 
   page.on("request", req => { if (/TaskPlanWorkbench-.*\.js/.test(req.url())) chunks.push(req.url()); });
   const button = (name: string) => page.getByRole("button", {name, exact:true});
   await page.goto(url);
-  await page.getByLabel("任务描述", {exact:true}).fill("测量启动速度");
-  await button("用这段话起草分工").click();
+  await page.getByLabel("任务描述", {exact:true}).fill("测量启动速度\n/plan");
+  await page.getByLabel("任务描述", {exact:true}).press("Enter");
   await button("创建目标草案").click();
   await button("核对授权与模型范围").click();
   await button("只读起草分工").click();

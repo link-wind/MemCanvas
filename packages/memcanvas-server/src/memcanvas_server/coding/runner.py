@@ -153,6 +153,7 @@ async def stream_coding_run(
     model: str | None = None,
     acp_prompt: str | None = None,
     permission_mode: PermissionMode = "ask",
+    attachments: list[Any] = (),  # type: ignore[assignment]
 ) -> AsyncIterator[AgentEvent]:
     run_id = env.run_id
     started_at = datetime.now(UTC).isoformat()
@@ -235,6 +236,7 @@ async def stream_coding_run(
                 permission=permission_mode,
                 model=model,
                 reasoning_effort=reasoning_effort,
+                attachments=list(attachments),
             )
         elif transport == "acp":
             items = run_acp_session(
@@ -248,10 +250,12 @@ async def stream_coding_run(
                 record_models=record_models,
                 auth_failure=auth_failure,
                 login_error=adapter.login_error,
+                attachments=list(attachments),
             )
         elif control:
             items = control.events(
-                process, packet.rendered_prompt, permission_mode, model, external_session_id
+                process, packet.rendered_prompt, permission_mode, model, external_session_id,
+                attachments=list(attachments),
             )
         else:
             stdin_task = asyncio.create_task(_write_stdin(process.stdin, stdin_payload))

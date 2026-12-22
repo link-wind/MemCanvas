@@ -16,6 +16,7 @@ from memcanvas.domain.models import (
 from pydantic import AliasChoices, BaseModel, Field
 
 from memcanvas_server.coding.adapters import CodingAgentId, CodingTransport, PermissionMode
+from memcanvas_server.coding.attachments import ComposerAttachmentRef
 
 
 class OpenWorkspaceRequest(BaseModel):
@@ -289,6 +290,7 @@ class CodingRunRequest(BaseModel):
     focused_node_id: str | None = None
     working_budget: int = Field(default=1600, ge=0)
     auto_sync_drift: bool | None = None
+    attachments: list[ComposerAttachmentRef] = Field(default_factory=list)
     actor_id: str = "human"
 
 

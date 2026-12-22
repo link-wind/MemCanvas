@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-type Panel = "model" | "permission" | "usage" | "more" | "reference" | "autocomplete";
+type Panel =
+  | "model"
+  | "effort"
+  | "permission"
+  | "usage"
+  | "more"
+  | "reference"
+  | "autocomplete";
 
 export function usePickerFocusReturn() {
   const field = useRef<HTMLTextAreaElement>(null);

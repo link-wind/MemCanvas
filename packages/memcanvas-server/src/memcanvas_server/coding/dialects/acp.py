@@ -11,6 +11,7 @@ from typing import Any
 
 from memcanvas.domain.errors import InvalidReferenceError
 
+from ..attachments import acp_prompt_blocks
 from ..driver import PermissionMode
 from ..events import NormalizedStreamEvent, _object, _text
 
@@ -109,6 +110,7 @@ async def run_acp_session(
     record_models=None,
     login_error=None,
     auth_failure=None,
+    attachments: list[Any] = (),  # type: ignore[assignment]
 ) -> AsyncIterator[NormalizedStreamEvent]:
     """Run the protocol while the caller owns the process group and stderr."""
     reader, writer = process.stdout, process.stdin
@@ -241,7 +243,7 @@ async def run_acp_session(
                     method=method,
                     params={
                         "sessionId": session_id,
-                        "prompt": [{"type": "text", "text": prompt}],
+                        "prompt": acp_prompt_blocks(prompt, list(attachments)),
                     },
                 )
         raise InvalidReferenceError(f"ACP process closed stdout before replying to {method}.")

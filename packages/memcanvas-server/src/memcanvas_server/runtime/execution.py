@@ -12,6 +12,7 @@ from memcanvas.runtime import AgentEvent
 from memcanvas.storage.run_repo import AgentRunRecord, AgentSessionRecord
 from memcanvas.workspace import MemCanvasWorkspace
 
+from memcanvas_server.coding.attachments import ResolvedAttachment, codex_exec_image_args
 from memcanvas_server.coding.checkout import (
     ExecutionEnv,
     prepare_execution_env,
@@ -43,6 +44,8 @@ async def execute_run(
     model: str | None,
     direct_packet: CodingTaskPacket | None,
     rules,
+    resolved_attachments: list[ResolvedAttachment] = (),  # type: ignore[assignment]
+    attachments_section: str = "",
     resume_session_id: str | None,
     replay_prompt: str | None,
     create_worktree,
@@ -79,6 +82,7 @@ async def execute_run(
                     canvas_id,
                     prompt=prompt,
                     ambient_rules=rules,
+                    attachments_section=attachments_section,
                     focused_node_id=focused_node_id,
                     working_budget=working_budget,
                     workdir=env.workdir,
@@ -165,6 +169,8 @@ async def execute_run(
                         model=model,
                         resume_session_id=resume,
                     )
+                    if adapter.id == "codex" and resolved_attachments:
+                        argv = [*argv[:-1], *codex_exec_image_args(list(resolved_attachments)), argv[-1]]
                 if non_git and effective_transport == "stream-json":
                     argv = adapter.folder_command(argv)
                 stream = stream_coding_run(
@@ -190,6 +196,7 @@ async def execute_run(
                     model=model,
                     acp_prompt=packet.rendered_prompt if effective_transport == "acp" else None,
                     permission_mode=permission_mode,
+                    attachments=list(resolved_attachments),
                 )
                 async with aclosing(stream):
                     async for event in stream:
