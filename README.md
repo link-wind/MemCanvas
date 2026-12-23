@@ -1,152 +1,76 @@
-<p align="center">
-  <img src="docs/assets/github-banner.png" alt="MemCanvas — Auditable Contractual Memory & Spatial Workbench for Long-Horizon AI Agents" width="100%" />
-</p>
+# MemCanvas — Auditable Contractual Memory for Coding Agents
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Python-3.12+-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.12+" />
-  <img src="https://img.shields.io/badge/React-19-2563EB?style=flat-square&logo=react&logoColor=white" alt="React 19" />
-  <img src="https://img.shields.io/badge/Tauri-v2-0F766E?style=flat-square&logo=tauri&logoColor=white" alt="Tauri v2" />
-  <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-6D28D9?style=flat-square" alt="MCP Protocol" />
-  <img src="https://img.shields.io/badge/SQLite-WAL%20%2B%20FTS5-15803D?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite WAL + FTS5" />
-</p>
+**MemCanvas** is a lightweight, local-first **auditable contractual memory engine** (Python SDK + CLI + MCP + Skill + Lifecycle Hooks) built to prevent *Silent Omission* in long-horizon AI agents.
 
-# MemCanvas
-
-**MemCanvas** is a local-first **Auditable Contractual Memory & Context Compilation Engine** for long-horizon AI Agents — shipped as a Python core engine, an async streaming FastAPI server, a standard **MCP (Model Context Protocol)** server, and a minimalist light-mode spatial workbench (**React 19 + Tailwind v4 + Zustand + React Flow + Tauri v2**).
-
-> **Core problem solved:** Long-horizon coding and research agents silently lose caveats, refutations, and boundary conditions when compressing prior context into summaries or flat vector chunks. MemCanvas turns agent memory into **typed, versioned, lint-checked semantic graphs** with budgeted context compilation, on-demand capsule expansion, and targeted DAG impact invalidation.
+It stores versioned project architecture, decisions, caveats, and code-drift fingerprints in a portable single-file SQLite WAL database (`.memcanvas/memcanvas.db`) that any coding agent (**Claude Code**, **Codex CLI**, **Cursor**, **Antigravity**, or the **[MemHarness](../MemHarness)** multi-CLI workbench) can share without lock-in.
 
 ---
 
-## Workbench Preview
+## Why MemCanvas?
 
-<p align="center">
-  <img src="docs/assets/workbench-showcase.png" alt="MemCanvas Spatial Workbench — Mineral Index Cards, 4-Zone Blueprint Swimlanes, Versioned Capsules & Node Inspector" width="100%" />
-</p>
+Standard RAG and flat chat summaries silently drop critical preconditions, contradictions, and caveats under compression (*Silent Omission*). MemCanvas combines **two complementary memory tiers**:
 
-<sub>Four-zone architectural blueprint canvas with mineral-coded index cards (<code>module</code>, <code>capsule</code>, <code>artifact</code>, <code>decision</code>, <code>evidence</code>, <code>claim</code>, <code>question</code>, <code>reference</code>), embedded HTML/UI artifact previews, versioned milestone timeline, compact contract diagnostics, and a streaming HITL Agent inspector.</sub>
-
----
-
-## System Architecture
-
-<p align="center">
-  <img src="docs/assets/system-architecture.png" alt="MemCanvas v0.3 System Architecture — Four-Layer Local-First Engine across Clients, Dual Protocol Edge + WorkspaceApplicationService, Compositional Core (Composition L1/L2/L3, Stratified Compiler, Consolidation, Drift Sync), and SQLite WAL Transactional Outbox" width="100%" />
-</p>
-
-- **01 · Clients & Surfaces:** Interactive React 19 / Tauri v2 workbench (`apps/desktop`) with 4-zone blueprint swimlanes, live **Context Inspector** (`CompilationReport` token buckets + canvas highlight overlays), and 256-bit Bearer sidecar watchdog, alongside external MCP coding agents (`Claude Code`, `Cursor`, `Codex CLI`) with automatic per-repo workspace isolation.
-- **02 · Protocol Edge & Unified Service:** Dual-surface boundary — `memcanvas-server` (FastAPI REST/SSE + resumable WS `since_seq` replay + HITL `RunManager`) and `memcanvas-mcp` (10 compact memory/proposal/sync primitives + `--profile slim` 5-tool mode + 3 resources) sharing one `WorkspaceApplicationService` facade for strict REST/MCP parity.
-- **03 · `memcanvas-core` Engine:** `CanvasEngine` / `CompositionEngine` (`expected_rev` CAS, extended `CapsuleContract` with `assumptions`/`constraints`/`dependencies`, **3-Tier L1/L2/L3 `CompositionValidator`**, `trace_impact` DAG), **Auditable Stratified `ContextCompiler`** (protected caveat buckets, `CompilationReport`, LRU cache, `route_and_compile`), **`ConsolidationEngine`** (dedup/supersedes `proposed` staging + zero-LLM maintenance), lightweight `AsyncAgentRuntime`, and AST/hash drift sync + Hybrid RRF retrieval.
-- **04 · Local-First Persistence & External Boundaries:** Single-file ACID SQLite WAL + FTS5 + **Transactional Event Outbox** (post-commit subscriber flush + replay) + `RunRepository` (`agent_runs` / `agent_spans` + OTLP/JSON export), atomic workspace files (`MEMORY.md`, `.mcp.json`, ZIP backups), and pluggable LLM endpoints.
+1. **Hot Path (Every Turn — Zero Extra LLM Calls)**
+   - **Pre-turn Ambient Recall** (`memcanvas ambient`): matches active rules & decisions and flags stale `code_ref` SHA-256 fingerprints with `[code drift]`.
+   - **Post-turn Safe Capture** (`memcanvas extract`): deterministically extracts explicit decisions/conventions while rejecting secrets (API keys, private keys, JWTs) and prompt injections.
+   - **Bounded Maintenance** (`memcanvas tidy` / `memory_salvage`): `L<n>#<hash>` anchored cleanup with a hard `<= 25%` loss cap, owner-decision protection, and one-click undo.
+2. **Cold Path (Milestones & Cross-Module Contracts)**
+   - **Versioned Semantic Graph (`Workspace -> Canvas -> Capsule -> Context`)** with `expected_rev` optimistic locking and immutable snapshots (`{canvas_id}@v{N}:{node_id}`).
+   - **Static L1/L2/L3 Composition Validator**: detects diamond version skew (L1), conflicting constraints/stale imports, and unstated `contradicts` / `qualifies` / `supersedes` risk edges (L2) with **zero extra LLM calls**, automatically attaching `system_caveat_refs`.
+   - **Stratified Context Compiler**: protects token budget floors for pinned items, caveats, and decisions with a node-level `CompilationReport` audit log and single-call cross-canvas routing (`route_and_compile`).
+   - **Code Drift & Impact Routing**: AST symbol indexing + `code_ref` SHA-256 fingerprints + DAG `trace_impact` to notify only affected downstream modules.
 
 ---
 
-## Key Engineering Highlights
-
-| Capability | Implementation |
-| :--- | :--- |
-| **3-Tier Compositional Validation (L1/L2/L3)** | Extended `CapsuleContract` (`key_claims`, `assumptions`, `constraints`, `dependencies`, `open_questions`) paired with deterministic zero-LLM **L1** (transitive `DIAMOND_VERSION_SKEW`) and **L2** (`CONSTRAINT_KEY_CONFLICT`, `STALE_CAPSULE_IMPORT`, `UNSATISFIED_ASSUMPTION`) validators, plus opt-in narrow **L3** semantic contract review and mandatory `system_caveat_refs` rescue. |
-| **Auditable Stratified Context Compiler** | Replaces flat greedy truncation with stratified token budgets (protected floors for pinned, caveat/conflict, and core decision/module strata), produces structured `CompilationReport` (per-bucket usage + per-node include/omit attribution), caches by `(working_rev, pins, capsule versions, query, budget)`, and supports 1-call scope-aware `route_and_compile`. |
-| **Staged Memory Lifecycle (`ConsolidationEngine`)** | `propose_memory` stages `status="proposed"` nodes/edges with FTS5/lexical/BGE near-duplicate and supersession detection (`create` / `update` / `supersedes`), atomic CAS `review_proposal` (`accept`/`reject`), and zero-LLM `analyze_maintenance` diagnostics — exposed via REST and `memcanvas_propose`. |
-| **Unified Service & Transactional Outbox** | `WorkspaceApplicationService` guarantees identical mutation, pack/import, compile, and proposal semantics across REST and MCP; `SQLiteStore` writes `EventRecord` inside mutating transactions and flushes subscribers strictly post-`COMMIT`, powering resumable `/ws/events?since_seq=` sync. |
-| **Per-Repo Isolated Lean MCP (`full` / `slim`)** | `packages/memcanvas-mcp` (and `memcanvas-sidecar --mcp`) exposes 10 compact tools (`--profile slim` for 5 core tools) with 4-zone blueprint `zone` metadata support, compact JSON payloads, and 4-level automatic workspace resolution (`.memcanvas/` → bound `~/.memcanvas/*` → isolated `~/.memcanvas/<repo-slug>` → fallback) so multi-repo agents never cross-contaminate. |
-| **Async Streaming Runtime + HITL & OTLP** | `AsyncAgentRuntime` streams token deltas over SSE (`httpx.AsyncClient`), schedules parallel read-only tool batches via `asyncio.gather`, pauses mutating tools for Human-in-the-Loop approval (`POST /api/agent/runs/{id}/approve`), and exports OpenTelemetry **OTLP/JSON** traces (`GET /api/agent/runs/{id}/otlp`). |
-| **Minimalist Light Workbench & Context Inspector** | React 19 + Tailwind CSS v4 cool-neutral & mineral index-card design system ([DESIGN_SYSTEM.md](apps/desktop/DESIGN_SYSTEM.md)), 4-zone blueprint swimlanes, live **Context Inspector** (`included`/`omitted`/`hint` canvas overlays + segmented token-bucket bar), milestone replay, compact L1/L2/L3 diagnostics, Trace Impact ripple view, and Capsule diff. |
-| **Rigorous Evaluation Harness** | Multi-backend evaluation suite (`SciCanvas-Bench`, `RealSciCanvas`, `LongMemEval`) with deterministic verifiers, `MemCanvasBackend(enable_contracts=...)` paired ablations, and SQLite atomic budget ledgers (`experiments/`). |
-
----
-
-## Monorepo Layout
-
-- [`packages/memcanvas-core`](packages/memcanvas-core) — Domain models (`CapsuleContract`, `CompilationReport`, `MemoryProposal`), SQLite WAL/FTS5 + Transactional Outbox + `RunRepository`, `WorkspaceApplicationService`, Canvas/Composition/Validation/Consolidation engines, Stratified `ContextCompiler`, `AsyncAgentRuntime`, `ProviderGateway`, and 7 `MemoryBackend` baselines.
-- [`packages/memcanvas-server`](packages/memcanvas-server) — FastAPI local daemon & Tauri v2 sidecar (REST, SSE streaming, HITL/cancel controls, resumable WebSocket `since_seq` EventBus, Hybrid RRF corpus search, optional static Web UI hosting).
-- [`packages/memcanvas-mcp`](packages/memcanvas-mcp) — Standalone MCP stdio server (`memcanvas-mcp` CLI) exposing compact MemCanvas tools (`full` / `slim`), auto-isolated per-repo workspaces, and resources.
-- [`apps/desktop`](apps/desktop) — Minimalist light-mode Web & Tauri v2 workbench (`React 19`, `Tailwind v4`, `Zustand`, `@xyflow/react`, `elkjs`, `Vitest`).
-- [`benchmarks/scicanvas`](benchmarks/scicanvas) & [`experiments`](experiments) — Multi-model evaluation benchmarks, verifiers, and sweep runners.
-- [`docs/architecture.md`](docs/architecture.md) — Detailed v0.3 system & research design specification.
-
----
-
-## Quick Start
-
-### 1. One-Command Web Mode (Docker — Zero Local Setup)
-```bash
-docker compose up --build
-```
-Open **http://localhost:8765** — launches MemCanvas with pre-seeded demo canvases, capsules, live Contract Linter modal, Trace Impact ripple view, and the streaming Agent panel.
-
-### 2. Local Single-Port Web Mode (Python + Built Frontend)
-```bash
-uv sync --all-packages
-npm --prefix apps/desktop ci
-npm --prefix apps/desktop run build
-uv run memcanvas-server --dev --port 8765 --web-dist apps/desktop/dist
-```
-Open **http://127.0.0.1:8765**.
-
-### 3. Local Dev Mode (Hot Reload)
-```bash
-# Terminal 1: FastAPI server with seeded demo
-uv run memcanvas-server --dev --port 8765
-
-# Terminal 2: Vite dev server (http://127.0.0.1:1420)
-npm --prefix apps/desktop run dev
-```
-
-### 4. Native Tauri v2 Desktop App (Dev & Standalone `.app`/`.dmg` Release)
-Automatically spawns `memcanvas-server` on an ephemeral localhost port with a 256-bit Bearer token and stdin/PID orphan watchdog:
-```bash
-# Development mode (hot reload)
-npm --prefix apps/desktop run tauri -- dev
-
-# Standalone macOS .app/.dmg bundle (zero .venv/uv runtime dependency)
-uv run --with pyinstaller python scripts/build_sidecar.py --tauri-triple aarch64-apple-darwin --smoke-test
-npm --prefix apps/desktop run tauri -- build --config src-tauri/tauri.sidecar.conf.json
-```
-
----
-
-## Connect MemCanvas via MCP (Claude Code / Cursor / Codex)
-
-Add MemCanvas to your MCP client configuration (omit `--workspace` to let MemCanvas **automatically isolate each Git repo** into its own workspace without touching `default_workspace`):
-
-```json
-{
-  "mcpServers": {
-    "memcanvas": {
-      "command": "/absolute/path/to/MemCanvas/.venv/bin/memcanvas-mcp",
-      "args": []
-    }
-  }
-}
-```
-
-- **Automatic Per-Repo Workspace Resolution:** `1)` co-located `<repo>/.memcanvas/` → `2)` existing `~/.memcanvas/*` bound to the repo via `workspace.json` → `3)` deterministic isolated `~/.memcanvas/<repo-slug>` (auto-bound on first launch) → `4)` fallback `~/.memcanvas/default_workspace` for non-Git folders.
-- **Minimal-Token Profile:** Pass `"args": ["--profile", "slim"]` (or `MEMCANVAS_MCP_PROFILE=slim`) to expose only the 5 core daily tools (`compile`, `mutate`, `expand`, `sync_drift`, `overview`), cutting tool-schema prompt overhead by ~60%.
-
-**Exposed MCP Tools (10 compact memory, composition, lifecycle & drift-sync primitives — zero overlap with host search/file tools):**
-`memcanvas_overview`, `memcanvas_compile` (1-call workspace routing when `canvas_id` is omitted), `memcanvas_mutate` (with 4-zone blueprint `zone` & `extension_point` support), `memcanvas_pack`, `memcanvas_expand`, `memcanvas_trace_impact`, `memcanvas_memory`, `memcanvas_sync_drift`, `memcanvas_init_repo`, `memcanvas_propose`.  
-**Exposed MCP Resources:** `memcanvas://workspace/summary`, `memcanvas://workspace/memory`, `memcanvas://canvas/{canvas_id}/context` (plus one context URI per active canvas).  
-Packaged desktop builds also expose the same stdio MCP server directly via `memcanvas-sidecar --mcp` (written automatically to `.mcp.json`).  
-Ready-to-use plugin templates: [`packages/memcanvas-mcp/plugin-templates/mcp.json`](packages/memcanvas-mcp/plugin-templates/mcp.json) and [`SKILL.md`](packages/memcanvas-mcp/plugin-templates/SKILL.md).
-
----
-
-## Testing & Verification
+## 1-Minute Quickstart (Claude Code / Codex / Cursor / Antigravity)
 
 ```bash
-# Backend unit, streaming SSE, HITL, OTLP, coding orchestrator, and full-stack journey tests
-uv run ruff check packages tests scripts
-uv run pytest -v
+# 1. Install MemCanvas core + MCP server
+uv sync
 
-# Include the optional research suites
-uv run --group research pytest -v
+# 2. Initialize portable project memory in your repo (<repo>/.memcanvas/memcanvas.db)
+uv run memcanvas init /path/to/your-repo
 
-# Frontend typecheck, production bundle, Vitest suite, and Playwright browser E2E
-npm --prefix apps/desktop run build
-npm --prefix apps/desktop test
-npm --prefix apps/desktop run test:e2e
-
-# Native Tauri Rust shell tests
-cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+# 3. Install MCP + SKILL.md into your coding agent (slim profile = 5 tools, ~60% less schema overhead)
+uv run memcanvas install --target claude --scope project --path /path/to/your-repo --profile slim
+# Targets supported: claude | codex | cursor | antigravity | all
 ```
+
+### Claude Code Plugin (MCP + Skill + Lifecycle Hooks)
+Ready-to-load plugin manifest with `UserPromptSubmit` (`memcanvas ambient`) and `Stop` (`memcanvas extract`) hooks lives in [`integrations/claude-code-plugin/`](integrations/claude-code-plugin/).
+
+### MCP Profiles
+- **`--profile slim`** (5 tools, recommended for daily coding): `memcanvas_compile`, `memcanvas_overview`, `memcanvas_mutate`, `memcanvas_expand`, `memcanvas_sync_drift`.
+- **`--profile full`** (10 tools, default): adds `memcanvas_init_repo`, `memcanvas_pack`, `memcanvas_propose`, `memcanvas_trace_impact`, `memcanvas_memory`.
+
+---
+
+## Repository Structure
+
+```text
+MemCanvas/
+├── packages/
+│   ├── memcanvas-core/     # Pure contractual memory engine + `memcanvas` CLI (zero FastAPI/harness deps)
+│   └── memcanvas-mcp/      # Lean JSON-RPC 2.0 MCP server (`memcanvas-mcp`, 10 full / 5 slim tools)
+├── integrations/           # Official Skill, Claude Code Plugin + Hooks, Codex / Cursor / Antigravity configs
+├── research/memcanvas-eval/# Optional research baselines (DenseRAG, FlatGraph, RAPTOR, A-Mem, LongContext)
+├── benchmarks/             # SciCanvas, RealSciCanvas (46 PDFs, 1.03M tokens), LongMemEval adapters
+├── experiments/            # Reproducible evaluation sweeps & statistical analysis
+└── tests/                  # Core invariants, contracts, compiler, MCP, CLI hooks & research suites
+```
+
+---
+
+## Research Evaluation Highlights
+
+- **Silent Omission Rescue (12.0–12.7× compression)**: autonomous LLM summaries missed **34.8% (40/115)** of recorded risk edges; MemCanvas's zero-LLM static linter rescued **100% (47/47)**, lifting downstream verification from **2/4 to 4/4**.
+- **RealSciCanvas (46 real PDFs, 1.03M tokens)**: **47.2%** strict pass rate vs. DenseRAG **25.0%**, FlatGraph **33.3%**, Filesystem **37.5%**, reducing hallucination rate from **47.8% to 29.3%**.
+- **Multi-Agent Change Routing (`trace_impact`, 48 revision scenarios)**: **100% (48/48)** exact wake-up accuracy, eliminating 136 redundant calls and saving **~60% tokens** (650K vs. 1.62M).
+
+---
+
+## Ecosystem: MemHarness
+
+Looking for the full **Multi-CLI Agent Harness & Memory Control Plane** (Codex / Claude Code / Gemini / Antigravity unified drivers, Git Worktree isolation, hidden-ref turn checkpoints & rewind, Role Bots, Look Around, Host MCP delivery, static repo guards, and Tauri v2 desktop workbench)?
+
+See the companion repository **MemHarness** (`../MemHarness`), which embeds `memcanvas-core` and `memcanvas-mcp` as its default auditable memory module and shares the exact same `.memcanvas/memcanvas.db` store.

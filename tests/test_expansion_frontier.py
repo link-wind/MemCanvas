@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import pytest
-from memcanvas.backends import MemCanvasBackend
 from memcanvas.domain.models import CapsuleContract
 from memcanvas.engine.composition import _node_text_tokens
-from memcanvas.runtime import AgentRuntime, LLMResponse, TaskState, ToolCall
 from memcanvas.workspace import MemCanvasWorkspace
 
 
@@ -46,7 +44,9 @@ def chain():
         yield workspace, leaf, second, third, fourth, shallow
 
 
+@pytest.mark.research
 def test_depth_cut_reports_immediate_unexpanded_child_and_full_expansion_clears_it(chain):
+    from memcanvas_eval.backends import MemCanvasBackend
     workspace, leaf, second, third, fourth, _ = chain
     backend = MemCanvasBackend(workspace)
     result = backend.execute_tool(
@@ -80,7 +80,10 @@ def test_budget_before_child_summary_or_child_content_reports_the_same_frontier(
         assert result.estimated_tokens <= budget
 
 
+@pytest.mark.research
 def test_agent_follows_four_hop_frontier_and_retires_completed_hints(chain):
+    from memcanvas_eval.backends import MemCanvasBackend
+    from memcanvas_eval.runtime import AgentRuntime, LLMResponse, TaskState, ToolCall
     workspace, leaf, second, _, fourth, shallow = chain
 
     class Scripted:
@@ -120,7 +123,9 @@ def test_agent_follows_four_hop_frontier_and_retires_completed_hints(chain):
     assert all(step.tool_calls[0]["ok"] for step in result.traces[:4])
 
 
+@pytest.mark.research
 def test_oversized_preview_is_budgeted_and_points_to_the_immutable_full_node():
+    from memcanvas_eval.backends import MemCanvasBackend
     body = "Tracechain measurement. " + ("实验记录 evidence " * 600)
     with MemCanvasWorkspace() as workspace:
         capsule = _capsule(workspace, "source", body=body)

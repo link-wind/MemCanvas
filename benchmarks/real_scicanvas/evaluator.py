@@ -8,12 +8,13 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from memcanvas.backends import LongContextBackend, MemCanvasBackend, RAPTORBackend
-from memcanvas.backends.retrieval import TextEmbedder
+from memcanvas_eval.backends import MemCanvasBackend
 from memcanvas.domain.models import CanvasSnapshot, CapsuleContract, Node
 from memcanvas.engine.composition import estimate_tokens
-from memcanvas.runtime import CostTracker, LLMProvider, MemoryBackend
+from memcanvas_eval.runtime import CostTracker, LLMProvider, MemoryBackend
 from memcanvas.workspace import MemCanvasWorkspace
+from memcanvas_eval.backends import LongContextBackend, RAPTORBackend
+from memcanvas_eval.backends.retrieval import TextEmbedder
 
 from benchmarks.real_scicanvas.loader import Corpus
 from benchmarks.scicanvas.autonomous import AuthoringTopic, TopicCorpus

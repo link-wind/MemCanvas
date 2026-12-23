@@ -1,0 +1,12 @@
+{
+  "name": "memcanvas",
+  "version": "0.4.0",
+  "description": "Auditable contractual memory engine for Coding Agents: MCP tools, Skill guidance, and zero-LLM deterministic lifecycle hooks.",
+  "author": {
+    "name": "MemCanvas"
+  },
+  "keywords": ["memory", "mcp", "context-engineering", "code-drift", "contracts"],
+  "skills": "./skills/",
+  "hooks": "./hooks/hooks.json",
+  "mcpServers": "./.mcp.json"
+}

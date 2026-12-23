@@ -4,14 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from memcanvas.backends import (
-    FilesystemBackend,
-    FlatGraphBackend,
-    MemCanvasBackend,
-    ModularGraphBackend,
-)
-from memcanvas.runtime import AgentRunResult, CostSummary, TaskState
+from memcanvas_eval.backends import MemCanvasBackend, ModularGraphBackend
+from memcanvas_eval.runtime import AgentRunResult, CostSummary, TaskState
 from memcanvas.workspace import MemCanvasWorkspace
+from memcanvas_eval.backends import FilesystemBackend, FlatGraphBackend
 
 from benchmarks.scicanvas import build_scaled_tasks, get_seed_tasks, materialize_task, verify_answer
 from experiments.run_eval import ALL_BACKENDS, run_benchmark

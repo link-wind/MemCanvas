@@ -68,7 +68,7 @@ def main(argv: list[str] | None = None) -> None:
         description="MemCanvas MCP Server (stdio JSON-RPC 2.0 for Claude Code / Cursor / Codex)."
     )
     parser.add_argument(
-        "--workspace",
+        "--workspace", "--workspace-dir",
         default=None,
         help=(
             "Path to the local MemCanvas workspace directory "

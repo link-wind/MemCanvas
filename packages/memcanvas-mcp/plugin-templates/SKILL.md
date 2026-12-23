@@ -11,7 +11,7 @@ Start with `memcanvas_compile(query="the current task")`. Omit `canvas_id` to au
 
 Set the MemCanvas checkout path in `mcp.json` and launch from the target project. The template uses `uv run --project` to keep the caller's working directory. Without `--workspace`, the server prefers a local `.memcanvas/`, then a bound workspace, then `~/.memcanvas/<repo-slug>` for a Git repo. Outside a project it falls back to `~/.memcanvas/default_workspace`.
 
-The default full profile exposes ten tools. For `--profile slim`, append `"--profile", "slim"` to the server's `args` after `memcanvas-mcp`. Slim exposes only compile, overview, mutate, expand and sync_drift. Use the full profile for initialization, packing, impact tracing, workspace rules and proposals.
+The default full profile exposes ten tools. For `--profile slim`, append `"--profile", "slim"` to the server's `args` after `memcanvas-mcp`. Slim exposes five tools including compile, overview, mutate, expand and sync_drift. Use the full profile for initialization, packing, impact tracing, workspace rules and proposals.
 
 ## Build a four-zone blueprint
 

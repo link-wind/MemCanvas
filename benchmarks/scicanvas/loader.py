@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from memcanvas.backends.filesystem_backend import FilesystemBackend
-from memcanvas.backends.flat_graph_backend import FlatGraphBackend
-from memcanvas.backends.memcanvas_backend import MemCanvasBackend
-from memcanvas.runtime.protocol import MemoryBackend
+from memcanvas_eval.backends.memcanvas_backend import MemCanvasBackend
+from memcanvas_eval.runtime.protocol import MemoryBackend
+from memcanvas_eval.backends.filesystem_backend import FilesystemBackend
+from memcanvas_eval.backends.flat_graph_backend import FlatGraphBackend
 
 from benchmarks.scicanvas.schema import SciCompositionTask
 

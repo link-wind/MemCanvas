@@ -11,19 +11,9 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from memcanvas.backends import (
-    AblationPolicy,
-    AMemBackend,
-    DenseRAGBackend,
-    FilesystemBackend,
-    FlatGraphBackend,
-    LongContextBackend,
-    MemCanvasBackend,
-    RAPTORBackend,
-)
-from memcanvas.backends.retrieval import BGE_MODEL, FastEmbedder, TextEmbedder
+from memcanvas_eval.backends import AblationPolicy, MemCanvasBackend
 from memcanvas.domain.models import CompiledContext, NodeRef
-from memcanvas.runtime import (
+from memcanvas_eval.runtime import (
     AgentRunResult,
     CostSummary,
     CostTracker,
@@ -35,6 +25,15 @@ from memcanvas.runtime import (
     ToolSpec,
 )
 from memcanvas.workspace import MemCanvasWorkspace
+from memcanvas_eval.backends import (
+    AMemBackend,
+    DenseRAGBackend,
+    FilesystemBackend,
+    FlatGraphBackend,
+    LongContextBackend,
+    RAPTORBackend,
+)
+from memcanvas_eval.backends.retrieval import BGE_MODEL, FastEmbedder, TextEmbedder
 from pydantic import BaseModel, Field
 
 from benchmarks.scicanvas.autonomous import AutonomousTask, TopicCorpus, build_four_hop_probe

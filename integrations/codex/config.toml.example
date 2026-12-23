@@ -1,0 +1,6 @@
+# Add to ~/.codex/config.toml or <repo>/.codex/config.toml
+# Or run: memcanvas install --target codex --scope project
+
+[mcp_servers.memcanvas]
+command = "memcanvas-mcp"
+args = ["--profile", "slim"]

@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 from memcanvas.domain.models import NodeRef
-from memcanvas.runtime import (
+from memcanvas_eval.runtime import (
     ChatMessage,
     CostTracker,
     LLMResponse,
@@ -20,7 +20,7 @@ from memcanvas.runtime import (
     TaskState,
     ToolSpec,
 )
-from memcanvas.runtime.gateway import ModelProfile
+from memcanvas_eval.runtime.gateway import ModelProfile
 
 pytest.importorskip("sklearn", reason="LongMemEval requires the research group")
 

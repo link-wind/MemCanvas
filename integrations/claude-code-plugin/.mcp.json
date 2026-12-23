@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "memcanvas": {
+      "command": "memcanvas-mcp",
+      "args": ["--profile", "slim"]
+    }
+  }
+}

@@ -10,7 +10,6 @@ from memcanvas.engine.canvas_engine import CanvasEngine
 from memcanvas.engine.composition import CompositionEngine
 from memcanvas.engine.consolidation import ConsolidationEngine
 from memcanvas.engine.scope import ScopeManager
-from memcanvas.storage.run_repo import RunRepository
 from memcanvas.storage.sqlite_store import SQLiteStore
 
 
@@ -26,7 +25,6 @@ class MemCanvasWorkspace:
         local_owner_id: str | None = None,
     ) -> None:
         self.store = SQLiteStore(db_path)
-        self.runs = RunRepository(self.store)
         self.scope = ScopeManager(
             self.store,
             allow_transitive_capsule_read=allow_transitive_capsule_read,

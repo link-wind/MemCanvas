@@ -13,10 +13,10 @@ from typing import Any
 
 import networkx as nx
 from memcanvas import CapsuleContract, ContractClaim, MemCanvasWorkspace
-from memcanvas.backends import FlatGraphBackend, MemCanvasBackend
+from memcanvas_eval.backends import MemCanvasBackend
 from memcanvas.domain.models import Capsule
 from memcanvas.engine.composition import estimate_tokens
-from memcanvas.runtime import (
+from memcanvas_eval.runtime import (
     AgentRunResult,
     ChatMessage,
     LLMProvider,
@@ -27,6 +27,7 @@ from memcanvas.runtime import (
     ToolResult,
     ToolSpec,
 )
+from memcanvas_eval.backends import FlatGraphBackend
 
 from experiments.autonomous_authoring import runtime
 from experiments.probe_budget import (

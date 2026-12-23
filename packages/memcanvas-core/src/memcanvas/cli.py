@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from memcanvas.cli_hooks import run_ambient, run_compile, run_extract, run_tidy
+from memcanvas.cli_install import install_integrations
 from memcanvas.domain.errors import MemCanvasError
 from memcanvas.engine.repo_sync import (
     analyze_canvas_drift,
@@ -120,6 +122,77 @@ def main(argv: list[str] | None = None) -> None:
     p_drift.add_argument("--canvas-id", default=None, help="Limit drift analysis to one canvas.")
     p_drift.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
 
+    p_compile = sub.add_parser("compile", help="Compile stratified auditable context for a query.")
+    p_compile.add_argument("path", nargs="?", default=".", help="Directory inside the project.")
+    p_compile.add_argument("--query", required=True, help="Task or question to compile memory for.")
+    p_compile.add_argument(
+        "--canvas-id", default=None, help="Optional canvas ID (auto-routes if omitted)."
+    )
+    p_compile.add_argument("--budget", type=int, default=2000, help="Token budget (default: 2000).")
+    p_compile.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
+    p_ambient = sub.add_parser(
+        "ambient", help="Recall bounded pre-turn project memory and drift alerts."
+    )
+    p_ambient.add_argument("path", nargs="?", default=".", help="Directory inside the project.")
+    p_ambient.add_argument(
+        "--prompt", default="", help="Prompt text to match against project memory."
+    )
+    p_ambient.add_argument("--canvas-id", default=None, help="Optional canvas ID.")
+    p_ambient.add_argument(
+        "--stdin-hook", action="store_true", help="Read JSON hook payload from stdin."
+    )
+    p_ambient.add_argument(
+        "--quiet", action="store_true", help="Exit 0 silently if no workspace or hits."
+    )
+    p_ambient.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
+    p_extract = sub.add_parser(
+        "extract", help="Deterministically capture safe decisions from a turn."
+    )
+    p_extract.add_argument("path", nargs="?", default=".", help="Directory inside the project.")
+    p_extract.add_argument("--prompt", default="", help="User prompt prose.")
+    p_extract.add_argument("--answer", default="", help="Final assistant answer prose.")
+    p_extract.add_argument("--canvas-id", default=None, help="Optional canvas ID.")
+    p_extract.add_argument("--run-id", default="cli_hook", help="Source run identifier.")
+    p_extract.add_argument(
+        "--stdin-hook", action="store_true", help="Read JSON hook payload from stdin."
+    )
+    p_extract.add_argument(
+        "--quiet", action="store_true", help="Exit 0 silently if no workspace or capture."
+    )
+    p_extract.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
+    p_tidy = sub.add_parser(
+        "tidy", help="Preview, apply, or undo bounded hash-anchored memory tidy."
+    )
+    p_tidy.add_argument("path", nargs="?", default=".", help="Directory inside the project.")
+    p_tidy.add_argument("--canvas-id", default=None, help="Optional canvas ID.")
+    p_tidy.add_argument(
+        "--apply", action="store_true", dest="apply_changes", help="Apply tidy operations."
+    )
+    p_tidy.add_argument(
+        "--undo", default=None, dest="undo_run_id", help="Undo a previous tidy run ID."
+    )
+    p_tidy.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
+    p_install = sub.add_parser(
+        "install", help="Install MemCanvas MCP + Skill into external Coding Agents."
+    )
+    p_install.add_argument(
+        "--target", choices=["claude", "codex", "cursor", "antigravity", "all"], required=True
+    )
+    p_install.add_argument("--scope", choices=["project", "user"], default="project")
+    p_install.add_argument("--profile", choices=["slim", "full"], default="slim")
+    p_install.add_argument("--path", default=".", help="Project root when --scope=project.")
+    p_install.add_argument(
+        "--server-command",
+        default=None,
+        dest="server_command",
+        help="Optional MCP executable (e.g. memcanvas-mcp or uvx).",
+    )
+    p_install.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "init":
@@ -132,6 +205,72 @@ def main(argv: list[str] | None = None) -> None:
                 write_gitignore=not args.no_gitignore,
             )
             _print_result(result, as_json=args.as_json)
+            return
+        if args.command == "install":
+            result = install_integrations(
+                args.target,
+                scope=args.scope,
+                root=args.path,
+                profile=args.profile,
+                command=args.server_command,
+            )
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return
+        if args.command == "compile":
+            result = run_compile(
+                args.path, query=args.query, canvas_id=args.canvas_id, budget=args.budget
+            )
+            if result is None:
+                raise SystemExit(1)
+            print(
+                json.dumps(result, ensure_ascii=False, indent=2)
+                if args.as_json
+                else result["rendered_context"]
+            )
+            return
+        if args.command == "ambient":
+            result = run_ambient(
+                args.path, prompt=args.prompt, canvas_id=args.canvas_id, stdin_hook=args.stdin_hook
+            )
+            if not result or not result["rendered_context"]:
+                if args.quiet:
+                    return
+                if result is None:
+                    raise SystemExit(1)
+            print(
+                json.dumps(result, ensure_ascii=False, indent=2)
+                if args.as_json
+                else result["rendered_context"]
+            )
+            return
+        if args.command == "extract":
+            result = run_extract(
+                args.path,
+                prompt=args.prompt,
+                answer=args.answer,
+                canvas_id=args.canvas_id,
+                run_id=args.run_id,
+                stdin_hook=args.stdin_hook,
+            )
+            if result is None:
+                if args.quiet:
+                    return
+                raise SystemExit(1)
+            if args.as_json:
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            elif result["captured"] or not args.quiet:
+                print(f"Captured {len(result['captured'])} memory item(s).")
+            return
+        if args.command == "tidy":
+            result = run_tidy(
+                args.path,
+                canvas_id=args.canvas_id,
+                apply_changes=args.apply_changes,
+                undo_run_id=args.undo_run_id,
+            )
+            if result is None:
+                raise SystemExit(1)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
             return
 
         ws_dir = find_project_workspace(args.path)
@@ -167,10 +306,7 @@ def main(argv: list[str] | None = None) -> None:
                 return
 
             target_ids = [args.canvas_id] if args.canvas_id else [c.id for c in canvases]
-            reports = [
-                analyze_canvas_drift(ws, ws_dir, "human", cid)
-                for cid in target_ids
-            ]
+            reports = [analyze_canvas_drift(ws, ws_dir, "human", cid) for cid in target_ids]
             _print_result(
                 {"workspace_dir": str(ws_dir), "reports": reports},
                 as_json=args.as_json,

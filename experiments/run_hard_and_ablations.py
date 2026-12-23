@@ -12,9 +12,8 @@ from pathlib import Path
 from statistics import mean
 from typing import Any
 
-from memcanvas.backends.retrieval import FastEmbedder, TextEmbedder
 from memcanvas.engine.composition import estimate_tokens
-from memcanvas.runtime import (
+from memcanvas_eval.runtime import (
     ChatMessage,
     CostTracker,
     LLMProvider,
@@ -24,6 +23,7 @@ from memcanvas.runtime import (
     ToolCall,
     ToolSpec,
 )
+from memcanvas_eval.backends.retrieval import FastEmbedder, TextEmbedder
 
 from benchmarks.scicanvas.autonomous import AutonomousTask
 from benchmarks.scicanvas.hard_tasks import build_hard_tasks

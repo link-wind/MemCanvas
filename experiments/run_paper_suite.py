@@ -9,10 +9,10 @@ across multiple model families and random seeds, exporting:
 
 Examples:
     # Instant zero-cost offline verification
-    uv run python -m experiments.run_paper_suite --mode dryrun --seeds 42 101 202
+    uv run --group research python -m experiments.run_paper_suite --mode dryrun --seeds 42 101 202
 
     # Multi-model live Magpie paper run (3 seeds × 2-3 model families)
-    uv run python -m experiments.run_paper_suite --mode live --provider magpie \
+    uv run --group research python -m experiments.run_paper_suite --mode live --provider magpie \
         --models workbuddy/deepseek-v4.1-flash codex/gpt-6-luna corecode/claude-haiku-5-5 \
         --seeds 42 101 202 --bg-scales 0 12 28 --include-rq2 --include-rq3 --concurrency 6
 """

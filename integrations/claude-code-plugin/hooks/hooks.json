@@ -1,0 +1,27 @@
+{
+  "description": "Zero-LLM deterministic pre-turn recall and post-turn safe memory capture for MemCanvas workspaces.",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "memcanvas ambient --stdin-hook --quiet",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "memcanvas extract --stdin-hook --quiet",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

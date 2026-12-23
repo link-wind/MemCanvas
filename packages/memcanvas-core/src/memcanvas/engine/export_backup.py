@@ -13,7 +13,7 @@ import unicodedata
 import zipfile
 import zlib
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -23,14 +23,15 @@ from typing import Any
 from memcanvas.domain.errors import InvalidReferenceError, PermissionDeniedError
 from memcanvas.domain.models import Node, NodeRef
 from memcanvas.engine.repo_sync import read_workspace_meta
+from memcanvas.storage.project_repo import allowed_triggers
 from memcanvas.workspace import MemCanvasWorkspace
 
 MAX_BACKUP_BYTES = 100 * 1024 * 1024
 MAX_BACKUP_ENTRIES = 2000
 
 _ROOT_FILES = {"backup_manifest.json", "memcanvas.db", "workspace.json", "MEMORY.md"}
-_DATA_DIRS = {"skills", "artifacts", "corpus"}
-_EXCLUDED = {"worktrees", "embedding_cache.sqlite3", "llm_cache"}
+_DATA_DIRS = {"skills", "artifacts", "corpus", "projects"}
+_EXCLUDED = {"worktrees", "checkouts", "embedding_cache.sqlite3", "llm_cache"}
 _SQLITE_HEADER = b"SQLite format 3\x00"
 _CORE_TABLES = {
     "canvases": {"id", "title", "working_rev", "latest_version"},
@@ -192,15 +193,11 @@ def _excluded(name: str) -> bool:
 
 
 def _is_regular(path: Path) -> bool:
-    try:
-        return stat.S_ISREG(path.lstat().st_mode)
-    except FileNotFoundError:
-        return False
+    return path.is_file() and not path.is_symlink()
 
 
 def _workspace_files(workspace_dir: Path) -> Iterator[Path]:
-    for name in ("workspace.json", "MEMORY.md"):
-        path = workspace_dir / name
+    for path in (workspace_dir / "workspace.json", workspace_dir / "MEMORY.md"):
         if _is_regular(path):
             yield path
     for directory in sorted(_DATA_DIRS):
@@ -215,33 +212,56 @@ def _workspace_files(workspace_dir: Path) -> Iterator[Path]:
                     yield path
 
 
-def create_workspace_backup_zip(workspace: MemCanvasWorkspace, workspace_dir: Path) -> bytes:
+def create_workspace_backup_zip(
+    workspace: MemCanvasWorkspace,
+    workspace_dir: Path,
+    *,
+    extra_databases: dict[str, Any] | None = None,
+) -> bytes:
     """Snapshot the live database and collect portable workspace files."""
     output = io.BytesIO()
+    extras = (
+        extra_databases
+        if extra_databases is not None
+        else (getattr(workspace, "extra_backup_databases", None) or {})
+    )
     with TemporaryDirectory(prefix="memcanvas-backup-") as temp:
         db_path = Path(temp) / "memcanvas.db"
         workspace.store.backup_to(db_path)
+        extra_paths = {name: Path(temp) / name for name in extras}
+        for name, store in extras.items():
+            store.backup_to(extra_paths[name])
         files = list(_workspace_files(workspace_dir))
         manifest = {
             "version": 1,
             "created_at": datetime.now(UTC).isoformat(),
             "workspace": workspace_dir.name,
-            "files": ["memcanvas.db", *(p.relative_to(workspace_dir).as_posix() for p in files)],
+            "files": [
+                "memcanvas.db",
+                *extra_paths,
+                *(p.relative_to(workspace_dir).as_posix() for p in files),
+            ],
         }
         with zipfile.ZipFile(output, mode="w", compression=zipfile.ZIP_DEFLATED) as archive:
             archive.writestr("backup_manifest.json", json.dumps(manifest, ensure_ascii=False))
             archive.write(db_path, "memcanvas.db")
+            for name, path in extra_paths.items():
+                archive.write(path, name)
             for path in files:
                 archive.write(path, path.relative_to(workspace_dir).as_posix())
     return output.getvalue()
 
 
 def _archive_members(
-    archive: zipfile.ZipFile, max_bytes: int, max_entries: int
+    archive: zipfile.ZipFile,
+    max_bytes: int,
+    max_entries: int,
+    extra_root_files: set[str] = frozenset(),
 ) -> list[tuple[zipfile.ZipInfo, PurePosixPath]]:
     entries = archive.infolist()
     if len(entries) > max_entries or sum(item.file_size for item in entries) > max_bytes:
         raise InvalidReferenceError("Workspace backup exceeds the ZIP entry or size limit.")
+    allowed_roots = _ROOT_FILES | extra_root_files
 
     paths: dict[str, bool] = {}
     directories: dict[str, PurePosixPath] = {}
@@ -274,7 +294,7 @@ def _archive_members(
         root = parts[0]
         if (
             root not in _DATA_DIRS
-            and (root not in _ROOT_FILES or len(parts) != 1 or is_dir)
+            and (root not in allowed_roots or len(parts) != 1 or is_dir)
             or root in _DATA_DIRS
             and len(parts) == 1
             and not is_dir
@@ -305,17 +325,25 @@ def _portable_path_key(path: PurePosixPath) -> str:
     return unicodedata.normalize("NFC", path.as_posix()).casefold()
 
 
-def _validate_database(path: Path) -> dict[str, int]:
+def _validate_database(
+    path: Path,
+    extra_allowed_triggers: dict[str, str] | None = None,
+    extra_allowed_views: dict[str, str] | None = None,
+) -> dict[str, int]:
     with path.open("rb") as stream:
         if stream.read(len(_SQLITE_HEADER)) != _SQLITE_HEADER:
             raise InvalidReferenceError("Workspace backup contains an invalid SQLite database.")
     with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as conn:
-        objects = conn.execute("SELECT name, type FROM sqlite_schema").fetchall()
-        tables = {name for name, kind in objects if kind == "table"}
-        if not _CORE_TABLES.keys() <= tables or any(
-            kind in {"trigger", "view"} for _, kind in objects
-        ):
+        objects = conn.execute("SELECT name, type, sql FROM sqlite_schema").fetchall()
+        tables = {name for name, kind, _ in objects if kind == "table"}
+        if not _CORE_TABLES.keys() <= tables:
             raise InvalidReferenceError("The SQLite file is not a MemCanvas database.")
+        triggers = {**(extra_allowed_triggers or {}), **dict(allowed_triggers())}
+        for name, kind, sql in objects:
+            if kind in ("trigger", "view"):
+                allowed = triggers if kind == "trigger" else (extra_allowed_views or {})
+                if allowed.get(name) != " ".join((sql or "").split()):
+                    raise InvalidReferenceError("The SQLite file is not a MemCanvas database.")
         for table, required_columns in _CORE_TABLES.items():
             columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
             if not required_columns <= columns:
@@ -336,15 +364,19 @@ def stage_workspace_backup(
     *,
     max_uncompressed_bytes: int = MAX_BACKUP_BYTES,
     max_entries: int = MAX_BACKUP_ENTRIES,
+    extra_allowed_triggers: dict[str, str] | None = None,
+    extra_allowed_views: dict[str, str] | None = None,
+    extra_root_validators: dict[str, Callable[[Path], None]] | None = None,
 ) -> Iterator[tuple[Path, dict[str, int]]]:
     """Extract and validate in isolation before allowing a workspace to adopt the files."""
     with TemporaryDirectory(prefix=".memcanvas-restore-", dir=staging_parent) as temp:
-        staging = Path(temp) / "workspace"
+        staging, count = Path(temp) / "workspace", 0
         staging.mkdir()
-        count = 0
         try:
             with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
-                members = _archive_members(archive, max_uncompressed_bytes, max_entries)
+                members = _archive_members(
+                    archive, max_uncompressed_bytes, max_entries, set(extra_root_validators or ())
+                )
                 for item, path in members:
                     destination = staging.joinpath(*path.parts)
                     if item.is_dir():
@@ -354,7 +386,12 @@ def stage_workspace_backup(
                     with archive.open(item) as source, destination.open("xb") as output:
                         shutil.copyfileobj(source, output)
                     count += 1
-            summary = _validate_database(staging / "memcanvas.db")
+            summary = _validate_database(
+                staging / "memcanvas.db", extra_allowed_triggers, extra_allowed_views
+            )
+            for name, validator in (extra_root_validators or {}).items():
+                if (staging / name).is_file():
+                    validator(staging / name)
             read_workspace_meta(staging)
         except (
             zipfile.BadZipFile,
@@ -376,14 +413,22 @@ def restore_workspace_backup_zip(
     *,
     max_uncompressed_bytes: int = MAX_BACKUP_BYTES,
     max_entries: int = MAX_BACKUP_ENTRIES,
+    extra_allowed_triggers: dict[str, str] | None = None,
+    extra_allowed_views: dict[str, str] | None = None,
+    extra_root_validators: dict[str, Callable[[Path], None]] | None = None,
 ) -> dict[str, Any]:
     """Restore into a new workspace directory with a single rename after validation."""
-    target = target_dir.absolute()
-    parent = target.parent
+    target, parent = target_dir.absolute(), target_dir.absolute().parent
     while not parent.exists():
         parent = parent.parent
     with stage_workspace_backup(
-        zip_bytes, parent, max_uncompressed_bytes=max_uncompressed_bytes, max_entries=max_entries
+        zip_bytes,
+        parent,
+        max_uncompressed_bytes=max_uncompressed_bytes,
+        max_entries=max_entries,
+        extra_allowed_triggers=extra_allowed_triggers,
+        extra_allowed_views=extra_allowed_views,
+        extra_root_validators=extra_root_validators,
     ) as (staging, summary):
         if target.exists() or target.is_symlink():
             raise InvalidReferenceError("Restore target already exists.")

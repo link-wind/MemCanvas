@@ -7,8 +7,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from memcanvas.backends import AblationPolicy, MemCanvasBackend
-from memcanvas.backends.retrieval import IndexingModel
+from memcanvas_eval.backends import AblationPolicy, MemCanvasBackend
 from memcanvas.domain.models import (
     CanvasSnapshot,
     Capsule,
@@ -19,7 +18,7 @@ from memcanvas.domain.models import (
     NodeRef,
 )
 from memcanvas.engine.composition import estimate_tokens
-from memcanvas.runtime import (
+from memcanvas_eval.runtime import (
     AgentRunResult,
     AgentRuntime,
     CostTracker,
@@ -30,8 +29,9 @@ from memcanvas.runtime import (
     ToolResult,
     ToolSpec,
 )
-from memcanvas.runtime.agent_runtime import _extract_json_object
+from memcanvas_eval.runtime.agent_runtime import _extract_json_object
 from memcanvas.workspace import MemCanvasWorkspace
+from memcanvas_eval.backends.retrieval import IndexingModel
 from pydantic import BaseModel, ValidationError
 
 from benchmarks.scicanvas.autonomous import AuthoringTopic, TopicCorpus

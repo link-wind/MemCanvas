@@ -12,20 +12,10 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
 
-from memcanvas.backends import (
-    AblationPolicy,
-    AMemBackend,
-    DenseRAGBackend,
-    FilesystemBackend,
-    FlatGraphBackend,
-    LongContextBackend,
-    MemCanvasBackend,
-    RAPTORBackend,
-)
-from memcanvas.backends.retrieval import TextEmbedder
+from memcanvas_eval.backends import AblationPolicy, MemCanvasBackend
 from memcanvas.domain.models import Capsule, CapsuleContract, DocChunk
 from memcanvas.engine.composition import extract_terms
-from memcanvas.runtime import (
+from memcanvas_eval.runtime import (
     AgentRunResult,
     ChatMessage,
     CostSummary,
@@ -35,8 +25,17 @@ from memcanvas.runtime import (
     ModelPricing,
     TaskState,
 )
-from memcanvas.runtime.agent_runtime import _extract_json_object
+from memcanvas_eval.runtime.agent_runtime import _extract_json_object
 from memcanvas.workspace import MemCanvasWorkspace
+from memcanvas_eval.backends import (
+    AMemBackend,
+    DenseRAGBackend,
+    FilesystemBackend,
+    FlatGraphBackend,
+    LongContextBackend,
+    RAPTORBackend,
+)
+from memcanvas_eval.backends.retrieval import TextEmbedder
 from pydantic import BaseModel
 from sklearn.feature_extraction.text import TfidfVectorizer
 

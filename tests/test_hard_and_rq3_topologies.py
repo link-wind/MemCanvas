@@ -10,7 +10,7 @@ import pytest
 from memcanvas import MemCanvasWorkspace
 from memcanvas.domain.models import NodeRef
 from memcanvas.engine.composition import CompositionEngine
-from memcanvas.runtime import AgentRunResult, CostSummary, LLMResponse
+from memcanvas_eval.runtime import AgentRunResult, CostSummary, LLMResponse
 
 from benchmarks.scicanvas.hard_tasks import build_hard_tasks
 from benchmarks.scicanvas.verifier import verify_answer

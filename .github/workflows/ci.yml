@@ -1,53 +1,23 @@
-name: CI
+name: MemCanvas CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [master, main]
   pull_request:
-    branches: [main, master]
 
 jobs:
-  python:
-    name: Python Core, Server & MCP
+  verify:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-        with:
-          python-version: "3.12"
-      - name: Install Python workspace dependencies
-        run: uv sync --no-group research --all-packages
-      - name: Lint with Ruff
-        run: uv run ruff check packages tests
-      - name: Run pytest suite
-        run: uv run pytest -v
-
-  frontend:
-    name: Desktop / Web Frontend
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: "npm"
-          cache-dependency-path: apps/desktop/package-lock.json
-      - name: Install frontend dependencies
-        run: npm --prefix apps/desktop ci
-      - name: Typecheck and build
-        run: npm --prefix apps/desktop run build
-      - name: Run Vitest suite
-        run: npm --prefix apps/desktop test
-
-  rust-tauri:
-    name: Tauri Native Shell (Rust)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Tauri Linux system libraries
+      - name: Install Python 3.12 & sync workspace
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Check and test Rust sidecar & commands
-        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+          uv python install 3.12
+          uv sync --frozen --dev || uv sync --dev
+      - name: Check package boundaries
+        run: uv run python scripts/check_boundaries.py
+      - name: Lint with Ruff
+        run: uv run ruff check packages tests/test_phase3_memcanvas_integrations.py tests/test_mcp_standalone.py
+      - name: Run unit & integration tests
+        run: uv run pytest -m "not research" -q

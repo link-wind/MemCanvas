@@ -31,6 +31,10 @@ class NotFoundError(MemCanvasError):
     code = "NOT_FOUND"
 
 
+class ConflictError(MemCanvasError):
+    code = "CONFLICT"
+
+
 class RevisionConflictError(MemCanvasError):
     code = "REVISION_CONFLICT"
 
@@ -96,3 +100,7 @@ class SnapshotInUseError(MemCanvasError):
 
 class ContractValidationError(MemCanvasError):
     code = "CONTRACT_VALIDATION_ERROR"
+
+
+class RunConflictError(MemCanvasError):
+    code = "RUN_CONFLICT"

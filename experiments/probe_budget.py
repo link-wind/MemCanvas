@@ -9,7 +9,7 @@ from contextlib import closing
 from math import isfinite
 from pathlib import Path
 
-from memcanvas.runtime import (
+from memcanvas_eval.runtime import (
     ChatMessage,
     CostTracker,
     LLMResponse,

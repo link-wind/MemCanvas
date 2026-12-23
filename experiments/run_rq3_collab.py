@@ -21,8 +21,8 @@ from pathlib import Path
 from typing import Any
 
 from memcanvas import CapsuleContract, ContractClaim, MemCanvasWorkspace
-from memcanvas.backends import FlatGraphBackend, MemCanvasBackend
-from memcanvas.runtime import (
+from memcanvas_eval.backends import MemCanvasBackend
+from memcanvas_eval.runtime import (
     AgentRuntime,
     ChatMessage,
     LLMProvider,
@@ -31,6 +31,7 @@ from memcanvas.runtime import (
     TaskState,
     ToolSpec,
 )
+from memcanvas_eval.backends import FlatGraphBackend
 from pydantic import BaseModel
 
 from experiments.run_eval import _load_gateway

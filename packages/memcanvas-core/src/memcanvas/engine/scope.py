@@ -9,6 +9,7 @@ from contextvars import ContextVar
 
 from memcanvas.domain.errors import PermissionDeniedError
 from memcanvas.domain.models import ScopeGrant, ScopeRole
+from memcanvas.storage.project_repo import current_project, ownership
 from memcanvas.storage.sqlite_store import SQLiteStore
 
 _ROLE_RANK: dict[ScopeRole, int] = {
@@ -51,6 +52,8 @@ class ScopeManager:
         )
 
     def has_role(self, agent_id: str, canvas_id: str, required_role: ScopeRole) -> bool:
+        if (pid := current_project.get()) and ownership(self._store._conn, canvas_id) != pid:
+            return False
         if self._is_local_owner(agent_id):
             return True
         actual = self._store.get_scope_role(agent_id, canvas_id)

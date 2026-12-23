@@ -8,7 +8,7 @@ import urllib.request
 from dataclasses import replace
 
 import pytest
-from memcanvas.runtime import ChatMessage, CostTracker, LLMResponse, ModelPricing, TaskState
+from memcanvas_eval.runtime import ChatMessage, CostTracker, LLMResponse, ModelPricing, TaskState
 from memcanvas.workspace import MemCanvasWorkspace
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject

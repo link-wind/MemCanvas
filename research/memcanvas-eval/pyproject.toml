@@ -1,0 +1,19 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "memcanvas-eval"
+version = "0.3.0"
+description = "Optional comparison backends for MemCanvas research"
+requires-python = ">=3.12"
+dependencies = [
+    "memcanvas-core",
+    "fastembed>=0.7,<1",
+    "numpy>=1.26,<3",
+    "scikit-learn>=1.6,<2",
+    "umap-learn>=0.5.7,<0.6",
+]
+
+[project.entry-points."memcanvas.embedders"]
+local = "memcanvas_eval.embeddings:FastEmbedder"

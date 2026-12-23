@@ -13,7 +13,7 @@ from memcanvas.domain.models import (
     ContractClaim,
     ContractConstraint,
 )
-from memcanvas.runtime.toolsets import run_epistemic_lint
+from memcanvas.engine.lint import run_epistemic_lint
 from memcanvas.workspace import MemCanvasWorkspace
 
 
@@ -349,9 +349,10 @@ def test_l3_narrow_semantic_review_is_opt_in_and_graceful() -> None:
         assert not any(f.tier == "L3" for f in fallback)
 
 
+@pytest.mark.research
 def test_memcanvas_backend_enable_contracts_ablation_toggle() -> None:
-    from memcanvas.backends.memcanvas_backend import MemCanvasBackend
-    from memcanvas.runtime.protocol import TaskState
+    from memcanvas_eval.backends.memcanvas_backend import MemCanvasBackend
+    from memcanvas_eval.runtime.protocol import TaskState
 
     with MemCanvasWorkspace(":memory:") as ws:
         ws.canvas.create_canvas("a1", "DB", canvas_id="db")

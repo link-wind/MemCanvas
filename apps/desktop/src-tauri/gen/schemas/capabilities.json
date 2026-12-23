@@ -1,1 +1,0 @@
-{"default":{"identifier":"default","description":"Minimal permissions for MemCanvas desktop workspace picker and window controls","local":true,"windows":["main"],"permissions":["core:default","core:window:allow-start-dragging","dialog:default"]}}
