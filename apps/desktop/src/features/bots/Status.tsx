@@ -1,6 +1,11 @@
 import { CheckCircle2, CircleDashed, CircleHelp, CirclePause, CircleX, LoaderCircle } from "lucide-react";
 export function statusName(status: string, zh: boolean) {
   const names: Record<string, string> = {
+    working: "进行中",
+    waiting: "等待中",
+    needs_you: "待你处理",
+    done: "已完成",
+    canceled: "已取消",
     draft: "草案中",
     needs_revision: "待修订",
     ready: "计划中",
@@ -19,20 +24,28 @@ export function statusName(status: string, zh: boolean) {
     decision: "待决策",
     awaiting_verification: "待验收",
   };
-  return zh ? (names[status] ?? status) : status === "awaiting_verification" ? "Awaiting review" : status;
+  const en: Record<string, string> = {
+    working: "Working",
+    waiting: "Waiting",
+    needs_you: "Needs you",
+    done: "Done",
+    canceled: "Canceled",
+    awaiting_verification: "Awaiting review",
+  };
+  return zh ? (names[status] ?? status) : (en[status] ?? status);
 }
 
 export function Status({ status, zh }: { status: string; zh: boolean }) {
   const Icon =
-    status === "completed" || status === "verified"
+    status === "completed" || status === "verified" || status === "done"
       ? CheckCircle2
-      : status === "running" || status === "claiming"
+      : status === "running" || status === "claiming" || status === "working"
         ? LoaderCircle
-        : ["question", "approval", "decision", "awaiting_verification", "uncertain"].includes(status)
+        : ["needs_you", "question", "approval", "decision", "awaiting_verification", "uncertain"].includes(status)
           ? CircleHelp
           : status === "paused"
             ? CirclePause
-            : ["ready", "draft", "needs_revision", "pending"].includes(status)
+            : ["waiting", "ready", "draft", "needs_revision", "pending"].includes(status)
               ? CircleDashed
               : CircleX;
   return <Icon role="img" aria-label={statusName(status, zh)} className={"desk-state " + status} />;

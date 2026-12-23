@@ -13,6 +13,7 @@ import { isCanvasReadOnly, useCanvasStore } from "../../stores/useCanvasStore";
 import { codingRunOptions } from "../../stores/useInspectorStore";
 import { useModalStore } from "../../stores/useModalStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
+import { HostMcpNotice } from "../chat/HostMcpNotice";
 import { ComposerTrayStack } from "../chat/ComposerTrayStack";
 import type { ModelChoice } from "../chat/composer/ModelEffortSwitcher";
 import { ComposerCard } from "../chat/composer/ComposerCard";
@@ -93,7 +94,8 @@ export function ThreadComposer({
   const adapter = codingAgents.find((a) => a.id === executor);
   const options = codingRunOptions(adapter, transport, requested);
   const git = !!repoStatus?.is_git_repo;
-  const permissions = git
+  const boundFolder = !!repoStatus?.bound && !!repoStatus?.repo_root;
+  const permissions = (git || boundFolder)
     ? options.permissions
     : options.permissions.filter((p) => p === "read-only");
   const permission = permissions.includes(requested) ? requested : permissions[0];
@@ -272,6 +274,7 @@ export function ThreadComposer({
 
   return (
     <>
+      <HostMcpNotice key={session.id} id={session.id} runId={runId} zh={zh} />
       <ComposerTrayStack held={held} sessionId={session.id} zh={zh} />
       <ComposerCard
         key={session.id}

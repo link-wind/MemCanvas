@@ -14,7 +14,13 @@ from memcanvas.domain.models import (
     utc_now,
 )
 from memcanvas.storage.project_repo import migrate_projects
-from memcanvas.storage.schema import AGENT_COLUMN_MIGRATIONS, FORGOTTEN_MEMORY_SQL, SCHEMA_SQL
+from memcanvas.storage.schema import (
+    AGENT_COLUMN_MIGRATIONS,
+    BOT_SUGGESTIONS_SQL,
+    FORGOTTEN_MEMORY_SQL,
+    MEMORY_GOVERNANCE_SQL,
+    SCHEMA_SQL,
+)
 
 EventSubscriber = Callable[[EventRecord], None]
 
@@ -134,7 +140,9 @@ class SQLiteConnection:
         try:
             with self.transaction():
                 self._ensure_schema_migrations()
-                for statement in FORGOTTEN_MEMORY_SQL:
+                for statement in (
+                    FORGOTTEN_MEMORY_SQL + BOT_SUGGESTIONS_SQL + MEMORY_GOVERNANCE_SQL
+                ):
                     self._conn.execute(statement)
                 migrate_projects(self._conn, self.db_path)
         finally:

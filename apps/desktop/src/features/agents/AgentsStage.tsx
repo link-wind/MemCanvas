@@ -16,6 +16,8 @@ import { Button, IconButton } from "../../components/ui";
 import { useAgentThreadsStore, type ThreadRun } from "../../stores/useAgentThreadsStore";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
+import { RideAlongBadge } from "../chat/RideAlongBadge";
+import { BotOfferCard, stripBotOffer } from "../bots/BotOfferCard";
 import { PendingMessage } from "../chat/PendingMessage";
 import { InboxPrompt } from "./InboxPrompt";
 import { MarkdownView } from "../inspector/MarkdownView";
@@ -194,12 +196,17 @@ export function AgentsStage({
           <div data-thread={session.id} ref={scroll} className="min-h-0 flex-1 overflow-auto">
             <div className="chat-column space-y-6 py-5">
               {runs.map((r) => {
-                const text = r.result?.final_answer || r.record?.final_answer || r.streamingText;
+                const deltas = r.result?.coding_summary?.ride_along ?? r.result?.cost?.coding_summary?.ride_along ??
+                  r.record?.cost?.coding_summary?.ride_along;
+                const offer = r.result?.coding_summary?.bot_offer ?? r.result?.cost?.coding_summary?.bot_offer ??
+                  r.record?.cost?.coding_summary?.bot_offer;
+                const text = stripBotOffer(r.result?.final_answer || r.record?.final_answer || r.streamingText || "", offer);
                 return (
                   <article key={r.id} data-run-status={r.status} className="space-y-3">
                     <RunPrompt run={r} task={task}
                       rewind={!peek && !activeRunId && r.status !== "running" && (!task || task.kind === "session")
                         && !r.record?.follow_up_of_attempt_id && !r.record?.artifacts?.coordination_attempt_id} zh={zh} sessionId={sessionId} />
+                    {!!deltas?.length && <RideAlongBadge entries={deltas} zh={zh} />}
                     <MemoryReceiptRow rowId={r.id} hits={r.record?.memory_hits ?? r.memoryHits} zh={zh} />
                     {followUps(r).map((input) => (
                       <Message key={input.id} message={input} zh={zh} sessionId={sessionId} />
@@ -218,6 +225,7 @@ export function AgentsStage({
                           nodes={nodes} onFocusNode={(id) => focusCanvasNode(id, session.canvas_id)} />
                       </Message>
                     )}
+                    {offer && <BotOfferCard offer={offer} canvasId={session.canvas_id} runId={r.id} zh={zh} />}
                     <MemoryUpdatedRow runId={r.id} canvasId={session.canvas_id} zh={zh}
                       updates={r.result?.coding_summary?.memory_updates ?? r.record?.cost?.coding_summary?.memory_updates} />
                     <InlineTurnDiff

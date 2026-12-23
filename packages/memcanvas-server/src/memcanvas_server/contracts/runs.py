@@ -2,6 +2,7 @@
 
 from typing import Any, Literal, NotRequired, TypedDict
 
+from ..coding.bot_offers import BotOffer
 from .sessions import (
     AgentQuestionItem,
     AgentRunDetailSpansItem,
@@ -78,7 +79,14 @@ class CodingSummaryDriftReport(TypedDict):
     error: str
 
 
+class RideAlongEntry(TypedDict):
+    kind: Literal["memory_updated", "code_drift", "handoff", "mcp_changed"]
+    summary: str
+
+
 class CodingSummary(TypedDict):
+    ride_along: NotRequired[list[RideAlongEntry]]
+    bot_offer: NotRequired[BotOffer]
     memory_updates: NotRequired[list[AutoMemoryUpdate]]
     reasoning_text: NotRequired[str]
     reasoning_duration_ms: NotRequired[int | None]

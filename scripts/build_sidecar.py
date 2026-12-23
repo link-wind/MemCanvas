@@ -96,7 +96,7 @@ def _smoke_test_mcp(binary: Path, directory: Path, env: dict[str, str]) -> None:
             [
                 str(binary),
                 "--mcp",
-                "--workspace",
+                "--workspace-dir",
                 str(directory / "workspace"),
             ],
             input=requests,

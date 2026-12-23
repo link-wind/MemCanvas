@@ -15,7 +15,8 @@ from ..attachments import acp_prompt_blocks
 from ..context_usage import acp_context_usage, acp_prompt_usage
 from ..driver import PermissionMode
 from ..events import NormalizedStreamEvent, _object, _text
-from .acp_options import effort_change, model_change
+from ..host_mcp_wire import acp_servers
+from .acp_options import antigravity_host_meta, effort_change, mode_change, model_change
 
 
 class _SessionCancelled(Exception):
@@ -110,6 +111,7 @@ async def run_acp_session(
     permission_mode: PermissionMode,
     cancel_event: asyncio.Event,
     resume_session_id: str | None = None,
+    host_mcp=None,
     model: str | None = None,
     reasoning_effort: str | None = None,
     interactions=None,
@@ -139,9 +141,14 @@ async def run_acp_session(
         await _wait_for_io(_write(writer, **message), cancelled)
 
     session_id = None
+    init_result: dict[str, Any] = {}
     config_options = []
+    pending_mode = None
+    auto_denied: list[str] = []
+    denied_notes: dict[str, str] = {}
+    text_after_denial = True
     request_id, method = 1, "initialize"
-    session_params = {"cwd": str(workdir), "mcpServers": []}
+    session_params = {"cwd": str(workdir), "mcpServers": acp_servers(host_mcp) if host_mcp else []}
     try:
         await send(
             id=request_id,
@@ -179,20 +186,32 @@ async def run_acp_session(
                         and incoming_method == "session/update"
                         and (event := _update_event(params))
                     ):
+                        if event.kind == "delta" and event.text.strip():
+                            text_after_denial = True
+                        elif (
+                            event.kind == "tool_completed"
+                            and not event.ok
+                            and not event.output
+                            and event.call_id in denied_notes
+                        ):
+                            event = event.model_copy(
+                                update={"output": denied_notes.pop(event.call_id)}
+                            )
                         yield event
                 elif incoming_method == "session/request_permission":
                     mode = permission_mode
+                    user_declined = False
                     if (
                         method != "session/prompt"
                         or params.get("sessionId", session_id) != session_id
                     ):
                         mode = "read-only"
+                    tool = _object(params.get("toolCall"))
                     if (
                         mode == "ask"
                         and interactions
                         and interactions.active.capabilities.approvals
                     ):
-                        tool = _object(params.get("toolCall"))
                         if tool and _permission_outcome(params, "auto")["outcome"] == "selected":
                             decision = await _wait_for_io(
                                 interactions.approval_decision(
@@ -204,9 +223,24 @@ async def run_acp_session(
                                 cancelled,
                             )
                             mode = "auto" if decision.approved else "read-only"
+                            user_declined = not decision.approved
                     outcome = _permission_outcome(params, mode)
                     await send(id=message["id"], result={"outcome": outcome})
                     if mode != "auto":
+                        label = str(
+                            tool.get("title") or tool.get("name") or tool.get("kind") or "tool"
+                        ).strip()
+                        call_id = str(tool.get("toolCallId") or "")
+                        if user_declined:
+                            if call_id:
+                                denied_notes[call_id] = "用户拒绝了此次工具权限请求。"
+                        else:
+                            auto_denied.append(label)
+                            text_after_denial = False
+                            if call_id:
+                                denied_notes[call_id] = (
+                                    "只读模式已拦截此权限请求（切换为「询问」或「自动」以允许执行）。"
+                                )
                         yield NormalizedStreamEvent(
                             kind="reasoning", text="Denied a headless ACP permission request.\n"
                         )
@@ -236,7 +270,15 @@ async def run_acp_session(
             if method == "session/prompt":
                 if event := acp_prompt_usage(_object(message.get("result"))):
                     yield event
+                if auto_denied and not text_after_denial:
+                    names = "、".join(dict.fromkeys(auto_denied))[:160]
+                    raise InvalidReferenceError(
+                        f"只读模式拦截了工具权限请求（{names}），Agent 提前终止而未完成回复。"
+                        "请点击左下角权限按钮切换为「询问」或「自动」后重试。"
+                    )
                 return
+            if method == "initialize":
+                init_result = _object(message.get("result"))
             if method == "initialize" and resume_session_id:
                 request_id, method = 2, "session/load"
                 await send(
@@ -246,7 +288,11 @@ async def run_acp_session(
                 )
             elif method == "initialize" or error is not None:
                 request_id, method = 3, "session/new"
-                await send(id=request_id, method=method, params=session_params)
+                host_meta = antigravity_host_meta(init_result)
+                new_params = (
+                    {**session_params, "_meta": host_meta} if host_meta else session_params
+                )
+                await send(id=request_id, method=method, params=new_params)
             else:
                 result = _object(message.get("result"))
                 config_options = result.get("configOptions", config_options)
@@ -260,11 +306,14 @@ async def run_acp_session(
                     if not isinstance(session_id, str) or not session_id:
                         raise InvalidReferenceError(f"ACP {method} did not return a session ID.")
                     yield NormalizedStreamEvent(kind="session", session_id=session_id)
+                    pending_mode = mode_change(result, permission_mode)
                     change = model_change(result, model, reasoning_effort)
                 # Switching models can replace the entire set of effort choices.
                 if not change:
                     change = effort_change(config_options, reasoning_effort)
                     reasoning_effort = None
+                if not change and pending_mode:
+                    change, pending_mode = pending_mode, None
                 request_id += 1
                 if change:
                     method, params = change

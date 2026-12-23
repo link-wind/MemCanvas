@@ -2,12 +2,22 @@
 
 from typing import Any, Literal, NotRequired, TypedDict
 
+from ..coding.bot_offers import BotOffer
+from ..coding.bot_templates import TemplateKey
+from ..orchestration.work_items import EventVisibility, WorkState
 from .artifacts import MemoryReceipt
-from .runs import AutoMemoryUpdate, ChangedFileStat, MemoryHit
+from .runs import AutoMemoryUpdate, ChangedFileStat, MemoryHit, RideAlongEntry
 from .sessions import AgentInboxItem, AgentTraceToolCall
 
 
 class WorkbenchBot(TypedDict):
+    template_key: NotRequired[TemplateKey | None]
+    soul_markdown: NotRequired[str]
+    safety_boundaries: NotRequired[list[str]]
+    default_skills: NotRequired[list[str]]
+    last_patrol_at: NotRequired[str | None]
+    look_around_focus: NotRequired[str]
+    look_around_enabled: NotRequired[bool]
     default_agent: NotRequired[str | None]
     default_model: NotRequired[str | None]
     default_effort: NotRequired[str | None]
@@ -43,6 +53,7 @@ class BotTask(TypedDict):
     bot_id: str
     title: str
     status: str
+    work_state: NotRequired[WorkState]
     kind: Literal["session", "plan", "task"]
     source_id: str
     task_id: NotRequired[str]
@@ -58,6 +69,8 @@ class BotTask(TypedDict):
 
 
 class BotEvent(TypedDict):
+    ride_along: NotRequired[list[RideAlongEntry]]
+    bot_offer: NotRequired[BotOffer]
     reasoning_text: NotRequired[str | None]
     reasoning_duration_ms: NotRequired[int | None]
     tool_calls: NotRequired[list[AgentTraceToolCall]]
@@ -78,6 +91,7 @@ class BotEvent(TypedDict):
     message_type: NotRequired[str | None]
     event_id: NotRequired[str | None]
     event_cursor: NotRequired[int | None]
+    visibility: NotRequired[EventVisibility]
     payload: NotRequired[dict[str, Any]]
 
 

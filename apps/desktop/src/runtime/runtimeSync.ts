@@ -70,7 +70,9 @@ export class RuntimeSync {
     };
   }
 
+  onMcp(id: string, listener: Listener) { return this.subscribe("mcp:" + id, listener); }
   onHome(canvas: string, listener: Listener) { return this.subscribe("home:" + canvas, listener); }
+  onBot(canvas: string, listener: Listener) { return this.subscribe("bot:" + canvas, listener); }
   onTask(id: string, listener: Listener) { return this.subscribe("task:" + id, listener); }
 
   private invalidate(prefix: string, id?: string | null) {
@@ -102,7 +104,9 @@ export class RuntimeSync {
     }
     if (kind === "sync.reset") {
       this.reset(rev ?? 0);
+      this.invalidate("mcp:");
       this.homeChanged();
+      this.invalidate("bot:");
       this.taskChanged();
       return true;
     }
@@ -112,6 +116,13 @@ export class RuntimeSync {
       if (canvas) this.revisions.set(canvas, rev);
       else this.globalRev = rev;
     }
+    if (kind === "mcp.updated") {
+      const ids = event.payload?.affected_session_ids;
+      if (Array.isArray(ids)) for (const id of ids) {
+        if (typeof id === "string" && id) this.invalidate("mcp:", id);
+      }
+    }
+    if (kind === "bot.updated") this.invalidate("bot:", canvas);
     if (["task.updated", "bot.updated", "session.updated", "memory.candidate_reviewed"].includes(kind)
         || kind.startsWith("agent.run.")) this.homeChanged(canvas);
     if (typeof event.payload?.task_id === "string" &&

@@ -1,3 +1,6 @@
+import { SuggestionsCard } from "./SuggestionsCard";
+import { RideAlongBadge } from "../chat/RideAlongBadge";
+import { BotOfferCard, stripBotOffer } from "../bots/BotOfferCard";
 import { PendingMessage } from "../chat/PendingMessage";
 import { MemoryUpdatedRow } from "../chat/MemoryUpdatedRow";
 import { useRef } from "react";
@@ -91,7 +94,7 @@ export function Timeline({
       {!delivery && !inlineGoal && !rows.length && !tasks.length && !inbox.length && (
         <div className="desk-welcome">
           <h1>{zh ? "想让这个项目完成什么？" : "What should this project accomplish?"}</h1>
-          <p>
+          <p className="[overflow-wrap:anywhere]">
             {bot.role ||
               (zh
                 ? "给我一个目标，或从项目结构里选择要分工的模块。"
@@ -105,6 +108,7 @@ export function Timeline({
             <ArrowUpRight />
             {zh ? "查看项目结构" : "Project structure"}
           </button>
+          <SuggestionsCard zh={zh} welcome />
         </div>
       )}
       {tasks.length > 0 && (
@@ -163,6 +167,7 @@ export function Timeline({
           );
         }
         const run = runsById[r.id];
+        const answer = stripBotOffer(r.summary, r.bot_offer);
         const source = sessionsById[r.session_id];
         return (
           <article key={r.id} tabIndex={-1} data-run={r.id}>
@@ -171,7 +176,7 @@ export function Timeline({
                 summary={`#${task.number} ${task.title} · ${statusName(r.status, zh)}`}
                 icon={<Status status={r.status} zh={zh} />}
               >
-                <p>{r.summary.slice(-480)}</p>
+                <p>{answer.slice(-480)}</p>
                 <button className="chat-secondary" onClick={() => onTask(task)}>
                   {task.title}
                 </button>
@@ -193,6 +198,7 @@ export function Timeline({
                 {followUps(run).map((input) => (
                   <Message key={input.id} message={input} sessionId={sessionId} zh={zh} />
                 ))}
+                {!!r.ride_along?.length && <RideAlongBadge entries={r.ride_along} zh={zh} />}
                 <MemoryReceiptRow rowId={r.id} hits={r.memory_hits} zh={zh} />
                 <TurnWorkingStatus
                   runId={r.id}
@@ -204,9 +210,9 @@ export function Timeline({
                   finishedAt={r.finished_at}
                   zh={zh}
                 />
-                {r.summary && (
+                {answer && (
                   <Message
-                    message={{ id: r.id + ":answer", text: r.summary }}
+                    message={{ id: r.id + ":answer", text: answer }}
                     runId={r.status !== "running" ? r.id : undefined}
                     latest={r === latest}
                     time={r.finished_at ?? undefined}
@@ -215,7 +221,7 @@ export function Timeline({
                   >
                     <MarkdownView
                       streaming={r.status === "running"}
-                      content={r.summary}
+                      content={answer}
                       nodes={nodes ?? []}
                       onFocusNode={(id) => focusCanvasNode(id, bot.canvas_id)}
                     />
@@ -230,6 +236,7 @@ export function Timeline({
                 )}
               </>
             )}
+            {r.bot_offer && <BotOfferCard offer={r.bot_offer} canvasId={bot.canvas_id} runId={r.id} zh={zh} />}
             <InlineTurnDiff files={r.changed_file_stats} runId={r.id} sessionId={sessionId} zh={zh} />
             {run?.gap && (
               <small>{zh ? "部分输出已超出回放范围" : "Some output is no longer available."}</small>

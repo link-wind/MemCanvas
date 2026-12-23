@@ -6,14 +6,16 @@ export function describeTool(call: AgentTraceToolCall, root?: string | null) {
   const args = nested && typeof nested === "object" ? { ...raw, ...nested as Record<string, unknown> } : raw;
   const name = String(raw.tool || call.name);
   const id = name.toLowerCase().replace(/^codex\./, "").replaceAll("_", "");
-  const kind = /^(read|readfile|fileread|viewimage|imageview)$/.test(id) ? "read"
-    : /^(edit|write|filechange|filewrite|writefile|multiedit|applypatch)$/.test(id) ? "edit"
-    : /^(bash|command|shell|commandexecution|execcommand)$/.test(id) ? "command"
-    : /^(grep|glob|search|ripgrep)$/.test(id) ? "search" : id === "websearch" ? "web" : "other";
-  const paths = (Array.isArray(args.paths) ? args.paths : [args.file_path ?? args.path ?? args.filename])
+  const paths = (Array.isArray(args.paths) ? args.paths : [args.file_path ?? args.path ?? args.Path ?? args.FilePath ?? args.AbsolutePath ?? args.filename])
     .filter((p): p is string => typeof p === "string" && !!p)
     .map(p => root && p.startsWith(root + "/") ? p.slice(root.length + 1) : p.replace(/^\.\//, ""));
-  const command = String(args.command ?? args.cmd ?? args.query ?? args.pattern ?? "");
+  const command = String(args.command ?? args.CommandLine ?? args.command_line ?? args.commandLine ?? args.cmd ?? args.query ?? args.pattern ?? "");
+  const isCommandArg = Boolean(args.command ?? args.CommandLine ?? args.command_line ?? args.commandLine ?? args.cmd);
+  const kind = /^(read|readfile|fileread|viewfile|viewimage|imageview)$/.test(id) || (paths.length > 0 && /^File\s+/i.test(name)) ? "read"
+    : /^(edit|write|filechange|filewrite|writefile|editfile|multiedit|applypatch)$/.test(id) ? "edit"
+    : /^(bash|command|shell|execute|runcommand|commandexecution|execcommand)$/.test(id) || isCommandArg ? "command"
+    : /^(grep|glob|search|grepsearch|findbyname|ripgrep)$/.test(id) ? "search"
+    : id === "websearch" || id === "searchweb" || /\bon Web$/i.test(name) ? "web" : "other";
   const output = call.summary?.output ?? call.error ?? call.summary;
   const attachment = typeof args.attachment_id === "string" ? args.attachment_id : undefined;
   return { name, kind, paths, command, attachment,

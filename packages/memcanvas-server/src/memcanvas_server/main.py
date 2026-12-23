@@ -123,6 +123,14 @@ class HandshakeServer(uvicorn.Server):
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["--mcp-stdio"]:
+        from memcanvas_server.coding.host_mcp_wire import exec_stdio
+
+        return exec_stdio(sys.argv[2])
+    if sys.argv[1:2] == ["--mcp"]:
+        from memcanvas_mcp.cli import main as mcp_main
+
+        return mcp_main(sys.argv[2:])
     parser = argparse.ArgumentParser(description="MemCanvas FastAPI local server / Tauri sidecar.")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765, help="Use 0 for OS-assigned free port.")

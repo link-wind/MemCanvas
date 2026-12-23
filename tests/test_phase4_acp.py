@@ -94,10 +94,10 @@ def receive():
 def send(**message):
     print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
 
-def update(kind, **update):
+def update(event_kind, **fields):
     send(method="session/update", params={
         "sessionId": session,
-        "update": {"sessionUpdate": kind, **update},
+        "update": {"sessionUpdate": event_kind, **fields},
     })
 
 req = receive()
@@ -112,7 +112,12 @@ assert req["params"] == {
 }
 print("ACP server starting", flush=True)
 send(id=987, result={"protocolVersion": 999})
-send(id=1, result={"protocolVersion": 1})
+init_result = {"protocolVersion": 1}
+if scenario in {"modes-new", "modes-load"}:
+    init_result["agentCapabilities"] = {
+        "_meta": {"antigravity": {"systemPrompt": {"append": True}}}
+    }
+send(id=1, result=init_result)
 
 req = receive()
 params = {"cwd": str(Path.cwd()), "mcpServers": []}
@@ -121,7 +126,7 @@ if scenario in {"auth-load", "auth-new"}:
     assert req["method"] == ("session/load" if scenario == "auth-load" else "session/new")
     send(id=req["id"], error={"code": -32000, "message": "Login needed"})
     time.sleep(60)
-if scenario in {"resume", "resume-fallback", "resume-with-result"}:
+if scenario in {"resume", "resume-fallback", "resume-with-result", "modes-load"}:
     assert (req["method"], req["id"]) == ("session/load", 2)
     assert req["params"] == {"sessionId": "previous-session", **params}
     if scenario == "resume-fallback":
@@ -130,38 +135,74 @@ if scenario in {"resume", "resume-fallback", "resume-with-result"}:
     elif scenario == "resume-with-result":
         session = "loaded-session"
         send(id=2, result={"sessionId": session})
+    elif scenario == "modes-load":
+        session = "previous-session"
+        send(id=2, result={
+            "sessionId": session,
+            "modes": {
+                "currentModeId": "plan",
+                "availableModes": [{"id": "default"}, {"id": "auto"}, {"id": "plan"}],
+            },
+        })
+        req = receive()
+        assert req["method"] == "session/set_mode"
+        assert req["params"] == {"sessionId": session, "modeId": "auto"}
+        send(id=req["id"], result={})
     else:
         session = "previous-session"
         send(id=2, result=None)
 if session == "new-session":
-    assert (req["method"], req["id"], req["params"]) == ("session/new", 3, params)
-    if scenario in {"config", "fallback"}:
-        if scenario == "config":
-            send(id=3, result=dict(sessionId=session, configOptions=[
-                dict(id="model",currentValue="other",options=[dict(options=[
-                    dict(value="family:low"),dict(value="family:high")])]),
-                dict(id="thought_level",currentValue="low",options=["low"])]))
+    if scenario == "modes-new":
+        assert req["method"] == "session/new" and req["id"] == 3
+        host_append = req["params"]["_meta"]["antigravity"]["systemPrompt"]["append"]
+        assert "NEVER call run_command" in host_append
+        send(id=3, result={
+            "sessionId": session,
+            "modes": {
+                "currentModeId": "default",
+                "availableModes": [{"id": "default"}, {"id": "auto"}, {"id": "plan"}],
+            },
+        })
+        req = receive()
+        assert req["method"] == "session/set_mode"
+        assert req["params"] == {"sessionId": session, "modeId": "plan"}
+        send(id=req["id"], result={})
+    elif scenario == "new-folder":
+        assert req["method"] == "session/new" and req["id"] == 3
+        assert req["params"]["cwd"] == str(Path.cwd())
+        send(id=3, result={"sessionId": session})
+    else:
+        assert (req["method"], req["id"], req["params"]) == ("session/new", 3, params)
+        if scenario in {"config", "fallback"}:
+            if scenario == "config":
+                send(id=3, result=dict(sessionId=session, configOptions=[
+                    dict(id="model",currentValue="other",options=[dict(options=[
+                        dict(value="family:low"),dict(value="family:high")])]),
+                    dict(id="thought_level",currentValue="low",options=["low"])]))
+                req = receive()
+                assert req["method"] == "session/set_config_option"
+                assert req["params"] == dict(
+                    sessionId=session, configId="model", value="family:high"
+                )
+            else:
+                send(id=3, result=dict(sessionId=session, models=dict(currentModelId="other",
+                    availableModels=[dict(modelId="family-low"),dict(modelId="family-high")])))
+                req = receive()
+                assert req["method"] == "session/set_model"
+                assert req["params"] == dict(sessionId=session, modelId="family-high")
+            send(id=req["id"], result=dict(configOptions=[
+                dict(id="thought_level", currentValue="low",options=["low","high"])]))
             req = receive()
             assert req["method"] == "session/set_config_option"
-            assert req["params"] == dict(sessionId=session, configId="model", value="family:high")
+            assert req["params"] == dict(sessionId=session, configId="thought_level", value="high")
+            send(id=req["id"], result={})
         else:
-            send(id=3, result=dict(sessionId=session, models=dict(currentModelId="other",
-                availableModels=[dict(modelId="family-low"),dict(modelId="family-high")])))
-            req = receive()
-            assert req["method"] == "session/set_model"
-            assert req["params"] == dict(sessionId=session, modelId="family-high")
-        send(id=req["id"], result=dict(configOptions=[
-            dict(id="thought_level", currentValue="low",options=["low","high"])]))
-        req = receive()
-        assert req["method"] == "session/set_config_option"
-        assert req["params"] == dict(sessionId=session, configId="thought_level", value="high")
-        send(id=req["id"], result={})
-    else:
-        send(id=3, result={"sessionId": session})
+            send(id=3, result={"sessionId": session})
 
 req = receive()
 assert req["method"] == "session/prompt" and req["params"]["sessionId"] == session
-assert req["params"]["prompt"] == [{"type": "text", "text": "更新 source.py"}]
+if scenario != "new-folder":
+    assert req["params"]["prompt"] == [{"type": "text", "text": "更新 source.py"}]
 prompt_id = req["id"]
 if scenario == "cancel":
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
@@ -173,6 +214,29 @@ elif scenario == "prompt-error":
     send(id=prompt_id, error={"code": -32001, "message": "Prompt rejected"})
 elif scenario == "prompt-eof":
     sys.exit(0)
+elif scenario == "abort-after-deny":
+    update(
+        "tool_call",
+        toolCallId="cmd-1",
+        title="ls -la",
+        kind="execute",
+        rawInput={"CommandLine": "ls -la"},
+    )
+    send(
+        id="permission",
+        method="session/request_permission",
+        params={
+            "sessionId": session,
+            "toolCall": {"toolCallId": "cmd-1", "title": "ls -la", "kind": "execute"},
+            "options": [
+                {"kind": "allow_once", "optionId": "allow"},
+                {"kind": "reject_once", "optionId": "deny"},
+            ],
+        },
+    )
+    response = receive()
+    assert response["result"]["outcome"] == {"outcome": "selected", "optionId": "deny"}
+    update("tool_call_update", toolCallId="cmd-1", title="ls -la", status="failed")
 elif scenario == "permissions" or scenario == "permissions-no-reject":
     send(id="unknown", method="fs/read_text_file", params={})
     assert receive() == {
@@ -377,11 +441,85 @@ def test_acp_transport_resolution_and_command(repo: Path, acp_adapter: Antigravi
         *command,
         "--sandbox",
     ]
-    assert acp_adapter.build_acp_command(repo) == [*command, "--sandbox"]
+    assert acp_adapter.build_acp_command(repo) == command
     assert acp_adapter.build_acp_command(repo, permission_mode="auto") == command
     assert acp_adapter.build_acp_command(
         repo, permission_mode="auto", allow_dangerous_auto=True
     ) == [*command, "--dangerously-skip-permissions"]
+
+
+@pytest.mark.parametrize(
+    ("scenario", "mode", "resume"),
+    [("modes-new", "read-only", None), ("modes-load", "auto", "previous-session")],
+)
+def test_acp_sets_mode_and_injects_host_rule_only_on_new(
+    repo, acp_adapter, monkeypatch, scenario, mode, resume
+):
+    monkeypatch.setenv("MEMCANVAS_TEST_ACP_SCENARIO", scenario)
+    terminal = _run_acp(repo, acp_adapter, mode=mode, resume=resume)[-1]
+    assert terminal.event_type == "run.completed", terminal.payload
+
+
+def test_acp_reports_error_when_headless_denial_aborts_turn_empty(
+    repo: Path, acp_adapter: AntigravityAdapter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MEMCANVAS_TEST_ACP_SCENARIO", "abort-after-deny")
+    events = _run_acp(repo, acp_adapter, mode="read-only")
+    terminal = events[-1]
+    assert terminal.event_type == "run.failed", terminal.payload
+    assert "ls -la" in terminal.payload["error"]
+    assert "询问" in terminal.payload["error"]
+    completed_tools = [e for e in events if e.event_type == "tool.completed"]
+    assert completed_tools and "只读模式" in completed_tools[0].payload["error"]
+
+
+def test_bound_non_git_folder_supports_ask_and_auto_direct_only(
+    tmp_path: Path, acp_adapter: AntigravityAdapter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+    from memcanvas_server.app import create_app
+
+    monkeypatch.setenv("MEMCANVAS_TEST_ACP_SCENARIO", "new-folder")
+    monkeypatch.setenv("MEMCANVAS_AGY_BIN", str(acp_adapter.cli_override))
+    folder = tmp_path / "plain_app"
+    folder.mkdir()
+    with TestClient(create_app(tmp_path / "ws", auto_seed_demo=False)) as client:
+        # Unbound workspace stays strictly read-only.
+        unbound_cid = client.post("/api/canvases", json={"title": "Virtual"}).json()["id"]
+        denied = client.post(
+            f"/api/canvases/{unbound_cid}/coding/runs",
+            json={"prompt": "Hi", "coding_agent": "agy", "permission_mode": "ask"},
+        )
+        assert denied.status_code == 422
+
+        # Bound non-Git local folder permits direct ask/auto, while worktree still requires Git.
+        proj = client.post("/api/projects", json={"root_path": str(folder)}).json()
+        cid = proj["default_canvas_id"]
+        wt = client.post(
+            f"/api/canvases/{cid}/coding/runs",
+            json={
+                "prompt": "Hi",
+                "coding_agent": "agy",
+                "permission_mode": "ask",
+                "execution_location": "worktree",
+            },
+        )
+        assert wt.status_code == 422
+        ok = client.post(
+            f"/api/canvases/{cid}/coding/runs",
+            json={"prompt": "Hi", "coding_agent": "agy", "permission_mode": "auto"},
+        )
+        assert ok.status_code == 200, ok.text
+        run_id = ok.json()["run_id"]
+        for _ in range(80):
+            run = client.get(f"/api/agent/runs/{run_id}").json()["run"]
+            if run["status"] != "running":
+                break
+            import time
+
+            time.sleep(0.05)
+        assert run["status"] == "completed", run
+        assert run["config"]["permission_mode"] == "auto"
 
 
 @pytest.mark.parametrize("scenario", ["config", "fallback", "unadvertised"])

@@ -2,6 +2,8 @@ import { MessageSquare } from "lucide-react";
 import { type MouseEventHandler, type ReactNode } from "react";
 import type { AgentSession, WorkbenchBot } from "../../api/types";
 import { Hint } from "../../components/ui/ActionMenu";
+import { useEntityEntry } from "../../stores/keyed";
+import { useAttentionStore } from "../../stores/useAttentionStore";
 import { Status } from "./Status";
 import type { DeskNavigation } from "./useDeskNavigation";
 const faces = import.meta.glob<string>("./*.svg", { eager: true, query: "?url", import: "default" });
@@ -39,16 +41,26 @@ export function SessionRow({ session: s, desk }: { session: AgentSession; desk: 
   const state =
     waiting.find((row) => row.item.session_id === s.id || row.attempt?.session_id === s.id)?.item.kind ??
     (activeRunBySession[s.id] ? "running" : (attempt?.status ?? latest.get(s.id)?.status));
+  const unread = useEntityEntry(useAttentionStore, "unreadDoneBySession", s.id) ?? 0;
+  const isCurrent = active === s.id && !activeTaskId && !monitor && !deskTool;
   return (
     <button
       className="desk-row"
       key={s.id}
       title={s.title + " · " + s.id}
-      aria-current={active === s.id && !activeTaskId && !monitor && !deskTool ? "page" : undefined}
+      aria-current={isCurrent ? "page" : undefined}
       onClick={() => openSession(s.id)}
     >
       {state ? <Status status={state} zh={zh} /> : <MessageSquare />}
       <span>{s.title || s.id}</span>
+      {unread > 0 && !isCurrent && (
+        <i
+          className="desk-unread-dot"
+          data-unread-done="true"
+          role="status"
+          aria-label={t("有已完成更新", "Unread completion")}
+        />
+      )}
       <small>
         {attempt?.current === false
           ? t("历史", "History")

@@ -536,14 +536,18 @@
   color: var(--muted);
   flex: none;
 }
-.desk .desk-state.running {
+.desk .desk-state.running,
+.desk .desk-state.working {
   color: var(--running-ink);
 }
-.desk .desk-state.completed, .desk .desk-state.verified {
+.desk .desk-state.completed,
+.desk .desk-state.verified,
+.desk .desk-state.done {
   color: var(--success-ink);
 }
 .desk
   :is(
+    .desk-state.needs_you,
     .desk-state.question,
     .desk-state.decision,
     .desk-state.uncertain,
@@ -553,6 +557,13 @@
     .desk-state.interrupted
   ) {
   color: var(--attention-ink);
+}
+.desk-unread-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--success-ink);
+  flex: none;
 }
 .desk-actions {
   gap: 6px;

@@ -37,7 +37,18 @@ def hashes(path):
         added = {
             "agent_sessions": {"reasoning_effort"},
             "plan_items": {"reasoning_effort"},
-            "workbench_bots": {"default_agent", "default_model", "default_effort"},
+            "workbench_bots": {
+                "default_agent",
+                "default_model",
+                "default_effort",
+                "template_key",
+                "soul_markdown",
+                "safety_boundaries_json",
+                "default_skills_json",
+                "look_around_focus",
+                "look_around_enabled",
+                "last_patrol_at",
+            },
         }
         for (table,) in tables:
             columns = ",".join(f'"{r[1]}"' for r in db.execute(f'PRAGMA table_info("{table}")')
@@ -45,8 +56,15 @@ def hashes(path):
             result[table] = sorted(hashlib.sha256(json.dumps(
                 row, default=bytes.hex, ensure_ascii=False).encode()).hexdigest()
                 for row in db.execute(f'SELECT {columns} FROM "{table}"'))
-        # A successful upgrade adds an empty guard, never backfilled from chat.
+        # A successful upgrade adds empty additive tables, never backfilled from chat.
         # On rollback any leftover DDL still changes the legacy hash comparison.
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='projects'").fetchone():
-            assert result.pop("forgotten_memories") == []
+            for table in (
+                "forgotten_memories",
+                "bot_suggestions",
+                "memory_tidy_runs",
+                "memory_salvage_state",
+                "session_ride_along",
+            ):
+                assert result.pop(table) == []
         return result

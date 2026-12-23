@@ -22,8 +22,10 @@ from memcanvas_server.coding.checkout import (
     prepare_execution_env,
 )
 from memcanvas_server.coding.driver import AgentDriver
+from memcanvas_server.coding.host_mcp import resolve_session_host_mcp
 from memcanvas_server.coding.interactions import Interactions
 from memcanvas_server.coding.packet import CodingTaskPacket, build_coding_task_packet
+from memcanvas_server.coding.ride_along import enqueue_turn_updates
 from memcanvas_server.coding.runner import stream_coding_run
 from memcanvas_server.coding.worktree import check_prerequisites
 from memcanvas_server.orchestration.artifacts import takeaways
@@ -41,12 +43,14 @@ async def execute_run(
     *,
     ws: MemCanvasWorkspace,
     ws_dir: Path,
+    mcp_workspace: Path,
     root: Path,
     non_git: bool,
     adapter: AgentDriver,
     session: AgentSessionRecord,
     model: str | None,
     direct_packet: CodingTaskPacket | None,
+    bot_persona: str = "",
     rules,
     history,
     resolved_attachments: list[ResolvedAttachment] = (),  # type: ignore[assignment]
@@ -86,6 +90,7 @@ async def execute_run(
                     actor_id,
                     canvas_id,
                     prompt=prompt,
+                    bot_persona=bot_persona,
                     ambient_rules=rules,
                     conversation_history=history,
                     attachments_section=attachments_section,
@@ -208,7 +213,11 @@ async def execute_run(
                         argv = [*argv[:-1], *images, argv[-1]]
                 if non_git and effective_transport == "stream-json":
                     argv = adapter.folder_command(argv)
+                # Project metadata may be private to a repo. The MCP must open the shared DB.
+                host_mcp = resolve_session_host_mcp(adapter.id, mcp_workspace, env.workdir)
                 stream = stream_coding_run(
+                    host_mcp=host_mcp,
+                    on_mcp=lambda: runtime.host_mcp.record(session.id, canvas_id, host_mcp),
                     workspace=ws,
                     workspace_dir=ws_dir,
                     actor_id=actor_id,
@@ -267,6 +276,15 @@ async def execute_run(
                                     )
                                 except Exception:
                                     logging.getLogger(__name__).exception("Memory capture failed")
+                            try:
+                                completed = event.event_type == "run.completed"
+                                enqueue_turn_updates(
+                                    ws, canvas_id, session.id, result["coding_summary"],
+                                    active.coordination_task_id if completed else None,
+                                    result["final_answer"],
+                                )
+                            except Exception:
+                                logging.getLogger(__name__).exception("Turn deltas failed")
                             external = result["coding_summary"].get("external_session_id")
                             if external:
                                 remember_thread(external)
@@ -316,6 +334,7 @@ async def execute_run(
                     actor_id,
                     canvas_id,
                     prompt=replay_prompt,
+                    bot_persona=bot_persona,
                     ambient_rules=rules,
                     conversation_history=history,
                     working_budget=working_budget,

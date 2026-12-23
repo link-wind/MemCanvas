@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { Plus } from "lucide-react";
 import type { AgentSession, BotRequest, BotView, CodingAgentId, WorkbenchBot } from "../../api/types";
-import { Button, Dialog, Input, SelectMenu, Textarea, isImeComposing } from "../../components/ui";
+import { Button, Dialog, Input, SelectMenu, isImeComposing } from "../../components/ui";
 import { ActionMenu, Hint } from "../../components/ui/ActionMenu";
 import { useCanvasStore } from "../../stores/useCanvasStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import { useAgentThreadsStore } from "../../stores/useAgentThreadsStore";
 import { reportError } from "../agents/dispatch";
+import { BotPersonaFields, personaDraft, personaRequest } from "./BotPersonaFields";
 import { BotDefaultsFields, type BotDefaults } from "./BotDefaultsFields";
 import type { Pair } from "./ExecutionDesk";
 
@@ -59,7 +60,10 @@ export function DeskDialog({
     session: t("新建独立会话", "New independent session"),
   };
   const [name, setName] = useState(kind === "edit" ? bot.name : "");
-  const [role, setRole] = useState(kind === "edit" ? bot.role : "");
+  const [persona, setPersona] = useState(() => personaDraft(kind === "edit" ? bot : undefined));
+  const fields = personaRequest(persona);
+  const invalidBoundaries = fields.safety_boundaries.length > 12 ||
+    fields.safety_boundaries.some(line => Array.from(line).length > 240);
   const [defaults, setDefaults] = useState<BotDefaults>(() => ({
     default_agent: kind === "edit" ? ((bot.default_agent ?? null) as CodingAgentId | null) : null,
     default_model: kind === "edit" ? (bot.default_model ?? null) : null,
@@ -72,7 +76,7 @@ export function DeskDialog({
   const nodes = useCanvasStore((s) => s.detail?.nodes)?.filter((n) => n.status === "active") ?? [];
   const rows = nodes.filter(n => n.title.toLowerCase().includes(query.trim().toLowerCase()));
   async function save(id?: string) {
-    if (busy) return;
+    if (busy || invalidBoundaries) return;
     setBusy(true);
     try {
       if (kind === "session") {
@@ -84,8 +88,8 @@ export function DeskDialog({
           openSession(result.id);
         }
       } else if (kind === "edit" || kind === "create" || kind === "archive" || kind === "link") {
-        const extra = kind === "edit" || kind === "create" ? defaults : {};
-        const result = await request({ action: kind, bot_id: bot.id, session_id: id, name, role, ...extra });
+        const extra = kind === "edit" || kind === "create" ? { ...defaults, ...fields } : {};
+        const result = await request({ action: kind, bot_id: bot.id, session_id: id, name, ...extra });
         if (result) close();
       }
     } catch (err) {
@@ -101,12 +105,12 @@ export function DeskDialog({
       title={titles[kind]}
       onClose={close}
       closeLabel={t("关闭", "Close")}
-      size="sm"
+      size={kind === "create" || kind === "edit" ? "md" : "sm"}
       footer={
         <>
           <Button onClick={close}>{t("取消", "Cancel")}</Button>
           {(editor || kind === "archive") && (
-            <Button variant="primary" disabled={busy || (editor && !name.trim())} onClick={() => void save()}>
+            <Button variant="primary" disabled={busy || invalidBoundaries || (editor && !name.trim())} onClick={() => void save()}>
               {kind === "archive" ? t("归档", "Archive") : t("保存", "Save")}
             </Button>
           )}
@@ -161,16 +165,13 @@ export function DeskDialog({
             </label>
             {kind !== "session" && (
               <>
-                <label className="block">
-                  {t("职责说明", "Role description")}
-                  <Textarea
-                    rows={3}
-                    maxLength={400}
-                    className="mt-1 w-full"
-                    value={role}
-                    onChange={(e) => setRole(e.target.value)}
-                  />
-                </label>
+                <BotPersonaFields
+                  canvasId={bot.canvas_id} zh={zh} value={persona} onChange={setPersona}
+                  suggestName={(label) => setName(current => current.trim() ? current : label)}
+                />
+                {invalidBoundaries && <p role="alert">
+                  {t("安全边界最多 12 条，每条不超过 240 字。", "Use up to 12 boundaries of 240 characters each.")}
+                </p>}
                 <BotDefaultsFields value={defaults} onChange={setDefaults} zh={zh} />
               </>
             )}

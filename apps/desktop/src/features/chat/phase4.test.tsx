@@ -54,6 +54,11 @@ it("groups files by action and expands per-tool output", () => {
   expect(toolSummary([describeTool(call("codex.fileChange",{paths:["a","b"]})),
     describeTool(call("Glob",{})),describeTool(call("WebSearch",{})),describeTool(call("mcp__docs__find",{}))],true))
     .toBe("编辑了 2 个文件 · 搜索了代码 · 搜索了网页 · 调用了 docs / find ✓");
+  expect(toolSummary([
+    describeTool(call("File ../../SKILL.md", { Path: "/repo/SKILL.md" })),
+    describeTool(call("ls -la /tmp", { CommandLine: "ls -la /tmp" })),
+    describeTool(call("\"codex auth\" on Web", {})),
+  ], true)).toBe("读取了 1 个文件 · 运行了 ls · 搜索了网页 ✓");
   render(<ToolRunRow runId="r" calls={calls} zh elapsed={2} status="completed" />);
   fireEvent.click(screen.getByTitle(label));
   expect(screen.getByTitle(label)).toHaveTextContent("2s");

@@ -6,20 +6,22 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 from memcanvas.workspace import MemCanvasWorkspace
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from .coding.adapters import CodingAgentId
+from .coding.bot_templates import BotPersona, SafeText, project_bot, save_persona
 from .schemas import CodingPreferences
 
 
-class HomeRequest(BaseModel, extra="forbid"):
+class HomeRequest(BotPersona):
     workspace_dir: str
     workspace_id: str | None = None
     action: Literal["open", "create", "edit", "archive", "link"] = "open"
     bot_id: str | None = None
     session_id: str | None = None
-    name: str = Field("", max_length=64)
-    role: str = Field("", max_length=400)
+    name: SafeText = Field("", max_length=64)
+    look_around_focus: SafeText = Field("", max_length=600)
+    look_around_enabled: bool = False
     default_agent: CodingAgentId | None = None
     default_model: str | None = None
     default_effort: str | None = None
@@ -186,6 +188,7 @@ def bot_home(
     ws: MemCanvasWorkspace, cid: str, req: HomeRequest, live=(), *, prefs: CodingPreferences
 ) -> dict[str, Any]:
     from memcanvas_server.orchestration.inbox import unified
+    from memcanvas_server.orchestration.work_items import annotate_tasks, annotate_timeline
 
     with ws.store.transaction() as conn:
         writable = ws.scope.has_role("human", cid, "write")
@@ -203,7 +206,7 @@ def bot_home(
                 "SELECT * FROM workbench_bots WHERE canvas_id=? ORDER BY coordinator DESC,rowid",
                 (cid,),
             )
-            return {r["id"]: dict(r) for r in rows.fetchall()}
+            return {r["id"]: project_bot(r) for r in rows.fetchall()}
 
         catalog = bots()
         default = next((b["id"] for b in catalog.values() if b["coordinator"]), None)
@@ -240,11 +243,7 @@ def bot_home(
         if req.action == "create":
             selected = _create(ws, conn, cid, name, req.role.strip(), prefs)
         elif req.action == "edit":
-            conn.execute(
-                "UPDATE workbench_bots SET name=?,role=? WHERE id=?",
-                (name, req.role.strip() if "role" in req.model_fields_set else bot["role"],
-                 selected),
-            )
+            conn.execute("UPDATE workbench_bots SET name=? WHERE id=?", (name, selected))
             ws.runs.update_session(bot["home_session_id"], title=name)
         elif req.action == "link":
             sid = req.session_id
@@ -262,6 +261,8 @@ def bot_home(
                 "INSERT INTO workbench_tasks(bot_id,kind,source_id) VALUES (?,'session',?)",
                 (selected, sid),
             )
+        if req.action in ("create", "edit"):
+            save_persona(conn, selected, req)
         if defaults and req.action in ("create", "edit"):
             current = bots()[selected]
             if defaults.get("default_agent", current["default_agent"]) != current["default_agent"]:
@@ -277,7 +278,7 @@ def bot_home(
             options["reasoning_effort"] = options["reasoning_effort"] or ""
             ws.runs.update_session(current["home_session_id"], **options)
         pending = [d for d in unified(ws,live) if d["canvas_id"]==cid]
-        tasks = _tasks(conn, cid) + list(_coordination(ws,cid,pending))
+        tasks = annotate_tasks(_tasks(conn, cid) + list(_coordination(ws,cid,pending)), pending)
         tasks.sort(key=lambda t:t["number"])
         owned = [t for t in tasks if t["bot_id"] == selected]
         catalog = bots()
@@ -314,7 +315,8 @@ def bot_home(
                 json_extract(r.cost_json,'$.coding_summary.reasoning_text') AS reasoning_text,
                 json_extract(r.cost_json,'$.coding_summary.reasoning_duration_ms')
                     AS reasoning_duration_ms,
-                r.traces_json
+                json_extract(r.cost_json,'$.coding_summary.bot_offer') AS offer_json,
+                json_extract(r.config_json,'$.ride_along') AS ride_json,r.traces_json
             FROM workbench_timeline l JOIN agent_runs r ON r.id=l.run_id
             LEFT JOIN plan_item_attempts a ON a.run_id=r.id OR a.id=r.follow_up_of_attempt_id
             LEFT JOIN orchestration_plans p ON p.id=a.plan_id
@@ -327,7 +329,7 @@ def bot_home(
                 CASE WHEN (e.message_type='memory_context' AND e.sender_kind='system')
                     OR e.message_type IN ('agent_qa','follow_up','coordinator.review',
                     'progress','completion_report','escalation') THEN e.payload_json END,
-                NULL,NULL,NULL,NULL,NULL,NULL,NULL
+                NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
             FROM workbench_timeline l JOIN coordination_events e ON e.event_id=l.event_id
             JOIN coordination_tasks t ON t.id=e.task_id
             LEFT JOIN plan_item_attempts a ON a.id=e.attempt_id
@@ -340,17 +342,17 @@ def bot_home(
         timeline = []
         for row in rows[:req.limit]:
             entry = dict(row)
-            if (hits := entry.pop("memory_hits_json")) is not None:
-                entry["memory_hits"] = json.loads(hits)
-            if updates := entry.pop("updates_json"):
-                entry["memory_updates"] = json.loads(updates)
+            for column, field in (
+                ("ride_json", "ride_along"),
+                ("offer_json", "bot_offer"), ("memory_hits_json", "memory_hits"),
+                ("updates_json", "memory_updates"), ("stats_json", "changed_file_stats"),
+            ):
+                if value := entry.pop(column):
+                    entry[field] = json.loads(value)
             if traces := entry.pop("traces_json"):
                 entry["tool_calls"] = [
                     call for trace in json.loads(traces) for call in trace.get("tool_calls", [])
                 ]
-            stats = entry.pop("stats_json")
-            if stats:
-                entry["changed_file_stats"] = json.loads(stats)
             payload = entry.pop("payload_json")
             if payload:
                 entry["payload"] = json.loads(payload)
@@ -371,6 +373,6 @@ def bot_home(
             "tasks": tasks,
             "writable": writable,
             "watermark": watermark,
-            "timeline": timeline,
+            "timeline": annotate_timeline(timeline),
             "before": rows[req.limit - 1]["cursor"] if len(rows) > req.limit else None,
         }

@@ -20,6 +20,7 @@ from memcanvas_server.coding.auto_memory import (
     save_node,
     unsafe,
 )
+from memcanvas_server.coding.ride_along import enqueue_memory, remove_pending_memory
 from memcanvas_server.contracts.memory_items import (
     AddMemory,
     EditMemory,
@@ -164,6 +165,7 @@ def router(state, *, project=False):
                 content=req.content,
                 metadata=memory_metadata(req.category),
             )
+            enqueue_memory(db, cid, node)
             return dict(item=_item(node, directory), working_rev=rev)
 
     @api.patch("/items/{node_id}")
@@ -182,6 +184,7 @@ def router(state, *, project=False):
                 metadata=memory_metadata(req.category or _category(old), old),
                 **changes,
             )
+            enqueue_memory(db, cid, node)
             return dict(item=_item(node, directory), working_rev=rev)
 
     @api.post("/items/{node_id}/forget")
@@ -189,6 +192,7 @@ def router(state, *, project=False):
         with write(cid) as (ws, _, db):
             n = _active(ws, cid, node_id)
             rid = (req and req.run_id) or n.metadata.get("source_run_id")
+            remove_pending_memory(db, cid, n.id)
             key = uuid4().hex
             db.execute(
                 """INSERT INTO forgotten_memories
@@ -286,6 +290,7 @@ def router(state, *, project=False):
             db.execute("DELETE FROM forgotten_memories WHERE id=?", (forgotten_id,))
             for source in {row["source_run_id"], node.metadata.get("source_run_id")}:
                 _mark(db, cid, source, nid, False)
+            enqueue_memory(db, cid, node)
             return dict(restored_node_id=node.id, working_rev=rev)
 
     return api

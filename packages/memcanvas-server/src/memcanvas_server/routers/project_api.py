@@ -12,7 +12,7 @@ from typing_extensions import TypedDict
 from memcanvas_server.bot_home import HomeRequest, bot_home
 from memcanvas_server.contracts.canvas import EdgeModel, NodeModel
 from memcanvas_server.contracts.workspace import CanvasModel
-from memcanvas_server.routers import memory_items
+from memcanvas_server.routers import memory_governance, memory_items
 from memcanvas_server.schemas import CreateCanvasRequest
 
 
@@ -85,6 +85,7 @@ def open_project(state, pid=None, registration=None):
 
 def router(state, lock):
     api = APIRouter(prefix="/api/projects")
+    api.include_router(memory_governance.router(state, project=True))
     api.include_router(memory_items.router(state, project=True))
 
     @api.get("")

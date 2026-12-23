@@ -16,6 +16,7 @@ from .adapters import NormalizedStreamEvent, PermissionMode
 from .attachments import codex_turn_input
 from .context_usage import codex_context_usage
 from .dialects.codex_interactions import Pending, handle_request, remove, reply
+from .host_mcp_wire import CodexRpcError, codex_thread
 
 if TYPE_CHECKING:
     from memcanvas_server.run_manager import ActiveRun
@@ -153,12 +154,12 @@ class CodexAppServer:
                     continue
                 if msg.get("id") == number:
                     if "error" in msg:
-                        raise RuntimeError(
+                        raise CodexRpcError(
                             f"Codex {method}: {msg['error'].get('message', 'failed')}"
                         )
                     return msg["result"]
 
-    async def _start(self, prompt, resume, permission, model, attachments=()):
+    async def _start(self, prompt, resume, permission, model, attachments=(), host_mcp=None):
         await self._rpc(
             1,
             "initialize",
@@ -180,7 +181,9 @@ class CodexAppServer:
             params["model"] = model
         if resume:
             params.update(threadId=resume, excludeTurns=True)
-        result = await self._rpc(2, "thread/resume" if resume else "thread/start", params)
+        result = await codex_thread(
+            self._rpc, "thread/resume" if resume else "thread/start", params, host_mcp
+        )
         thread = result["thread"]
         if not thread["id"] or (resume and thread["id"] != resume):
             raise ValueError("Codex returned a different thread")
@@ -287,6 +290,7 @@ class CodexAppServer:
         permission: PermissionMode,
         model: str | None,
         reasoning_effort: str | None = None,
+        host_mcp=None,
         attachments: list[Any] = (),  # type: ignore[assignment]
     ) -> AsyncIterator[NormalizedStreamEvent]:
         self.reader, self.writer = process.stdout, process.stdin
@@ -297,7 +301,7 @@ class CodexAppServer:
         self.stop = asyncio.create_task(self.active.cancel_event.wait())
         self.early: list[Frame] = []
         try:
-            await self._start(prompt, resume, permission, model, attachments)
+            await self._start(prompt, resume, permission, model, attachments, host_mcp)
             yield NormalizedStreamEvent(kind="session", session_id=self.thread_id)
             while True:
                 msg = self.early.pop(0) if self.early else await self._read()

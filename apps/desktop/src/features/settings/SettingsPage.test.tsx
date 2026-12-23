@@ -34,6 +34,7 @@ function change(label: string, value: string) {
 describe("SettingsPage", () => {
   const api = {
     getAgentAccount: vi.fn(),
+    getHostMcpServers: vi.fn(),
     getWorkspaceMemory: vi.fn(),
     updateWorkspaceMemory: vi.fn(),
     getCodingPreferences: vi.fn(),
@@ -60,6 +61,7 @@ describe("SettingsPage", () => {
     }
     api.listCodingAgents.mockResolvedValue({ agents: [], ...preferences });
     api.getRepoStatus.mockResolvedValue(null);
+    api.getHostMcpServers.mockResolvedValue({ builtin_memcanvas_enabled: true, servers: [], shadowed_by_agent: {} });
     api.lintCanvas.mockResolvedValue(null);
     useWorkspaceStore.setState({
       ...useWorkspaceStore.getInitialState(),

@@ -83,11 +83,17 @@ def _strip_json_fence(raw:str)->str:
 def router(state,coordinator,lock):
     api=APIRouter(prefix="/api")
 
-    def notify(task):
+    def notify(task, *, message_type: str | None = None):
+        from .work_items import event_visibility
+
+        payload = {"task_id": task["id"], "status": task["status"]}
+        if message_type:
+            payload["message_type"] = message_type
+            payload["visibility"] = event_visibility(message_type)
         state.hub.publish_raw({
             "event_type":"task.updated",
             "canvas_id":task["canvas_id"],
-            "payload":{"task_id":task["id"],"status":task["status"]},
+            "payload":payload,
         })
 
     register_reviews(api, state, lock, snapshot, notify)
@@ -240,7 +246,7 @@ def router(state,coordinator,lock):
         async with lock:
             coordinator.refresh(task_id)
             ev=inbox.post_message(state,task_id,req)
-            notify(task_for(state,task_id))
+            notify(task_for(state,task_id), message_type=ev.get("message_type"))
             return ev
 
     @api.post(
@@ -258,7 +264,7 @@ def router(state,coordinator,lock):
         async with lock:
             coordinator.refresh(task_id)
             event=relay(state,task_id,req)
-            notify(task_for(state,task_id))
+            notify(task_for(state,task_id), message_type=event.get("message_type"))
             return event
 
     @api.post("/tasks/{task_id}/decisions")

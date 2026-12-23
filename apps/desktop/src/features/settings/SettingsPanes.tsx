@@ -17,6 +17,8 @@ import { useCanvasStore } from "../../stores/useCanvasStore";
 import { useModalStore } from "../../stores/useModalStore";
 import { useWorkspaceStore, type DefaultEntryPage } from "../../stores/useWorkspaceStore";
 
+import { cliIds, cliNames } from "./cliNames";
+import { HostMcpSettingsCard } from "./HostMcpSettingsCard";
 import { loginCommands } from "../modelCatalog";
 
 export type Translate = (zh: string, en: string) => string;
@@ -24,15 +26,7 @@ type TabProps = { api: MemCanvasApiClient; t: Translate };
 
 const hint = "text-xs leading-relaxed text-ink-secondary";
 
-export const cliNames: Record<CodingAgentId, string> = {
-  codex: "Codex",
-  claude: "Claude Code",
-  gemini: "Gemini CLI",
-  agy: "Antigravity (agy)",
-  dsh: "DSH",
-  custom: "Custom",
-};
-export const cliIds = Object.keys(cliNames) as CodingAgentId[];
+export { cliIds, cliNames } from "./cliNames";
 
 function Field({ label, children, target }: { label: string; children: ReactNode; target?: string }) {
   return (
@@ -165,6 +159,7 @@ export function CodingTab({ api, t }: TabProps) {
   if (!draft) return <Feedback error={loadError} message={t("正在读取编码代理设置…", "Loading coding preferences…")} />;
   const agentLabel = (id: CodingAgentId) => id === "custom" ? t("自定义", "Custom") : cliNames[id];
   return (
+    <>
     <form className="prefs-agents" onSubmit={save}>
       <fieldset disabled={busy}>
         <SettingsGroup title={t("执行默认项", "Execution defaults")}>
@@ -238,6 +233,8 @@ export function CodingTab({ api, t }: TabProps) {
         <Feedback error={error} message={message} />
       </div>
     </form>
+    <HostMcpSettingsCard api={api} t={t} />
+    </>
   );
 }
 

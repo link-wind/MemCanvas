@@ -8,6 +8,8 @@ import { runtimeSync } from "../../runtime/runtimeSync";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import { reportError } from "../agents/dispatch";
 import { RepoLink } from "../chat/RepoLink";
+import { MemoryTidyDrawer } from "./MemoryTidyDrawer";
+import { MemorySalvageDrawer } from "./MemorySalvageDrawer";
 import { categories, categoryName, forgetMemory, memoryChanged } from "./memoryMutations";
 
 const kinds = Object.keys(categories) as MemoryCategory[];
@@ -168,6 +170,10 @@ export function ProjectMemoryListView({ canvasId, zh }: { canvasId: string; zh: 
           {kinds.map(k => chip(k, k === "architecture" ? t("架构/模块", "Architecture / modules") : categoryName(k, zh)))}
           {driftCount > 0 && chip("drift", t("代码漂移", "Code drift") + " " + driftCount)}
         </div>
+        {client && data?.canvas_id === canvasId && <div key={canvasId} className="memory-tools">
+          <MemoryTidyDrawer canvasId={canvasId} revision={revision} zh={zh} client={client} />
+          <MemorySalvageDrawer canvasId={canvasId} revision={revision} zh={zh} client={client} />
+        </div>}
         {failed && <p role="alert">{t("加载失败，请刷新重试。", "Could not load memories. Refresh to retry.")}</p>}
         {!failed && !visible.length && <p className="desk-note" role="status">
           {loading ? t("正在加载…", "Loading…") : items.length ? t("没有匹配的记忆", "No matches")

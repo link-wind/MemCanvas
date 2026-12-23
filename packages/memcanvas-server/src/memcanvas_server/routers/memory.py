@@ -44,11 +44,12 @@ from memcanvas_server.schemas import (
 )
 from memcanvas_server.state import ServerState
 
-from . import canvas, corpus, memory_items, snapshots
+from . import canvas, corpus, memory_governance, memory_items, snapshots
 
 
 def router(state: ServerState, workspace_change_lock: asyncio.Lock) -> APIRouter:
     api = APIRouter()
+    api.include_router(memory_governance.router(state))
     api.include_router(memory_items.router(state))
     api.include_router(canvas.router(state))
     api.include_router(snapshots.router(state))

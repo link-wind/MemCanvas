@@ -4,6 +4,7 @@ import { runtimeSync } from "./runtimeSync";
 import { useEffect } from "react";
 import { useCanvasStore } from "../stores/useCanvasStore";
 import { useAgentThreadsStore } from "../stores/useAgentThreadsStore";
+import { useAttentionStore } from "../stores/useAttentionStore";
 import { useWorkspaceStore } from "../stores/useWorkspaceStore";
 import { useRepoStore } from "../stores/useRepoStore";
 
@@ -64,6 +65,20 @@ export function useWorkspaceRuntime() {
         const { activePage, deskTool } = useWorkspaceStore.getState();
         if ((deskTool ?? activePage) === "files") void useRepoStore.getState().refresh();
       }
+      if (kind === "agent.run.completed" || kind === "agent.run.failed") {
+        const payload = event.payload ?? {};
+        const visibility = payload.visibility === "coordinator_only" ? "coordinator_only" : "user_facing";
+        const runId = typeof payload.run_id === "string" ? payload.run_id : event.entity_id;
+        const sessionId =
+          typeof payload.session_id === "string"
+            ? payload.session_id
+            : runId
+              ? threads.runsById[runId]?.sessionId
+              : undefined;
+        if (sessionId) {
+          useAttentionStore.getState().recordDelivery({ sessionId, visibility });
+        }
+      }
       threads.handleServerEvent(event);
     }, ok => {
       setWsConnected(ok, client);
@@ -74,6 +89,7 @@ export function useWorkspaceRuntime() {
       live = false;
       unsubscribe();
       useCatalogStore.getState().reset();
+      useAttentionStore.getState().reset();
       disconnect?.();
     };
   }, [client, workspaceDir, projectId, workspaceProject, repo, connectionState, handleServerEvent, setWsConnected, refreshActiveCanvas]);

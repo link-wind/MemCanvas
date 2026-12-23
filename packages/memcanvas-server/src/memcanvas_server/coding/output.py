@@ -17,6 +17,7 @@ from memcanvas_server.coding.adapters import (
     CodingAgentAdapter,
     NormalizedStreamEvent,
 )
+from memcanvas_server.coding.bot_offers import extract_bot_offer
 from memcanvas_server.coding.checkout import ExecutionEnv
 from memcanvas_server.coding.codex_app_server import CodexAppServer
 from memcanvas_server.coding.packet import CodingTaskPacket
@@ -272,6 +273,8 @@ class _Output:
             "execution_location": "worktree" if env.checkout_id else "direct",
             "drift_report": None if env.checkout_id else drift_report,
         }
+        if packet.ride_along:
+            summary["ride_along"] = packet.ride_along
         if self.context:
             summary["packet_budget"].update(self.context)
         if codex is not None:
@@ -302,6 +305,8 @@ class _Output:
             summary["candidate_drift"] = drift_report
             summary["candidate_impact"] = (drift_report or {}).get("impact", {})
         answer = (self.final_answer or "".join(self.parts)).strip()
+        if offer := extract_bot_offer(answer):
+            summary["bot_offer"] = offer
         result = AgentRunResult(
             task_id=self.run_id,
             backend_name=adapter.id,

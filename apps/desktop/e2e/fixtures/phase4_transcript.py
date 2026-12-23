@@ -48,6 +48,16 @@ def handle_turn(text, turn, send, event, readonly, request):
         send(id=turn["id"], result={"turn": {"id": "turn"}})
         rich_turn(event, readonly)
         return True
+    if task == "v065-offer":
+        send(id=turn["id"], result={"turn": {"id": "turn"}})
+        answer = (
+            '建议安排独立审查，核对本次变更和回归风险。\n\n```memcanvas-bot-offer\n'
+            '{"name":"边界审查官","template_key":"reviewer","default_agent":"codex",'
+            '"default_model":"basic","default_skills":["review"]}\n```'
+        )
+        event("item/completed", item={"type": "agentMessage", "id": "reply", "text": answer})
+        event("turn/completed", turn={"id": "turn", "status": "completed"})
+        return True
     if task == "history-probe":
         send(id=turn["id"], result={"turn": {"id": "turn"}})
         event("item/agentMessage/delta", itemId="reply", delta=request["method"] + text)

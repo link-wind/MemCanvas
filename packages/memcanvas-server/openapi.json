@@ -1500,6 +1500,9 @@
       },
       "BotEvent": {
         "properties": {
+          "bot_offer": {
+            "$ref": "#/components/schemas/BotOffer"
+          },
           "changed_file_stats": {
             "items": {
               "$ref": "#/components/schemas/ChangedFileStat"
@@ -1630,6 +1633,13 @@
             ],
             "title": "Reasoning Text"
           },
+          "ride_along": {
+            "items": {
+              "$ref": "#/components/schemas/RideAlongEntry"
+            },
+            "title": "Ride Along",
+            "type": "array"
+          },
           "session_id": {
             "title": "Session Id",
             "type": "string"
@@ -1659,6 +1669,14 @@
             },
             "title": "Tool Calls",
             "type": "array"
+          },
+          "visibility": {
+            "enum": [
+              "coordinator_only",
+              "user_facing"
+            ],
+            "title": "Visibility",
+            "type": "string"
           }
         },
         "required": [
@@ -1671,6 +1689,250 @@
           "status"
         ],
         "title": "BotEvent",
+        "type": "object"
+      },
+      "BotOffer": {
+        "additionalProperties": false,
+        "properties": {
+          "default_agent": {
+            "anyOf": [
+              {
+                "enum": [
+                  "claude",
+                  "codex",
+                  "agy",
+                  "dsh",
+                  "custom",
+                  "gemini"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Default Agent"
+          },
+          "default_effort": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Default Effort"
+          },
+          "default_model": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Default Model"
+          },
+          "default_skills": {
+            "items": {
+              "pattern": "^[\\w.-][\\w.:-]{0,127}$",
+              "type": "string"
+            },
+            "maxItems": 8,
+            "title": "Default Skills",
+            "type": "array"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Name",
+            "type": "string"
+          },
+          "role": {
+            "default": "",
+            "maxLength": 400,
+            "title": "Role",
+            "type": "string"
+          },
+          "safety_boundaries": {
+            "items": {
+              "maxLength": 240,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 12,
+            "title": "Safety Boundaries",
+            "type": "array"
+          },
+          "soul_markdown": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Soul Markdown",
+            "type": "string"
+          },
+          "template_key": {
+            "anyOf": [
+              {
+                "enum": [
+                  "coordinator",
+                  "investigator",
+                  "reviewer",
+                  "architect",
+                  "custom"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Template Key"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "BotOffer",
+        "type": "object"
+      },
+      "BotSuggestion": {
+        "properties": {
+          "ask": {
+            "title": "Ask",
+            "type": "string"
+          },
+          "bot_id": {
+            "title": "Bot Id",
+            "type": "string"
+          },
+          "canvas_id": {
+            "title": "Canvas Id",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "dedupe_key": {
+            "title": "Dedupe Key",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "source_kind": {
+            "enum": [
+              "code_drift",
+              "stale_worktree",
+              "idle_item",
+              "memory_salvage",
+              "patrol"
+            ],
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "open",
+              "started",
+              "dismissed",
+              "expired"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "target_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Ref"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "canvas_id",
+          "bot_id",
+          "dedupe_key",
+          "source_kind",
+          "target_ref",
+          "title",
+          "why",
+          "ask",
+          "status",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "BotSuggestion",
+        "type": "object"
+      },
+      "BotSuggestionsResponse": {
+        "properties": {
+          "bot_id": {
+            "title": "Bot Id",
+            "type": "string"
+          },
+          "canvas_id": {
+            "title": "Canvas Id",
+            "type": "string"
+          },
+          "last_patrol_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Patrol At"
+          },
+          "running": {
+            "title": "Running",
+            "type": "boolean"
+          },
+          "suggestions": {
+            "items": {
+              "$ref": "#/components/schemas/BotSuggestion"
+            },
+            "title": "Suggestions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "canvas_id",
+          "bot_id",
+          "suggestions",
+          "running",
+          "last_patrol_at"
+        ],
+        "title": "BotSuggestionsResponse",
         "type": "object"
       },
       "BotTask": {
@@ -1755,6 +2017,17 @@
           },
           "updated_at": {
             "title": "Updated At",
+            "type": "string"
+          },
+          "work_state": {
+            "enum": [
+              "working",
+              "waiting",
+              "needs_you",
+              "done",
+              "canceled"
+            ],
+            "title": "Work State",
             "type": "string"
           }
         },
@@ -1871,6 +2144,63 @@
           "checkout_id"
         ],
         "title": "BotTaskAttemptsItem",
+        "type": "object"
+      },
+      "BotTemplate": {
+        "properties": {
+          "label_en": {
+            "title": "Label En",
+            "type": "string"
+          },
+          "label_zh": {
+            "title": "Label Zh",
+            "type": "string"
+          },
+          "recommended_permission": {
+            "default": "ask",
+            "enum": [
+              "read-only",
+              "ask"
+            ],
+            "title": "Recommended Permission",
+            "type": "string"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "safety_boundaries": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Safety Boundaries",
+            "type": "array"
+          },
+          "soul_markdown": {
+            "title": "Soul Markdown",
+            "type": "string"
+          },
+          "template_key": {
+            "enum": [
+              "coordinator",
+              "investigator",
+              "reviewer",
+              "architect",
+              "custom"
+            ],
+            "title": "Template Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "template_key",
+          "label_zh",
+          "label_en",
+          "role",
+          "soul_markdown",
+          "safety_boundaries"
+        ],
+        "title": "BotTemplate",
         "type": "object"
       },
       "BotView": {
@@ -4108,6 +4438,9 @@
             "title": "Accepted Inputs",
             "type": "array"
           },
+          "bot_offer": {
+            "$ref": "#/components/schemas/BotOffer"
+          },
           "branch": {
             "anyOf": [
               {
@@ -4280,6 +4613,13 @@
           "resolved_model": {
             "title": "Resolved Model",
             "type": "string"
+          },
+          "ride_along": {
+            "items": {
+              "$ref": "#/components/schemas/RideAlongEntry"
+            },
+            "title": "Ride Along",
+            "type": "array"
           },
           "stderr_tail": {
             "title": "Stderr Tail",
@@ -8238,12 +8578,32 @@
             ],
             "title": "Default Model"
           },
+          "default_skills": {
+            "items": {
+              "pattern": "^[\\w.-][\\w.:-]{0,127}$",
+              "type": "string"
+            },
+            "maxItems": 8,
+            "title": "Default Skills",
+            "type": "array"
+          },
           "limit": {
             "default": 40,
             "maximum": 100.0,
             "minimum": 1.0,
             "title": "Limit",
             "type": "integer"
+          },
+          "look_around_enabled": {
+            "default": false,
+            "title": "Look Around Enabled",
+            "type": "boolean"
+          },
+          "look_around_focus": {
+            "default": "",
+            "maxLength": 600,
+            "title": "Look Around Focus",
+            "type": "string"
           },
           "name": {
             "default": "",
@@ -8257,6 +8617,16 @@
             "title": "Role",
             "type": "string"
           },
+          "safety_boundaries": {
+            "items": {
+              "maxLength": 240,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 12,
+            "title": "Safety Boundaries",
+            "type": "array"
+          },
           "session_id": {
             "anyOf": [
               {
@@ -8267,6 +8637,30 @@
               }
             ],
             "title": "Session Id"
+          },
+          "soul_markdown": {
+            "default": "",
+            "maxLength": 4000,
+            "title": "Soul Markdown",
+            "type": "string"
+          },
+          "template_key": {
+            "anyOf": [
+              {
+                "enum": [
+                  "coordinator",
+                  "investigator",
+                  "reviewer",
+                  "architect",
+                  "custom"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Template Key"
           },
           "workspace_dir": {
             "title": "Workspace Dir",
@@ -8288,6 +8682,355 @@
           "workspace_dir"
         ],
         "title": "HomeRequest",
+        "type": "object"
+      },
+      "HostMcpCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Args",
+            "type": "array"
+          },
+          "command": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Command"
+          },
+          "cwd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cwd"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "env": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Env",
+            "type": "object"
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Headers",
+            "type": "object"
+          },
+          "name": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$",
+            "title": "Name",
+            "type": "string"
+          },
+          "transport": {
+            "enum": [
+              "stdio",
+              "http"
+            ],
+            "title": "Transport",
+            "type": "string"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "required": [
+          "name",
+          "transport"
+        ],
+        "title": "HostMcpCreate",
+        "type": "object"
+      },
+      "HostMcpMutation": {
+        "properties": {
+          "affected_session_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Affected Session Ids",
+            "type": "array"
+          },
+          "builtin_memcanvas_enabled": {
+            "title": "Builtin Memcanvas Enabled",
+            "type": "boolean"
+          },
+          "servers": {
+            "items": {
+              "$ref": "#/components/schemas/HostMcpServerView"
+            },
+            "title": "Servers",
+            "type": "array"
+          },
+          "shadowed_by_agent": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Shadowed By Agent",
+            "type": "object"
+          }
+        },
+        "required": [
+          "builtin_memcanvas_enabled",
+          "servers",
+          "shadowed_by_agent",
+          "affected_session_ids"
+        ],
+        "title": "HostMcpMutation",
+        "type": "object"
+      },
+      "HostMcpPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Args"
+          },
+          "command": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Command"
+          },
+          "cwd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cwd"
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "env": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Env",
+            "type": "object"
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Headers",
+            "type": "object"
+          },
+          "remove_env_keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Remove Env Keys",
+            "type": "array"
+          },
+          "remove_header_keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Remove Header Keys",
+            "type": "array"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "title": "HostMcpPatch",
+        "type": "object"
+      },
+      "HostMcpRegistryView": {
+        "properties": {
+          "builtin_memcanvas_enabled": {
+            "title": "Builtin Memcanvas Enabled",
+            "type": "boolean"
+          },
+          "servers": {
+            "items": {
+              "$ref": "#/components/schemas/HostMcpServerView"
+            },
+            "title": "Servers",
+            "type": "array"
+          },
+          "shadowed_by_agent": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Shadowed By Agent",
+            "type": "object"
+          }
+        },
+        "required": [
+          "builtin_memcanvas_enabled",
+          "servers",
+          "shadowed_by_agent"
+        ],
+        "title": "HostMcpRegistryView",
+        "type": "object"
+      },
+      "HostMcpServerView": {
+        "properties": {
+          "args": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Args",
+            "type": "array"
+          },
+          "command": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Command"
+          },
+          "cwd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cwd"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "env_keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Env Keys",
+            "type": "array"
+          },
+          "header_keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Header Keys",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "transport": {
+            "enum": [
+              "stdio",
+              "http"
+            ],
+            "title": "Transport",
+            "type": "string"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "required": [
+          "name",
+          "transport",
+          "enabled",
+          "command",
+          "args",
+          "cwd",
+          "url",
+          "env_keys",
+          "header_keys"
+        ],
+        "title": "HostMcpServerView",
+        "type": "object"
+      },
+      "HostMcpToggle": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "HostMcpToggle",
         "type": "object"
       },
       "ImportCapsuleRequest": {
@@ -9422,6 +10165,58 @@
           "node_ids"
         ],
         "title": "LintWarning",
+        "type": "object"
+      },
+      "LookAroundRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "default": "quick",
+            "enum": [
+              "quick",
+              "deep"
+            ],
+            "title": "Mode",
+            "type": "string"
+          }
+        },
+        "title": "LookAroundRequest",
+        "type": "object"
+      },
+      "LookAroundResponse": {
+        "properties": {
+          "added": {
+            "title": "Added",
+            "type": "integer"
+          },
+          "last_patrol_at": {
+            "title": "Last Patrol At",
+            "type": "string"
+          },
+          "open_count": {
+            "title": "Open Count",
+            "type": "integer"
+          },
+          "quiet": {
+            "title": "Quiet",
+            "type": "boolean"
+          },
+          "suggestions": {
+            "items": {
+              "$ref": "#/components/schemas/BotSuggestion"
+            },
+            "title": "Suggestions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "quiet",
+          "added",
+          "suggestions",
+          "open_count",
+          "last_patrol_at"
+        ],
+        "title": "LookAroundResponse",
         "type": "object"
       },
       "ManagedCheckout": {
@@ -13909,6 +14704,30 @@
         "title": "RewindResult",
         "type": "object"
       },
+      "RideAlongEntry": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "memory_updated",
+              "code_drift",
+              "handoff",
+              "mcp_changed"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "summary"
+        ],
+        "title": "RideAlongEntry",
+        "type": "object"
+      },
       "RouteCompileRequest": {
         "properties": {
           "actor_id": {
@@ -14101,6 +14920,100 @@
           "payload"
         ],
         "title": "RuntimeEvent",
+        "type": "object"
+      },
+      "SalvageCandidate": {
+        "properties": {
+          "candidate_hash": {
+            "title": "Candidate Hash",
+            "type": "string"
+          },
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "day": {
+            "title": "Day",
+            "type": "string"
+          },
+          "preview": {
+            "title": "Preview",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "memory",
+              "run"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "source_id": {
+            "title": "Source Id",
+            "type": "string"
+          },
+          "superseded_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Superseded Note"
+          }
+        },
+        "required": [
+          "candidate_hash",
+          "day",
+          "source",
+          "source_id",
+          "content",
+          "preview",
+          "superseded_note"
+        ],
+        "title": "SalvageCandidate",
+        "type": "object"
+      },
+      "SalvageDismissal": {
+        "properties": {
+          "candidate_hash": {
+            "title": "Candidate Hash",
+            "type": "string"
+          },
+          "status": {
+            "const": "dismissed",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "candidate_hash",
+          "status"
+        ],
+        "title": "SalvageDismissal",
+        "type": "object"
+      },
+      "SalvageList": {
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/SalvageCandidate"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "canvas_id": {
+            "title": "Canvas Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "canvas_id",
+          "candidates"
+        ],
+        "title": "SalvageList",
         "type": "object"
       },
       "SaveViewStateRequest": {
@@ -14315,6 +15228,52 @@
         "title": "SessionCreate",
         "type": "object"
       },
+      "SessionMcpStatus": {
+        "properties": {
+          "changed_since_launch": {
+            "additionalProperties": {
+              "enum": [
+                "changed",
+                "removed"
+              ],
+              "type": "string"
+            },
+            "title": "Changed Since Launch",
+            "type": "object"
+          },
+          "delivered": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Delivered",
+            "type": "object"
+          },
+          "ignored": {
+            "title": "Ignored",
+            "type": "boolean"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "shadowed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Shadowed",
+            "type": "array"
+          }
+        },
+        "required": [
+          "session_id",
+          "delivered",
+          "shadowed",
+          "ignored",
+          "changed_since_launch"
+        ],
+        "title": "SessionMcpStatus",
+        "type": "object"
+      },
       "SessionPatch": {
         "properties": {
           "archived": {
@@ -14451,6 +15410,53 @@
           "accepted"
         ],
         "title": "SteerReceipt",
+        "type": "object"
+      },
+      "SuggestionAction": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "start",
+              "dismiss"
+            ],
+            "title": "Action",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "SuggestionAction",
+        "type": "object"
+      },
+      "SuggestionActionResponse": {
+        "properties": {
+          "ask": {
+            "title": "Ask",
+            "type": "string"
+          },
+          "suggestion": {
+            "$ref": "#/components/schemas/BotSuggestion"
+          },
+          "target_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Ref"
+          }
+        },
+        "required": [
+          "suggestion",
+          "ask",
+          "target_ref"
+        ],
+        "title": "SuggestionActionResponse",
         "type": "object"
       },
       "SwitchBranchRequest": {
@@ -15607,6 +16613,267 @@
         "title": "TaskSnapshotActivePlan",
         "type": "object"
       },
+      "TidyOp": {
+        "properties": {
+          "keep_ref": {
+            "title": "Keep Ref",
+            "type": "string"
+          },
+          "op": {
+            "enum": [
+              "merge",
+              "retire",
+              "demote"
+            ],
+            "title": "Op",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          },
+          "refs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Refs",
+            "type": "array"
+          },
+          "titles": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Titles",
+            "type": "array"
+          },
+          "topic": {
+            "title": "Topic",
+            "type": "string"
+          }
+        },
+        "required": [
+          "op"
+        ],
+        "title": "TidyOp",
+        "type": "object"
+      },
+      "TidyPreview": {
+        "properties": {
+          "max_loss": {
+            "title": "Max Loss",
+            "type": "integer"
+          },
+          "ops": {
+            "items": {
+              "$ref": "#/components/schemas/TidyOp"
+            },
+            "title": "Ops",
+            "type": "array"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/TidySkip"
+            },
+            "title": "Skipped",
+            "type": "array"
+          },
+          "snapshot_rev": {
+            "title": "Snapshot Rev",
+            "type": "integer"
+          },
+          "total_active": {
+            "title": "Total Active",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "snapshot_rev",
+          "total_active",
+          "max_loss",
+          "ops",
+          "skipped"
+        ],
+        "title": "TidyPreview",
+        "type": "object"
+      },
+      "TidyRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_rev": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Rev"
+          },
+          "ops": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ops"
+          }
+        },
+        "title": "TidyRequest",
+        "type": "object"
+      },
+      "TidyResult": {
+        "properties": {
+          "applied_count": {
+            "title": "Applied Count",
+            "type": "integer"
+          },
+          "applied_rev": {
+            "title": "Applied Rev",
+            "type": "integer"
+          },
+          "can_undo": {
+            "title": "Can Undo",
+            "type": "boolean"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/TidySkip"
+            },
+            "title": "Skipped",
+            "type": "array"
+          }
+        },
+        "required": [
+          "run_id",
+          "applied_rev",
+          "applied_count",
+          "skipped",
+          "can_undo"
+        ],
+        "title": "TidyResult",
+        "type": "object"
+      },
+      "TidyRun": {
+        "properties": {
+          "applied_count": {
+            "title": "Applied Count",
+            "type": "integer"
+          },
+          "applied_rev": {
+            "title": "Applied Rev",
+            "type": "integer"
+          },
+          "can_undo": {
+            "title": "Can Undo",
+            "type": "boolean"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/TidySkip"
+            },
+            "title": "Skipped",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "applied",
+              "undone"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "applied_rev",
+          "applied_count",
+          "skipped",
+          "can_undo",
+          "status",
+          "created_at"
+        ],
+        "title": "TidyRun",
+        "type": "object"
+      },
+      "TidySkip": {
+        "properties": {
+          "index": {
+            "title": "Index",
+            "type": "integer"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "TidySkip",
+        "type": "object"
+      },
+      "TidyUndo": {
+        "properties": {
+          "restored_count": {
+            "title": "Restored Count",
+            "type": "integer"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "working_rev": {
+            "title": "Working Rev",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run_id",
+          "working_rev",
+          "restored_count"
+        ],
+        "title": "TidyUndo",
+        "type": "object"
+      },
       "TraceImpactRequest": {
         "properties": {
           "actor_id": {
@@ -16413,12 +17680,38 @@
             ],
             "title": "Default Model"
           },
+          "default_skills": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Default Skills",
+            "type": "array"
+          },
           "home_session_id": {
             "title": "Home Session Id",
             "type": "string"
           },
           "id": {
             "title": "Id",
+            "type": "string"
+          },
+          "last_patrol_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Patrol At"
+          },
+          "look_around_enabled": {
+            "title": "Look Around Enabled",
+            "type": "boolean"
+          },
+          "look_around_focus": {
+            "title": "Look Around Focus",
             "type": "string"
           },
           "name": {
@@ -16428,6 +17721,35 @@
           "role": {
             "title": "Role",
             "type": "string"
+          },
+          "safety_boundaries": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Safety Boundaries",
+            "type": "array"
+          },
+          "soul_markdown": {
+            "title": "Soul Markdown",
+            "type": "string"
+          },
+          "template_key": {
+            "anyOf": [
+              {
+                "enum": [
+                  "coordinator",
+                  "investigator",
+                  "reviewer",
+                  "architect",
+                  "custom"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Template Key"
           }
         },
         "required": [
@@ -17226,6 +18548,45 @@
         "summary": "Fork Session"
       }
     },
+    "/api/agent/sessions/{session_id}/mcp-status": {
+      "get": {
+        "operationId": "status_api_agent_sessions__session_id__mcp_status_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionMcpStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Status"
+      }
+    },
     "/api/agent/sessions/{session_id}/queue": {
       "get": {
         "operationId": "queued_turns_api_agent_sessions__session_id__queue_get",
@@ -17826,6 +19187,28 @@
         "summary": "Api List Automation Rule Results"
       }
     },
+    "/api/bot-templates": {
+      "get": {
+        "operationId": "list_bot_templates_api_bot_templates_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/BotTemplate"
+                  },
+                  "title": "Response List Bot Templates Api Bot Templates Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Bot Templates"
+      }
+    },
     "/api/canvases": {
       "get": {
         "operationId": "list_canvases_api_canvases_get",
@@ -18226,6 +19609,179 @@
           }
         },
         "summary": "Open Bot Home"
+      }
+    },
+    "/api/canvases/{canvas_id}/bots/{bot_id}/look-around": {
+      "post": {
+        "operationId": "patrol_api_canvases__canvas_id__bots__bot_id__look_around_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "title": "Bot Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "canvas_id",
+            "required": true,
+            "schema": {
+              "title": "Canvas Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LookAroundRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LookAroundResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Patrol"
+      }
+    },
+    "/api/canvases/{canvas_id}/bots/{bot_id}/suggestions": {
+      "get": {
+        "operationId": "suggestions_api_canvases__canvas_id__bots__bot_id__suggestions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "title": "Bot Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "canvas_id",
+            "required": true,
+            "schema": {
+              "title": "Canvas Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotSuggestionsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Suggestions"
+      }
+    },
+    "/api/canvases/{canvas_id}/bots/{bot_id}/suggestions/{suggestion_id}/action": {
+      "post": {
+        "operationId": "respond_api_canvases__canvas_id__bots__bot_id__suggestions__suggestion_id__action_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "title": "Bot Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "suggestion_id",
+            "required": true,
+            "schema": {
+              "title": "Suggestion Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "canvas_id",
+            "required": true,
+            "schema": {
+              "title": "Canvas Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SuggestionAction"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuggestionActionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Respond"
       }
     },
     "/api/canvases/{canvas_id}/coding/runs": {
@@ -19518,6 +21074,331 @@
           }
         },
         "summary": "Forget"
+      }
+    },
+    "/api/canvases/{canvas_id}/memory/salvage": {
+      "get": {
+        "operationId": "salvage_api_canvases__canvas_id__memory_salvage_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "canvas_id",
+            "required": true,
+            "schema": {
+              "title": "Canvas Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SalvageList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Salvage"
+      }
+    },
+    "/api/canvases/{canvas_id}/memory/salvage/{candidate_hash}/dismiss": {
+      "post": {
+        "operationId": "dismiss_api_canvases__canvas_id__memory_salvage__candidate_hash__dismiss_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "candidate_hash",
+            "required": true,
+            "schema": {
+              "title": "Candidate Hash",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "canvas_id",
+            "required": true,
+            "schema": {
+              "title": "Canvas Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SalvageDismissal"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Dismiss"
+      }
+    },
+    "/api/canvases/{canvas_id}/memory/salvage/{candidate_hash}/restore": {
+      "post": {
+        "operationId": "restore_api_canvases__canvas_id__memory_salvage__candidate_hash__restore_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "candidate_hash",
+            "required": true,
+            "schema": {
+              "title": "Candidate Hash",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "canvas_id",
+            "required": true,
+            "schema": {
+              "title": "Canvas Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestoreResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Restore"
+      }
+    },
+    "/api/canvases/{canvas_id}/memory/tidy/apply": {
+      "post": {
+        "operationId": "apply_api_canvases__canvas_id__memory_tidy_apply_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "canvas_id",
+            "required": true,
+            "schema": {
+              "title": "Canvas Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/TidyRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Req"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TidyResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Apply"
+      }
+    },
+    "/api/canvases/{canvas_id}/memory/tidy/latest": {
+      "get": {
+        "operationId": "latest_api_canvases__canvas_id__memory_tidy_latest_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "canvas_id",
+            "required": true,
+            "schema": {
+              "title": "Canvas Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/TidyRun"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Latest Api Canvases  Canvas Id  Memory Tidy Latest Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Latest"
+      }
+    },
+    "/api/canvases/{canvas_id}/memory/tidy/preview": {
+      "post": {
+        "operationId": "preview_api_canvases__canvas_id__memory_tidy_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "canvas_id",
+            "required": true,
+            "schema": {
+              "title": "Canvas Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TidyPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview"
+      }
+    },
+    "/api/canvases/{canvas_id}/memory/tidy/{run_id}/undo": {
+      "post": {
+        "operationId": "undo_api_canvases__canvas_id__memory_tidy__run_id__undo_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "canvas_id",
+            "required": true,
+            "schema": {
+              "title": "Canvas Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TidyUndo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Undo"
       }
     },
     "/api/canvases/{canvas_id}/modules": {
@@ -21791,6 +23672,184 @@
         "summary": "Health"
       }
     },
+    "/api/mcp-servers": {
+      "get": {
+        "operationId": "registry_api_mcp_servers_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostMcpRegistryView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Registry"
+      },
+      "post": {
+        "operationId": "add_api_mcp_servers_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostMcpCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostMcpMutation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add"
+      }
+    },
+    "/api/mcp-servers/builtin/memcanvas": {
+      "put": {
+        "operationId": "toggle_api_mcp_servers_builtin_memcanvas_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostMcpToggle"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostMcpMutation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Toggle"
+      }
+    },
+    "/api/mcp-servers/{name}": {
+      "delete": {
+        "operationId": "delete_api_mcp_servers__name__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostMcpMutation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete"
+      },
+      "patch": {
+        "operationId": "update_api_mcp_servers__name__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostMcpPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostMcpMutation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update"
+      }
+    },
     "/api/plans/{plan_id}": {
       "get": {
         "operationId": "get_plan_api_plans__plan_id__get",
@@ -21983,6 +24042,179 @@
           }
         },
         "summary": "Project Home"
+      }
+    },
+    "/api/projects/{project_id}/bots/{bot_id}/look-around": {
+      "post": {
+        "operationId": "patrol_api_projects__project_id__bots__bot_id__look_around_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "title": "Bot Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LookAroundRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LookAroundResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Patrol"
+      }
+    },
+    "/api/projects/{project_id}/bots/{bot_id}/suggestions": {
+      "get": {
+        "operationId": "suggestions_api_projects__project_id__bots__bot_id__suggestions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "title": "Bot Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotSuggestionsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Suggestions"
+      }
+    },
+    "/api/projects/{project_id}/bots/{bot_id}/suggestions/{suggestion_id}/action": {
+      "post": {
+        "operationId": "respond_api_projects__project_id__bots__bot_id__suggestions__suggestion_id__action_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "title": "Bot Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "suggestion_id",
+            "required": true,
+            "schema": {
+              "title": "Suggestion Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SuggestionAction"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuggestionActionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Respond"
       }
     },
     "/api/projects/{project_id}/canvases": {
@@ -22509,6 +24741,331 @@
           }
         },
         "summary": "Forget"
+      }
+    },
+    "/api/projects/{project_id}/memory/salvage": {
+      "get": {
+        "operationId": "salvage_api_projects__project_id__memory_salvage_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SalvageList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Salvage"
+      }
+    },
+    "/api/projects/{project_id}/memory/salvage/{candidate_hash}/dismiss": {
+      "post": {
+        "operationId": "dismiss_api_projects__project_id__memory_salvage__candidate_hash__dismiss_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "candidate_hash",
+            "required": true,
+            "schema": {
+              "title": "Candidate Hash",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SalvageDismissal"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Dismiss"
+      }
+    },
+    "/api/projects/{project_id}/memory/salvage/{candidate_hash}/restore": {
+      "post": {
+        "operationId": "restore_api_projects__project_id__memory_salvage__candidate_hash__restore_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "candidate_hash",
+            "required": true,
+            "schema": {
+              "title": "Candidate Hash",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestoreResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Restore"
+      }
+    },
+    "/api/projects/{project_id}/memory/tidy/apply": {
+      "post": {
+        "operationId": "apply_api_projects__project_id__memory_tidy_apply_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/TidyRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Req"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TidyResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Apply"
+      }
+    },
+    "/api/projects/{project_id}/memory/tidy/latest": {
+      "get": {
+        "operationId": "latest_api_projects__project_id__memory_tidy_latest_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/TidyRun"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Latest Api Projects  Project Id  Memory Tidy Latest Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Latest"
+      }
+    },
+    "/api/projects/{project_id}/memory/tidy/preview": {
+      "post": {
+        "operationId": "preview_api_projects__project_id__memory_tidy_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TidyPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview"
+      }
+    },
+    "/api/projects/{project_id}/memory/tidy/{run_id}/undo": {
+      "post": {
+        "operationId": "undo_api_projects__project_id__memory_tidy__run_id__undo_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TidyUndo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Undo"
       }
     },
     "/api/projects/{project_id}/sessions": {

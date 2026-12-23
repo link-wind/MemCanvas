@@ -1,5 +1,5 @@
 apps/desktop/src/components/TopBar.tsx 595
-apps/desktop/src/features/bots/useDeskNavigation.ts 484
+apps/desktop/src/features/bots/useDeskNavigation.ts 483
 apps/desktop/src/features/canvas/CanvasNodeCard.tsx 781
 apps/desktop/src/features/canvas/SmartAvoidEdge.tsx 667
 apps/desktop/src/features/canvas/layout.ts 974

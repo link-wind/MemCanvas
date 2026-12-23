@@ -35,6 +35,10 @@ export function timelineRows(
       cursor: saved?.cursor ?? 0,
       finished_at: saved?.finished_at ?? r.finishedAt ?? r.record?.finished_at,
       created_at: saved?.created_at ?? r.startedAt ?? "",
+      ride_along: saved?.ride_along ?? r.result?.coding_summary?.ride_along ??
+        r.result?.cost?.coding_summary?.ride_along ?? r.record?.cost?.coding_summary?.ride_along,
+      bot_offer: saved?.bot_offer ?? r.result?.coding_summary?.bot_offer ??
+        r.result?.cost?.coding_summary?.bot_offer ?? r.record?.cost?.coding_summary?.bot_offer,
       memory_updates: saved?.memory_updates ?? r.result?.coding_summary?.memory_updates ??
         r.record?.cost?.coding_summary?.memory_updates,
       memory_hits: r.record?.memory_hits ?? r.memoryHits ?? saved?.memory_hits,

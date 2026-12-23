@@ -1,4 +1,6 @@
 import { ProjectPicker } from "./ProjectPicker";
+import { useEntityEntry } from "../../stores/keyed";
+import { useAttentionStore } from "../../stores/useAttentionStore";
 import { useModalStore } from "../../stores/useModalStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import { useState } from "react";
@@ -23,6 +25,19 @@ import { Avatar, Icon, SessionRow } from "./DeskControls";
 import { SessionDirectory } from "./SessionDirectory";
 import { Status } from "./Status";
 import type { DeskNavigation } from "./useDeskNavigation";
+
+function BotUnreadDot({ botId, zh }: { botId: string; zh: boolean }) {
+  const unread = useEntityEntry(useAttentionStore, "unreadDoneByBot", botId) ?? 0;
+  if (!unread) return null;
+  return (
+    <i
+      className="desk-unread-dot"
+      data-unread-done="true"
+      role="status"
+      aria-label={zh ? "有已完成更新" : "Unread completion"}
+    />
+  );
+}
 
 export function WorkspaceRail({ desk }: { desk: DeskNavigation }) {
   const {
@@ -204,6 +219,11 @@ export function WorkspaceRail({ desk }: { desk: DeskNavigation }) {
                           onSelect={setTaskState}
                           options={[
                             { value: "", label: t("全部状态", "All states") },
+                            { value: "needs_you", label: t("待你处理", "Needs you") },
+                            { value: "working", label: t("进行中", "Working") },
+                            { value: "waiting", label: t("等待中", "Waiting") },
+                            { value: "done", label: t("已完成", "Done") },
+                            { value: "canceled", label: t("已取消", "Canceled") },
                             { value: "question", label: t("待回复", "Needs reply") },
                             { value: "decision", label: t("待决策", "Needs decision") },
                             { value: "approval", label: t("待审批", "Needs approval") },
@@ -285,7 +305,11 @@ export function WorkspaceRail({ desk }: { desk: DeskNavigation }) {
                             <strong>{b.name}</strong>
                             <small>{count(b)}</small>
                           </span>
-                          {forBot(b).length > 0 && <Status status="question" zh={zh} />}
+                          {forBot(b).length > 0 ? (
+                            <Status status="needs_you" zh={zh} />
+                          ) : (
+                            <BotUnreadDot botId={b.id} zh={zh} />
+                          )}
                         </button>
                       }
                     />

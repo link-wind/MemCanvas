@@ -197,23 +197,22 @@ export function useDeskNavigation(view: BotView, request: Request) {
   }
   useEffect(() => {
     if (!pendingDeskSession || activePage !== "bots") return;
-    const { id, canvasId } = pendingDeskSession;
+    const { id, canvasId, botId } = pendingDeskSession;
     let disposed = false;
     async function locate() {
       const threads = useAgentThreadsStore.getState();
       if (canvasId === cid && !threads.sessionsById[id]) await threads.loadSessions(cid);
       if (disposed || useWorkspaceStore.getState().pendingDeskSession !== pendingDeskSession) return;
       useWorkspaceStore.setState({ pendingDeskSession: null });
-      if (canvasId === cid) void openSession(id);
+      if (canvasId === cid && botId) chooseBot({ id: botId });
+      else if (canvasId === cid) void openSession(id);
     }
     void locate().catch((err) => {
       if (disposed || useWorkspaceStore.getState().pendingDeskSession !== pendingDeskSession) return;
       useWorkspaceStore.setState({ pendingDeskSession: null });
       reportError(err);
     });
-    return () => {
-      disposed = true;
-    };
+    return () => { disposed = true; };
   }, [pendingDeskSession, cid, activePage]);
   function closeTab(id: string) {
     const destination = taskSource && taskSource !== id ? taskSource : bot.home_session_id;
@@ -226,11 +225,11 @@ export function useDeskNavigation(view: BotView, request: Request) {
       [bot.id]: { active: active === id ? destination : active, tabs: tabs.filter((t) => t !== id) },
     }));
   }
-  function chooseBot(b: WorkbenchBot) {
+  function chooseBot(b: Pick<WorkbenchBot, "id">) {
     setMonitor(undefined);
     setActiveTaskId(null);
     setHighlight(undefined);
-    if (b.id === bot.id) select(b.home_session_id);
+    if (b.id === bot.id) select(bot.home_session_id);
     else {
       setTools([]);
       void request({ bot_id: b.id });

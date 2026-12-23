@@ -22,7 +22,7 @@ from memcanvas.engine.composition import estimate_tokens
 from memcanvas.engine.memory import DEFAULT_MEMORY_MAX_CHARS, read_workspace_memory
 from memcanvas.engine.repo_sync import _is_git_repo, checkout_reference
 from memcanvas.workspace import MemCanvasWorkspace
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 _CONTRACTUAL_RELATIONS = {"contradicts", "qualifies", "supersedes"}
 _LINE_ANCHOR = re.compile(r"#L([0-9]+)(?:-L?([0-9]+))?$")
@@ -85,6 +85,7 @@ class CodingTaskPacket(BaseModel):
     code_refs: list[CodingReference]
     caveats: list[EdgeCaveat | CapsuleCaveat]
     workspace_memory: str
+    ride_along: list[dict[str, str]] = Field(default_factory=list)
     rendered_prompt: str
     budget: PacketBudget
 
@@ -112,6 +113,7 @@ def build_coding_task_packet(
     read_only_folder: Path | None = None,
     read_only: bool = False,
     ambient_rules: str = "",
+    bot_persona: str = "",
     conversation_history: str = "",
     attachments_section: str = "",
 ) -> CodingTaskPacket:
@@ -254,8 +256,12 @@ def build_coding_task_packet(
         raise RevisionConflictError(canvas_id, canvas.working_rev, revision)
     code_lines = "\n".join(f"- `{ref.location}` — {ref.node_title}" for ref in references)
     redline_text = "\n".join(redlines)
-    instruction = ("Analyze only. Do not change files or request write permissions."
-                   if read_only else "Apply changes in the current checkout.")
+    instruction = (
+        "Analyze only. Do not modify files, run shell commands, or request write/execution "
+        "permissions (shell execution is disabled in read-only mode). Use read-only file "
+        "inspection, search, or direct reasoning."
+        if read_only else "Apply changes in the current checkout."
+    )
     history = (
         f"## Prior Conversation History\n\n{conversation_history}\n\n"
         if conversation_history else ""
@@ -264,6 +270,7 @@ def build_coding_task_packet(
         f"# Coding task for {canvas.title}\n\n"
         f"Canvas `{canvas_id}`, revision {canvas.working_rev}. "
         f"{instruction}\n\n"
+        f"{bot_persona + '\n\n' if bot_persona else ''}"
         f"{history}## User Task\n\n{prompt}\n\n"
         f"{f'{attachments_section}\n' if attachments_section else ''}"
         f"## Target Module & Code Refs\n\n"

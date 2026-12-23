@@ -1,5 +1,6 @@
 import type { AgentInboxItem, BotTask, BotView, WorkbenchBot } from "../../api/types";
 import type { ThreadRun } from "../../stores/useAgentThreadsStore";
+import { toWorkState, type WorkState } from "./workItems";
 
 type Group = "working" | "planned" | "closed";
 const attention = ["decision", "question", "approval", "failed", "uncertain", "interrupted", "awaiting_verification"];
@@ -65,7 +66,11 @@ export function deskModel(
   const states = new Map<number, Set<string>>();
   const projected = view.tasks.map((task) => {
     const values = new Set<string>(pending(task).map(([, i]) => i.kind));
-    if (task.kind === "plan") return task;
+    if (task.kind === "plan") {
+      const workState = toWorkState(task.status, { kind: "plan" });
+      states.set(task.number, new Set([task.status, workState]));
+      return { ...task, work_state: workState };
+    }
     if (task.kind === "task" && !["completed", "cancelled"].includes(task.status)) {
       for (const a of currentAttempts(task)) {
         if (a.status && attention.includes(a.status)) values.add(a.status);
@@ -76,10 +81,23 @@ export function deskModel(
     const status = task.kind === "task" && ["completed", "cancelled", "paused"].includes(task.status)
       ? task.status : running ? "running" : (current ?? task.status);
     values.add(status);
+    const projectedStatus = taskAttention(status, values);
+    const workState = toWorkState(projectedStatus, {
+      kind: task.kind,
+      pendingCount: pending(task).length,
+      attemptStatuses:
+        task.kind === "task"
+          ? currentAttempts(task).map((a) => a.status ?? "")
+          : [],
+    });
+    values.add(workState);
     states.set(task.number, values);
-    return { ...task, status: taskAttention(status, values) };
+    return { ...task, status: projectedStatus, work_state: workState };
   });
-  const matchesState = (task: BotTask, value: string) => !value || !!states.get(task.number)?.has(value);
+  const matchesState = (task: BotTask, value: string) =>
+    !value || task.work_state === value || !!states.get(task.number)?.has(value);
+  const workState = (task: BotTask): WorkState =>
+    task.work_state ?? toWorkState(task.status, { kind: task.kind, pendingCount: pending(task).length });
   const byBot = (b: WorkbenchBot) => projected.filter((task) => task.bot_id === b.id);
   const related = (b: WorkbenchBot) =>
     new Set([b.home_session_id, ...byBot(b).flatMap((task) => task.session_ids)]);
@@ -114,5 +132,5 @@ export function deskModel(
         : b.role || (b.coordinator ? t("项目协调者", "Coordinator") : t("暂无活动", "No activity")))
     );
   }
-  return { byBot, related, pending, waiting, forBot, mine, questions, latest, tasks, group, count, ordered, matchesState };
+  return { byBot, related, pending, waiting, forBot, mine, questions, latest, tasks, group, workState, count, ordered, matchesState };
 }

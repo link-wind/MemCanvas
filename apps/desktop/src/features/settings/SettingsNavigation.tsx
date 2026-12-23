@@ -22,6 +22,7 @@ const index: [SettingsModalTab, string, string, string, string][] = [
   ["coding", "agent", "默认 Agent", "Default agent", "本地 默认编码代理 模型 服务 连接 编码工具 CLI model local login 登录"],
   ["coding", "refresh", "重新检测", "Scan again", "安装 版本 路径 检查 installed tools version"],
   ["coding", "drift", "自动检测代码漂移", "Automatic drift checks", "git 同步 sync"],
+  ["coding", "mcp", "宿主机 MCP 服务", "Host MCP servers", "stdio HTTP memcanvas"],
   ["coding", "paths", "CLI 可执行文件路径", "CLI executable paths", "命令行"],
   ["coding", "cli-codex", "Codex 路径", "Codex path", "CLI"],
   ["coding", "cli-claude", "Claude Code 路径", "Claude Code path", "CLI"],

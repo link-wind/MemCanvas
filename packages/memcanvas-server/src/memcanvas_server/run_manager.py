@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from memcanvas.runtime import AgentEvent
 
 from memcanvas_server.coding.catalog import AgentModelCatalog
+from memcanvas_server.coding.host_mcp_tracker import HostMcpTracker
 from memcanvas_server.coding.worktree import create_worktree
 
 from .runtime.launch import launch
@@ -23,10 +24,12 @@ class RunManager(SessionRuntime):
         super().__init__()
         self._state = state
         self.catalog = AgentModelCatalog(publish=state.hub.publish_raw)
+        self.host_mcp = HostMcpTracker()
         self.turn_queue = TurnQueue(state, self)
 
     def cancel_all_runs(self, *, clear_finished=False):
         if clear_finished:
+            self.host_mcp.clear()
             self.turn_queue.clear()
         return super().cancel_all_runs(clear_finished=clear_finished)
 

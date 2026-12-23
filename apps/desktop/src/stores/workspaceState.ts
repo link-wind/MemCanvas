@@ -72,7 +72,7 @@ export interface WorkspaceView {
   defaultEntryPage: DefaultEntryPage;
   sessionDirectoryOpen: boolean;
   setSessionDirectoryOpen: (open: boolean) => void;
-  pendingDeskSession: { id: string; canvasId: string } | null;
+  pendingDeskSession: { id: string; canvasId: string; botId?: string } | null;
   activeSessionId: string | null;
   pendingDraftNodeIds: string[] | null;
   pendingTaskId: string | null;

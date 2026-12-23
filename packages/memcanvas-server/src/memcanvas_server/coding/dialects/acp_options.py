@@ -4,6 +4,37 @@ from ..antigravity_models import variant
 from ..events import _object
 
 EFFORT_KEYS = ("thought_level", "effort", "reasoning_effort", "thinking_level")
+_MODE_IDS = {"read-only": "plan", "ask": "default", "auto": "auto"}
+_AGY_HOST_RULE = (
+    "MemCanvas host permission rule: "
+    "When a turn instructs read-only / Plan analysis ('Analyze only'), "
+    "the host disables shell and write approvals and denying a permission aborts the turn; "
+    "during read-only turns NEVER call run_command, write_file, or edit_file — "
+    "use read-only file inspection, search, or direct analysis instead. "
+    "When a turn permits workspace edits ('Apply changes'), use tools normally."
+)
+
+
+def antigravity_host_meta(init_result):
+    caps = _object(_object(init_result).get("agentCapabilities"))
+    agy = _object(_object(caps.get("_meta")).get("antigravity"))
+    if _object(agy.get("systemPrompt")).get("append") is True:
+        return {"antigravity": {"systemPrompt": {"append": _AGY_HOST_RULE}}}
+    return None
+
+
+def mode_change(result, permission_mode):
+    target = _MODE_IDS.get(permission_mode)
+    modes = _object(result.get("modes"))
+    raw = modes.get("availableModes")
+    available = [
+        item if isinstance(item, str) else item.get("id") or item.get("modeId")
+        for item in (raw if isinstance(raw, list) else [])
+        if isinstance(item, (str, dict))
+    ]
+    if target and target in available and target != modes.get("currentModeId"):
+        return "session/set_mode", {"modeId": target}
+    return None
 
 
 def _option(options, keys):

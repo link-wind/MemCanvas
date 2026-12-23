@@ -28,9 +28,11 @@ from memcanvas_server.coding.attachments import (
     format_attachments_section,
     resolve_attachments,
 )
+from memcanvas_server.coding.bot_templates import session_persona
 from memcanvas_server.coding.checkout import _is_git_root
 from memcanvas_server.coding.driver import default_permission, list_dialects
 from memcanvas_server.coding.packet import build_coding_task_packet
+from memcanvas_server.coding.ride_along import claim_ride_along
 from memcanvas_server.orchestration.ambient import turn_memory
 
 from .execution import execute_run
@@ -133,7 +135,7 @@ def launch(
         if non_git:
             if (
                 isolated
-                or permission_mode != "read-only"
+                or (root is None and permission_mode != "read-only")
                 or not adapter.capabilities.folder_read_only
             ):
                 raise InvalidReferenceError("Code Mode requires a bound Git repository.")
@@ -164,15 +166,16 @@ def launch(
         if resume_session_id and (not adapter.supports_resume or resume_session_id.startswith("-")):
             raise InvalidReferenceError(f"Invalid external session for {adapter.name}.")
         history = conversation_history(ws, session) if not resume_session_id else ""
-        direct_packet = (
-            None
-            if isolated
-            else build_coding_task_packet(
+        bot_persona = session_persona(ws, canvas_id, session_id, root)
+
+        def build_packet(outbound):
+            return build_coding_task_packet(
                 ws,
                 ws_dir,
                 actor_id,
                 canvas_id,
-                prompt=prompt,
+                prompt=outbound,
+                bot_persona=bot_persona,
                 ambient_rules=rules,
                 conversation_history=history,
                 attachments_section=attachments_section,
@@ -181,13 +184,15 @@ def launch(
                 read_only_folder=root if non_git else None,
                 read_only=permission_mode == "read-only",
             )
-        )
+
+        deliver = bool(resume_session_id and prompt.strip() and not prompt.lstrip().startswith("/"))
+        direct_packet = None if isolated or deliver else build_packet(prompt)
         sync_drift = not non_git and (
             preferences.auto_sync_drift_after_code_run
             if auto_sync_drift is None
             else auto_sync_drift
         )
-        with ws.store.transaction():
+        with ws.store.transaction() as db:
             if session is None:
                 session = ws.runs.create_session(
                     f"sess_{uuid.uuid4().hex[:10]}",
@@ -198,6 +203,13 @@ def launch(
                     reasoning_effort=reasoning_effort,
                 )
             run_id = reserved_run_id or f"run_{uuid.uuid4().hex[:12]}"
+            deltas = []
+            if deliver:
+                if existing := ws.runs.check_launch(session.id, canvas_id, idempotency_key):
+                    return existing.id
+                deltas, prefix = claim_ride_along(db, session.id, run_id)
+                direct_packet = build_packet(prefix + prompt)
+                direct_packet.ride_along = deltas
             registered = ws.runs.register_run(
                 AgentRunRecord(
                     id=run_id,
@@ -212,6 +224,8 @@ def launch(
                     model=model or adapter.id,
                     prompt=prompt,
                     config={
+                        **({"ride_along": deltas, "ride_along_count": len(deltas)}
+                           if deltas else {}),
                         "mode": "code",
                         "coding_agent": adapter.id,
                         "model": model,
@@ -269,12 +283,14 @@ def launch(
         registered,
         ws=ws,
         ws_dir=ws_dir,
+        mcp_workspace=state.workspace_dir,
         root=root,
         non_git=non_git,
         adapter=adapter,
         session=session,
         model=model,
         direct_packet=direct_packet,
+        bot_persona=bot_persona,
         rules=rules,
         history=history,
         resolved_attachments=resolved_attachments,

@@ -232,6 +232,29 @@ it.each(["acp", "stream-json"])("runs agy outside Git using %s", async transport
   })));
 });
 
+it("unlocks ask and auto permissions on a bound non-Git folder while keeping direct execution", async () => {
+  const launch = vi.fn();
+  const agy = { ...session, executor: "agy" as const };
+  useWorkspaceStore.setState({
+    locale: "en",
+    repoStatus: { bound: true, is_git_repo: false, repo_root: "/tmp/testapp" } as RepoStatusResponse,
+    codingAgents: [{
+      id: "agy", name: "Antigravity", available: true, supports_acp: true,
+      acp_supported_permissions: ["read-only", "ask", "auto"], acp_supports_model_override: true,
+    }] as CodingAgentInfo[],
+  });
+  useAgentThreadsStore.setState({ launch, sessionsById: { s: agy }, draftsBySession: { s: "Build" } });
+  render(<ThreadComposer session={agy} />);
+  expect(screen.getByLabelText("Copy project path")).toHaveTextContent("testapp");
+  expect(screen.queryByRole("button", { name: "Toggle workspace mode" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Permission" }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "ask" }));
+  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  await waitFor(() => expect(launch).toHaveBeenCalledWith("c", "coding", expect.objectContaining({
+    coding_agent: "agy", execution_location: "direct", permission_mode: "ask",
+  })));
+});
+
 it("offers ACP for a running Antigravity session without inventing effort levels", async () => {
   useWorkspaceStore.setState({
     locale: "en",

@@ -1,3 +1,4 @@
+import { PatrolButton, SuggestionsCard } from "./SuggestionsCard";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import {
   ChevronDown,
@@ -15,10 +16,11 @@ import { AutomationRulesSection } from "../coordination/AutomationRulesSection";
 import { Icon } from "./DeskControls";
 import { Status, statusName } from "./Status";
 import type { DeskNavigation } from "./useDeskNavigation";
+import { WORK_STATES, workStateLabel } from "./workItems";
 
 export function ResourcePanel({ desk }: { desk: DeskNavigation }) {
   const { showDeskTool, sessionsById, zh, t, bot, cid, homeLabel, show, archived } = desk;
-  const { pending, waiting, tasks, group, count } = desk.model;
+  const { pending, waiting, tasks, workState, count } = desk.model;
   const { repoStatus, openRepoDiff } = useWorkspaceStore();
   const { showInspector, right, setRight, resource, setResource, search, match } = desk.layout;
   const {
@@ -37,11 +39,7 @@ export function ResourcePanel({ desk }: { desk: DeskNavigation }) {
     ["home", t("任务", "Tasks"), ListChecks],
     ["files", t("文件", "Files"), Files],
   ] as const;
-  const groups = [
-    ["working", t("进行中", "In progress")],
-    ["planned", t("计划中", "Planned")],
-    ["closed", t("已结束", "Closed")],
-  ] as const;
+  const groups = WORK_STATES.map((state) => [state, workStateLabel(state, zh)] as const);
   const visibleTasks = tasks.filter((task) => match("#" + task.number + " " + task.title) || match(bot.name));
   const resourceToggle = (
     <Icon label={t("切换资源栏", "Toggle resources")} onClick={() => setRight(!right)}>
@@ -70,8 +68,9 @@ export function ResourcePanel({ desk }: { desk: DeskNavigation }) {
         <div className="desk-owner">
           <div>
             <strong>{bot.name}</strong>
-            <small>{count(bot)}</small>
+            <small className="min-w-0 truncate" title={bot.role || undefined}>{count(bot)}</small>
           </div>
+          <PatrolButton zh={zh} />
           {!archived && (
             <Icon label={t("编辑 Bot", "Edit bot")} onClick={() => show("edit")}>
               <Pencil />
@@ -82,6 +81,7 @@ export function ResourcePanel({ desk }: { desk: DeskNavigation }) {
           </Icon>
         </div>
         <div hidden={resource !== "home"}>
+          <SuggestionsCard zh={zh} />
           {waiting.length > 0 && (
             <section className="desk-waiting" aria-label={t("等你处理", "Needs you")}>
               <h3>
@@ -133,16 +133,18 @@ export function ResourcePanel({ desk }: { desk: DeskNavigation }) {
             </section>
           )}
           {groups.map(([key, title]) => {
-            const groupRows = visibleTasks.filter((task) => group(task) === key);
+            const groupRows = visibleTasks.filter((task) => workState(task) === key);
             if (!groupRows.length) return null;
             return (
-              <details key={key} open className="desk-group">
+              <details key={key} open={key !== "canceled"} className="desk-group" data-work-group={key}>
                 <summary>
                   <ChevronDown />
                   {title}
                 </summary>
-                {groupRows.map((task) => (
-                  <div key={task.number}>
+                {groupRows.map((task) => {
+                  const state = workState(task);
+                  return (
+                  <div key={task.number} data-work-state={state}>
                     <button
                       className="desk-row"
                       aria-pressed={
@@ -151,10 +153,12 @@ export function ResourcePanel({ desk }: { desk: DeskNavigation }) {
                       onClick={() => jump(task)}
                       title={task.title}
                     >
-                      <Status status={task.status} zh={zh} />
+                      <Status status={state} zh={zh} />
                       <small>#{task.number}</small>
                       <span>{task.title || task.source_id}</span>
-                      <small>{statusName(task.status, zh)}</small>
+                      <small>
+                        {state === "needs_you" ? statusName(task.status, zh) : workStateLabel(state, zh)}
+                      </small>
                     </button>
                     {task.kind === "task" &&
                       task.source_id === taskId &&
@@ -189,7 +193,8 @@ export function ResourcePanel({ desk }: { desk: DeskNavigation }) {
                         </div>
                       )}
                   </div>
-                ))}
+                  );
+                })}
               </details>
             );
           })}

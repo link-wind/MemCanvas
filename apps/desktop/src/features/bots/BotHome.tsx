@@ -1,3 +1,4 @@
+import { Patrol, usePatrol } from "./SuggestionsCard";
 import { ComposerBots, ComposerCommands } from "../chat/composer/ComposerAutocompleteMenu";
 import { useComposerMediaStore } from "../chat/composer/useComposerMediaStore";
 import { useAgentThreadsStore } from "../../stores/useAgentThreadsStore";
@@ -6,10 +7,12 @@ import type { BotView } from "../../api/types";
 import { ResizablePaneShell } from "../../components/ui";
 import { isMacTauri } from "../../platform/bridge";
 import { useCanvasStore } from "../../stores/useCanvasStore";
+import { useAttentionSync } from "../../stores/useAttentionStore";
 import { useModalStore } from "../../stores/useModalStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import { CanvasOverlayHost } from "./CanvasOverlayHost";
 import { CanvasDetails } from "./CanvasPanels";
+import { BotOfferActions } from "./BotOfferCard";
 import { ChatHost } from "./ChatHost";
 import "./desk.css";
 import { DeskDialog } from "./DeskDialog";
@@ -70,6 +73,7 @@ function Workspace({ cid, dir }: { cid: string; dir: string }) {
 
 function Desktop({ view, request }: { view: BotView; request: Request }) {
   const desk = useDeskNavigation(view, request);
+  useAttentionSync(desk);
   const { deskTool, showDeskTool, zh, t, bot, workers, independent, sheet, setSheet, root, dual, show, back } =
     desk;
   const { openSettingsModal } = useModalStore.getState();
@@ -87,6 +91,7 @@ function Desktop({ view, request }: { view: BotView; request: Request }) {
     }
     if (draft) setSeedGoal(draft);
   };
+  const patrol = usePatrol(bot, view.writable, right, () => desk.tabs.chooseBot(bot));
   const actions = [
     { name: "plan", label: t("新建目标分工", "New goal plan"), run: startPlanFromDraft },
     { name: "split", label: dual, run: () => startWatch() },
@@ -98,6 +103,10 @@ function Desktop({ view, request }: { view: BotView; request: Request }) {
     { name: "canvas", label: t("查看项目结构", "Project structure"), run: () => showDeskTool("canvas") },
     { name: "files", label: t("文件与 Git", "Files & Git"), run: () => showDeskTool("files") },
     { name: "diff", label: t("查看文件与变更", "Files & Git diff"), run: () => showDeskTool("files") },
+    ...(patrol.allowed ? [
+      { name: "look-around", label: t("快速巡检", "Quick patrol"), run: () => void patrol.run("quick") },
+      { name: "deep-patrol", label: t("深度巡检", "Deep patrol"), run: () => void patrol.run("deep") },
+    ] : []),
   ];
   const hasLeft = left || showDirectory;
   const hasRight = showInspector || (right && !monitor && !deskTool);
@@ -108,6 +117,15 @@ function Desktop({ view, request }: { view: BotView; request: Request }) {
   ) : undefined;
   return (
     <div ref={root} data-overlay-root="" className={"desk" + (isMacTauri() ? " desk-mac" : "")}>
+      <BotOfferActions.Provider value={{ writable: view.writable, request: async params => {
+        const next = await request(params);
+        if (next) {
+          desk.watcher.setMonitor(undefined);
+          setActiveTaskId(null);
+        }
+        return next;
+      } }}>
+      <Patrol.Provider value={patrol}>
       <ComposerBots.Provider value={view}>
       <ComposerCommands.Provider value={actions}>
         <div className="desk-body">
@@ -145,6 +163,8 @@ function Desktop({ view, request }: { view: BotView; request: Request }) {
         </div>
       </ComposerCommands.Provider>
       </ComposerBots.Provider>
+      </Patrol.Provider>
+      </BotOfferActions.Provider>
       {sheet && (
         <DeskDialog
           key={sheet.kind}

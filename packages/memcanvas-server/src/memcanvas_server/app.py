@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from fastapi import (
     FastAPI,
+    HTTPException,
     Request,
 )
 from fastapi.middleware.cors import CORSMiddleware
@@ -24,14 +25,20 @@ from memcanvas.domain.errors import (
     RunConflictError,
     SnapshotInUseError,
 )
-
 from memcanvas.storage.project_repo import project_scope
-from memcanvas_server.project_context import request_project
-from fastapi import HTTPException
+
 from memcanvas_server.contracts.stream import register_stream_contracts
 from memcanvas_server.demo import seed_media_app_demo, seed_scientific_demo
 from memcanvas_server.orchestration.coordinator import Coordinator
-from memcanvas_server.routers import git, memory, orchestration, projects, sessions, system
+from memcanvas_server.project_context import request_project
+from memcanvas_server.routers import (
+    git,
+    memory,
+    orchestration,
+    projects,
+    sessions,
+    system,
+)
 from memcanvas_server.routers.common import (
     _ALLOWED_CORS_ORIGINS,
     _is_valid_bearer_header,

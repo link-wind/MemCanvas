@@ -2,8 +2,12 @@ import type * as Wire from "./schema.generated";
 import type { AgentRunResult } from "./schema.generated";
 
 export type * from "./schema.generated";
+export type HostMcpTransport = Wire.HostMcpCreate["transport"];
+export type TidyApply = Pick<Wire.TidyPreview, "ops"> & { expected_rev: number };
 export type MemoryCategory = Wire.MemoryItem["category"];
 export type ReviewOptions = Wire.ReviewRequest;
+export type BotTemplateKey = NonNullable<Wire.WorkbenchBot["template_key"]>;
+export type PatrolMode = NonNullable<Wire.LookAroundRequest["mode"]>;
 export type BotRequest = Wire.Post["/api/canvases/{canvas_id}/bot-home"]["body"];
 export type CapsuleContract = Wire.CapsuleContract_Output;
 export type CodingPreferences = Wire.CodingPreferences & Required<Pick<Wire.CodingPreferences,

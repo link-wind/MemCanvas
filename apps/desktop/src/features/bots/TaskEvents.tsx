@@ -11,6 +11,7 @@ import { BriefDetails, InlinePlanCard } from "../chat/InlinePlanCard";
 import { Message } from "../chat/Message";
 import { currentAttempts } from "./deskModel";
 import { Status, statusName } from "./Status";
+import { isCoordinatorOnlyEvent } from "./workItems";
 
 const labels: Record<string, [string, string]> = {
   ...eventLabels,
@@ -223,6 +224,7 @@ export const TaskEvents = memo(function TaskEvents({
           return (
             <EventRow
               key={e.id}
+              visibility="coordinator_only"
               summary={[labels[kind][zh ? 0 : 1], who, question || answer].filter(Boolean).join(" · ")}
             >
               <p>{question}</p>
@@ -261,6 +263,7 @@ export const TaskEvents = memo(function TaskEvents({
         return (
           <EventRow
             key={e.id}
+            visibility={isCoordinatorOnlyEvent(e) ? "coordinator_only" : "user_facing"}
             summary={[labels[kind][zh ? 0 : 1], who, e.summary].filter(Boolean).join(" · ")}
           >
             {e.summary}

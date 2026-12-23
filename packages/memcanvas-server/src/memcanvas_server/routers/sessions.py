@@ -6,13 +6,7 @@ import json
 from collections.abc import AsyncIterator
 from typing import Any
 
-from fastapi import (
-    APIRouter,
-    HTTPException,
-    Query,
-    WebSocket,
-    WebSocketDisconnect,
-)
+from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from memcanvas.domain.errors import NotFoundError
 from memcanvas.engine.artifacts import load_workspace_repo_root
@@ -24,10 +18,12 @@ from memcanvas_server.bot_home import (
     patch_session_options,
 )
 from memcanvas_server.coding.attachments import format_attachments_section, resolve_attachments
+from memcanvas_server.coding.bot_templates import TEMPLATES, BotTemplate
 from memcanvas_server.coding.skills import discover_skills
 from memcanvas_server.contracts import bots, runs, sessions
 from memcanvas_server.contracts.skills import ComposerSkill
 from memcanvas_server.orchestration.inbox import unified
+from memcanvas_server.routers import look_around
 from memcanvas_server.routers.attachments import router as attachments_router
 from memcanvas_server.routers.common import _ensure_canvas_role, _is_allowed_ws_origin
 from memcanvas_server.routers.queue import router as queue_router
@@ -48,6 +44,12 @@ def router(state: ServerState, workspace_change_lock: asyncio.Lock) -> APIRouter
     api.include_router(history_router(state, workspace_change_lock))
     api.include_router(queue_router(state, workspace_change_lock))
     api.include_router(attachments_router(state, workspace_change_lock))
+    api.include_router(look_around.router(state))
+    api.include_router(look_around.router(state, project=True))
+
+    @api.get("/api/bot-templates")
+    def list_bot_templates() -> list[BotTemplate]:
+        return TEMPLATES
 
     @api.get("/api/canvases/{canvas_id}/skills")
     def list_skills(canvas_id: str) -> list[ComposerSkill]:
@@ -73,11 +75,7 @@ def router(state: ServerState, workspace_change_lock: asyncio.Lock) -> APIRouter
             _ensure_canvas_role(ws, "human", canvas_id, "read")
             rev = state.hub.current_rev
             result = bot_home(
-                ws,
-                canvas_id,
-                req,
-                state.run_manager.inbox(),
-                prefs=state.coding_preferences(),
+                ws, canvas_id, req, state.run_manager.inbox(), prefs=state.coding_preferences()
             )
             if req.action != "open":
                 rev = state.hub.publish_raw(

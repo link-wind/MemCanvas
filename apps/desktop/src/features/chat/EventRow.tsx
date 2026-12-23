@@ -6,9 +6,10 @@ type Props = {
   icon?: ReactNode;
   children?: ReactNode;
   onOpen?: () => void;
+  visibility?: "coordinator_only" | "user_facing";
 };
 
-export function EventRow({ summary, icon, children, onOpen }: Props) {
+export function EventRow({ summary, icon, children, onOpen, visibility }: Props) {
   const [expanded, setExpanded] = useState(false);
   const line = (
     <>
@@ -16,12 +17,13 @@ export function EventRow({ summary, icon, children, onOpen }: Props) {
       <span>{summary}</span>
     </>
   );
-  if (!children && !onOpen) return <div className="chat-line">{line}</div>;
+  if (!children && !onOpen) return <div className="chat-line" data-visibility={visibility}>{line}</div>;
   return (
     <>
       <button
         type="button"
         className="chat-line"
+        data-visibility={visibility}
         title={summary}
         aria-expanded={children ? expanded : undefined}
         onClick={onOpen ?? (() => setExpanded(!expanded))}

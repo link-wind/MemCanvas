@@ -124,6 +124,9 @@ def router(state: ServerState, workspace_change_lock: asyncio.Lock) -> APIRouter
         response.headers["Cache-Control"] = "no-store"
         return await account_summary(agent, state.coding_preferences().cli_overrides)
 
+    from . import host_mcp
+
+    api.include_router(host_mcp.router(state))
     return api
 
 

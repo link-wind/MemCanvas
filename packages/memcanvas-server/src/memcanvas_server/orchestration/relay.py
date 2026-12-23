@@ -252,8 +252,18 @@ def relay_live(state, run_id, meta):
             question=questions[0]["question"],
         ),
     )
+    from .work_items import event_visibility
+
     state.hub.publish_raw(
-        {"event_type": "task.updated", "canvas_id": event["canvas_id"], "payload": {"task_id": tid}}
+        {
+            "event_type": "task.updated",
+            "canvas_id": event["canvas_id"],
+            "payload": {
+                "task_id": tid,
+                "message_type": event.get("message_type"),
+                "visibility": event_visibility(event.get("message_type")),
+            },
+        }
     )
     return True
 
