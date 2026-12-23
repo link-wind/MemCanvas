@@ -399,6 +399,8 @@ def test_direct_sse_persists_diffs_drift_and_otlp(
         assert [event["event_type"] for event in events] == [
             "run.started",
             "step.started",
+            "coding.phase",
+            "coding.phase",
             "tool.called",
             "tool.completed",
             "llm.delta",
@@ -803,11 +805,11 @@ import sys, json, subprocess
 sys.stdin.read()
 root = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()
 assert Path(root).resolve() == Path.cwd()
-assert ("--resume" in sys.argv) == Path("ran").exists()
+# A worktree turn invalidates the direct checkout's former native history.
+assert ("--resume" in sys.argv) == bool(int(sys.argv[1]))
 Path("ran").touch()
 print(json.dumps({"type": "system", "subtype": "init", "session_id": Path.cwd().name}))
 """)
-    monkeypatch.setattr(ClaudeCodeAdapter, "executable", lambda self: [sys.executable, str(script)])
     app = create_app(repo.parent / "workspace")
     with TestClient(app) as client:
         cid = _initialize(client, repo)
@@ -815,7 +817,14 @@ print(json.dumps({"type": "system", "subtype": "init", "session_id": Path.cwd().
         monkeypatch.setenv("GIT_WORK_TREE", str(repo))
         ws = app.state.memcanvas.workspace
         session = ws.runs.create_session("s", cid, executor="claude")
-        for location in ("direct", "worktree", "direct"):
+        for location, resume in (
+            ("direct", False), ("direct", True), ("worktree", False),
+            ("direct", False), ("direct", True),
+        ):
+            monkeypatch.setattr(
+                ClaudeCodeAdapter, "executable",
+                lambda self, enabled=resume: [sys.executable, str(script), str(int(enabled))],
+            )
             result = _stream(
                 client,
                 cid,
@@ -827,7 +836,7 @@ print(json.dumps({"type": "system", "subtype": "init", "session_id": Path.cwd().
             assert result[-1]["event_type"] == "run.completed", result[-1]
         ids = ws.runs.get_session(session.id).external_session
         (checkout,) = ws.runs.list_checkouts(repo_root=str(repo))
-        assert ids == {
+        assert {k: v["thread_id"] for k, v in ids.items()} == {
             json.dumps(["claude", str(repo), None]): repo.name,
             json.dumps(["claude", str(repo), checkout.id]): checkout.id,
         }

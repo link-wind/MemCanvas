@@ -231,12 +231,12 @@ def test_undo_restores_graph_links_and_recreates_missing_node(memory, desk):
 
 
 def test_capture_failure_does_not_fail_the_run(desk, monkeypatch):
-    from memcanvas_server.runtime import execution
+    from memcanvas_server.runtime import terminal
 
     def fail(*args, **kwargs):
         raise RuntimeError("memory unavailable")
 
-    monkeypatch.setattr(execution, "capture_turn_memory", fail)
+    monkeypatch.setattr(terminal, "capture_turn_memory", fail)
     run = wait(desk[0], launch(desk, "basic", prompt="记住：统一使用本地存储"))
     assert run["status"] == "completed"
     assert not run["cost"]["coding_summary"].get("memory_updates")

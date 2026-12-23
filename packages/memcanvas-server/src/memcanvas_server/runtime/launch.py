@@ -12,10 +12,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Literal
 
-from memcanvas.domain.errors import InvalidReferenceError
+from memcanvas.domain.errors import InvalidReferenceError, RunConflictError
 from memcanvas.engine.artifacts import load_workspace_repo_root
 from memcanvas.storage.run_repo import AgentRunRecord
 
+from memcanvas_server.coding import context_handoff as context
 from memcanvas_server.coding.adapters import (
     CodingAgentId,
     CodingTransport,
@@ -26,17 +27,16 @@ from memcanvas_server.coding.adapters import (
 from memcanvas_server.coding.attachments import (
     ComposerAttachmentRef,
     format_attachments_section,
-    resolve_attachments,
 )
 from memcanvas_server.coding.bot_templates import session_persona
 from memcanvas_server.coding.checkout import _is_git_root
 from memcanvas_server.coding.driver import default_permission, list_dialects
+from memcanvas_server.coding.instances import Registry
 from memcanvas_server.coding.packet import build_coding_task_packet
 from memcanvas_server.coding.ride_along import claim_ride_along
 from memcanvas_server.orchestration.ambient import turn_memory
 
 from .execution import execute_run
-from .session_history import conversation_history
 from .session_runtime import ActiveRun
 
 if TYPE_CHECKING:
@@ -57,6 +57,7 @@ def launch(
     actor_id: str,
     prompt: str,
     coding_agent: CodingAgentId | None = None,
+    provider_instance_id: str | None = None,
     transport: CodingTransport = "auto",
     permission_mode: PermissionMode | None = None,
     execution_location: Literal["direct", "worktree"] = "direct",
@@ -72,6 +73,7 @@ def launch(
     follow_up_of_attempt_id: str | None = None,
     resume_session_id: str | None = None,
     replay_prompt: str | None = None,
+    reset_context: bool = False,
     focused_node_id: str | None = None,
     working_budget: int = 1600,
     auto_sync_drift: bool | None = None,
@@ -105,6 +107,9 @@ def launch(
             session
             if inherit_session_options and session and session.executor == adapter.id
             else None
+        )
+        adapter = Registry(state).bind(
+            adapter, provider_instance_id or (inherit.provider_instance_id if inherit else None)
         )
         chosen_model = model.strip() if isinstance(model, str) else None
         chosen_effort = reasoning_effort.strip() if isinstance(reasoning_effort, str) else None
@@ -146,26 +151,37 @@ def launch(
                 root = Path(runtime._scratch[ws_dir].name).resolve()
             elif not root.is_dir():
                 raise InvalidReferenceError("The bound folder is unavailable.")
-        resolved_attachments = resolve_attachments(ws_dir, attachments)
+        latest = None if reset_context else context.latest_turn(ws, session)
+        resolved_attachments = context.carry_attachments(ws_dir, attachments, latest)
         attachments_section = format_attachments_section(resolved_attachments)
         hits, rules = turn_memory(
             ws, ws_dir, canvas_id, prompt, session, focused_node_id, artifact_seed
         )
         if not adapter.executable():
             raise InvalidReferenceError(f"{adapter.name} CLI is unavailable.")
-        direct_key = json.dumps([adapter.id, str(root), None])
+        direct_key = json.dumps([adapter.continuation_key, str(root), None])
         if resume_session_id and not session:
             raise InvalidReferenceError("Resume requires the original MemCanvas session.")
         if isolated and resume_session_id:
             raise InvalidReferenceError("A new worktree cannot resume another checkout.")
-        if session and adapter.supports_resume and not isolated and not follow_up_of_attempt_id:
+        if reset_context:
+            resume_session_id = None
+        elif session and adapter.supports_resume and not isolated and not follow_up_of_attempt_id:
             saved = session.external_session.get(direct_key)
-            if resume_session_id and resume_session_id != saved:
-                raise InvalidReferenceError("External session does not match this checkout.")
-            resume_session_id = saved
+            resume_session_id = context.native_id(
+                saved, latest, adapter.continuation_key, resume_session_id
+            )
         if resume_session_id and (not adapter.supports_resume or resume_session_id.startswith("-")):
             raise InvalidReferenceError(f"Invalid external session for {adapter.name}.")
-        history = conversation_history(ws, session) if not resume_session_id else ""
+        run_id = reserved_run_id or f"run_{uuid.uuid4().hex[:12]}"
+        handoff = (
+            context.build_handoff(ws, session, adapter, resolved_attachments, run_id=run_id)
+            if latest and not resume_session_id and not follow_up_of_attempt_id else None
+        )
+        switched = latest and not handoff and not follow_up_of_attempt_id and any(
+            latest[1].config.get(k) != v
+            for k, v in (("model", model), ("reasoning_effort", reasoning_effort))
+        )
         bot_persona = session_persona(ws, canvas_id, session_id, root)
 
         def build_packet(outbound):
@@ -177,7 +193,6 @@ def launch(
                 prompt=outbound,
                 bot_persona=bot_persona,
                 ambient_rules=rules,
-                conversation_history=history,
                 attachments_section=attachments_section,
                 focused_node_id=focused_node_id,
                 working_budget=working_budget,
@@ -199,14 +214,21 @@ def launch(
                     canvas_id,
                     title=prompt.strip()[:60],
                     executor=adapter.id,
+                    provider_instance_id=adapter.provider_instance_id,
                     model=model or "",
                     reasoning_effort=reasoning_effort,
                 )
-            run_id = reserved_run_id or f"run_{uuid.uuid4().hex[:12]}"
-            deltas = []
-            if deliver:
+            else:
                 if existing := ws.runs.check_launch(session.id, canvas_id, idempotency_key):
                     return existing.id
+                if not reset_context:
+                    current = ws.runs.get_session(session.id)
+                    if (current.context_cleared_after_rowid != session.context_cleared_after_rowid
+                            or current.external_session != session.external_session
+                            or context.latest_turn(ws, current) != latest):
+                        raise RunConflictError("Session history changed during launch. Retry.")
+            deltas = []
+            if deliver:
                 deltas, prefix = claim_ride_along(db, session.id, run_id)
                 direct_packet = build_packet(prefix + prompt)
                 direct_packet.ride_along = deltas
@@ -227,7 +249,13 @@ def launch(
                         **({"ride_along": deltas, "ride_along_count": len(deltas)}
                            if deltas else {}),
                         "mode": "code",
+                        "continuation_key": adapter.continuation_key,
+                        **({"model_switch": " · ".join(filter(None, (model, reasoning_effort)))
+                            or adapter.name} if switched else {}),
+                        **({"context_reset": True} if reset_context else {}),
+                        **({"handoff": handoff.metadata} if handoff else {}),
                         "coding_agent": adapter.id,
+                        "provider_instance_id": adapter.provider_instance_id,
                         "model": model,
                         "reasoning_effort": reasoning_effort,
                         "transport": effective_transport,
@@ -269,6 +297,7 @@ def launch(
                 logging.getLogger(__name__).warning("Could not save model choice", exc_info=True)
         active = ActiveRun(
             capabilities=adapter.capabilities,
+            provider_instance_id=adapter.provider_instance_id,
             run_id=run_id,
             canvas_id=canvas_id,
             session_id=session.id,
@@ -292,7 +321,7 @@ def launch(
         direct_packet=direct_packet,
         bot_persona=bot_persona,
         rules=rules,
-        history=history,
+        handoff=handoff,
         resolved_attachments=resolved_attachments,
         attachments_section=attachments_section,
         resume_session_id=resume_session_id,

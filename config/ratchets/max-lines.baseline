@@ -3,7 +3,7 @@ apps/desktop/src/features/bots/useDeskNavigation.ts 483
 apps/desktop/src/features/canvas/CanvasNodeCard.tsx 781
 apps/desktop/src/features/canvas/SmartAvoidEdge.tsx 667
 apps/desktop/src/features/canvas/layout.ts 974
-apps/desktop/src/features/inspector/AgentRunTab.tsx 768
+apps/desktop/src/features/inspector/AgentRunTab.tsx 757
 apps/desktop/src/features/inspector/AgentTraceList.tsx 486
 apps/desktop/src/features/inspector/ContextInspectorTab.tsx 806
 apps/desktop/src/features/memory/ProjectMemoryPanel.tsx 440
@@ -18,7 +18,6 @@ packages/memcanvas-core/src/memcanvas/engine/composition.py 827
 packages/memcanvas-core/src/memcanvas/engine/composition_validator.py 381
 packages/memcanvas-core/src/memcanvas/engine/consolidation.py 617
 packages/memcanvas-core/src/memcanvas/engine/export_backup.py 363
-packages/memcanvas-mcp/src/memcanvas_mcp/server.py 923
 packages/memcanvas-server/src/memcanvas_server/coding/integration.py 717
 packages/memcanvas-server/src/memcanvas_server/demo.py 862
 packages/memcanvas-server/src/memcanvas_server/ingestion/pipeline.py 484

@@ -50,4 +50,4 @@ export {
   type ResolvedTheme,
   type ThemePreference,
 } from "./theme";
-export { Tooltip, TooltipProvider } from "./Tooltip";
+export { Tooltip } from "./Tooltip";

@@ -15,8 +15,10 @@ from typing import Any
 def handle_account(send, rpc, request, probe):
     params = request["params"]
     assert params == {"refreshToken": False}
+    shadow = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")) != Path.home() / ".codex"
     send(id=request["id"], result={"account": {
-        "type": "chatgpt", "planType": "Plus", "email": "developer@example.test",
+        "type": "chatgpt", "planType": "Plus",
+        "email": "team@example.test" if shadow else "developer@example.test",
         "ignored": "never-forward",
     }})
     if probe:
@@ -35,7 +37,10 @@ def handle_account(send, rpc, request, probe):
 
 def handle_model_list(send: Callable[..., None], request_id: Any) -> None:
     home = Path(os.environ["CODEX_HOME"])
-    assert home == Path.home() / ".codex" and home.parent.name.startswith(("mc-", "memcanvas-e2e-"))
+    assert Path.home().name.startswith(("mc-", "memcanvas-e2e-"))
+    if home != Path.home() / ".codex":
+        assert home.parent == Path.home() / ".memcanvas/instances/codex"
+        assert (home / "sessions").resolve() == (Path.home() / ".codex/sessions").resolve()
     home.mkdir(exist_ok=True)
     # Tests can hold the result until the socket and initial loading GET are both observed.
     deadline = time.monotonic() + 4
@@ -90,7 +95,8 @@ def handle_orca_turn(
             and Path(str(b.get("path") or "")).read_bytes().startswith(b"\x89PNG")
         ]
         has_pasted = "## Attached Files & Context" in text and "pasted-" in text
-        answer = f"MEDIA_OK images={len(images)} has_pasted_text={has_pasted} model={mode} effort={effort}"
+        answer = (f"MEDIA_OK images={len(images)} has_pasted_text={has_pasted} "
+                  f"model={mode} effort={effort}")
         event("item/completed", item={"type": "agentMessage", "id": "media", "text": answer})
         event("turn/completed", turn={"id": "turn", "status": "completed"})
         return
@@ -108,7 +114,8 @@ def handle_orca_turn(
         return
     tool_item = {"type": "commandExecution", "id": "t1", "command": "echo inspect", "cwd": cwd}
     event("item/started", item=tool_item)
-    event("item/completed", item={**tool_item, "exitCode": 0, "status": "completed", "aggregatedOutput": "ok"})
+    event("item/completed", item={**tool_item, "exitCode": 0, "status": "completed",
+                                  "aggregatedOutput": "ok"})
     steered: list[str] = []
     if "ORCA_WAIT" in text:
         marker = root / "release-orca"

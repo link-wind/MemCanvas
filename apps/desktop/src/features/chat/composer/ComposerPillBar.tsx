@@ -23,6 +23,7 @@ function formatBytes(size: number): string {
 
 export interface ComposerPillBarProps {
   sessionId: string;
+  editing?: boolean;
   canvasId: string;
   prompt: string;
   notes: DiffNote[];
@@ -34,7 +35,7 @@ export interface ComposerPillBarProps {
 }
 
 export function ComposerPillBar({
-  sessionId,
+  sessionId, editing,
   canvasId,
   prompt,
   notes,
@@ -80,7 +81,7 @@ export function ComposerPillBar({
   function removeAttachment(item: ComposerAttachmentItem) {
     useComposerMediaStore.getState().removeAttachment(sessionId, item.id);
     if (preview?.id === item.id) setPreview(null);
-    if (ready(item)) void client?.deleteComposerAttachment?.(canvasId, item.id).catch(() => {});
+    if (!editing && ready(item)) void client?.deleteComposerAttachment?.(canvasId, item.id).catch(() => {});
   }
 
   function startPlanFromRefs() {

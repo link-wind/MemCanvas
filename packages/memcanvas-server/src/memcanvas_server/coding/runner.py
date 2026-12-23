@@ -61,6 +61,7 @@ async def stream_coding_run(
     host_mcp: HostMcpResolution | None = None,
     on_mcp: Callable[[], None] | None = None,
     external_session_id: str | None = None,
+    on_thread=None,
     transport: Literal["stream-json", "acp", "app-server"] = "stream-json",
     codex: CodexAppServer | None = None,
     claude: ClaudeSession | None = None,
@@ -98,6 +99,9 @@ async def stream_coding_run(
     ):
         yield event
 
+    def phase(name: str) -> AgentEvent:
+        return AgentEvent(run_id=run_id, step=1, event_type="coding.phase", payload={"phase": name})
+
     resolved = host_mcp or HostMcpResolution()
     redact = redactor(resolved)
     with launch_config(adapter.id, transport, argv, resolved) as (argv, extra_env):
@@ -117,11 +121,17 @@ async def stream_coding_run(
                 if claude
                 else argv
             )
+            from .instances import agy_cli_env
+
+            spawn_env = {**adapter.process_env(checkout_environment()), **extra_env}
+            if transport != "acp":
+                spawn_env = agy_cli_env(adapter, spawn_env)
+            yield phase("connecting")
             spawn = asyncio.create_task(
                 asyncio.create_subprocess_exec(
                     *command,
                     cwd=str(env.workdir),
-                    env={**adapter.process_env(checkout_environment()), **extra_env},
+                    env=spawn_env,
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
@@ -201,7 +211,14 @@ async def stream_coding_run(
                 items = _stream_json_output(process, adapter, cancel_event, auth_failure)
             try:
                 async with aclosing(items):
+                    if transport == "stream-json" and not control:
+                        yield phase("waiting_first_token")
                     async for item in items:
+                        if item.kind == "phase":
+                            yield phase(item.text)
+                            continue
+                        if item.kind == "session" and item.session_id and on_thread:
+                            on_thread(item.session_id)
                         if item.kind == "session" and transport != "stream-json" and on_mcp:
                             on_mcp()
                         item = item.model_copy(

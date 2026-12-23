@@ -9,6 +9,7 @@ export interface ComposerAttachmentItem extends ComposerAttachment {
   file?: File;
   localPreviewUrl?: string;
   pastedText?: string;
+  queued?: boolean;
 }
 
 export interface ComposerMemoryRef {

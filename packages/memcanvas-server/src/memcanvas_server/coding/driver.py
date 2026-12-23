@@ -123,6 +123,18 @@ class AgentDriver:
     account_stderr = False
     control_session = None
 
+    profile: Path | None = None
+    profile_args: tuple[str, ...] = ()
+    instance_id: str | None = None
+
+    @property
+    def provider_instance_id(self):
+        return self.instance_id or self.id
+
+    @property
+    def continuation_key(self):
+        return "codex" if self.id == "codex" else self.provider_instance_id
+
     def login_error(self, line: str) -> str | None:
         return None
 
@@ -194,6 +206,9 @@ class AgentDriver:
         return [str(Path(path).absolute())] if path else []
 
     def process_env(self, env: dict[str, str]) -> dict[str, str]:
+        from .instances import profile_env
+
+        env = profile_env(self, dict(env))
         if sys.platform != "darwin":
             return env
         paths = (env.get("PATH") or os.defpath).split(os.pathsep)

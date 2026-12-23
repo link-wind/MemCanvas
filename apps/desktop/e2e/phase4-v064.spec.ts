@@ -79,6 +79,7 @@ test("rich scripted transcript, reload, themes, fork and rewind", async ({ page 
     await expect(story.locator(".mc-reasoning")).toContainText("思考中");
     for (const reload of [false, true]) {
       if (reload) await page.reload();
+      await story.getByRole("button", { name: /^已用时/ }).click();
       await expect(story.locator(".mc-reasoning")).toContainText("已思考");
       await expect(story.locator(".mc-tool-run")).toContainText("读取了 1 个文件 · 编辑了 1 个文件 · 运行了 pytest ✓");
       await expect(story.locator(".mc-markdown")).toContainText("三个测试均通过");
@@ -128,11 +129,13 @@ test("rich scripted transcript, reload, themes, fork and rewind", async ({ page 
     const stage = page.locator('[data-thread="' + sid + '"]:visible');
     await expect(stage.locator(".desk-user")).toHaveText(prompt);
     await expect(stage.locator(".mc-markdown")).toContainText("三个测试均通过");
+    await stage.getByRole("button", { name: /^已用时/ }).click();
     await expect(stage.locator(".mc-tool-run")).toContainText("运行了 pytest");
     await expect(stage.locator(".mc-reasoning")).toContainText("已思考");
     await shot(page, "forked-session-1440-dark");
     await stage.locator(".desk-user").hover();
     await stage.getByLabel("回滚到此消息").click();
+    await page.getByRole("button", { name: "仅回退对话保留文件" }).click();
     await expect(stage.locator(".desk-user")).toHaveCount(0);
     await expect(stage.locator(".mc-markdown")).toHaveCount(0);
     await expect(editor(page)).toHaveText(prompt);

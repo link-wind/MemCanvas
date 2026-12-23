@@ -37,7 +37,7 @@ export function mediaChanged(session: string, before: Node, after: Node) {
   for (const [id, { pill }] of previous) {
     if (next.has(id)) continue;
     if (pill.type === "memoryRef") media.getState().removeMemoryRef(session, id);
-    else media.getState().removeAttachment(session, id);
+    else if (!("item" in pill && pill.item.queued)) media.getState().removeAttachment(session, id);
   }
   for (const [id, { pill }] of next) {
     if (previous.has(id)) continue;
@@ -68,7 +68,19 @@ export function reconcileMedia(editor: Editor, attachments: ComposerAttachmentIt
     desired.delete(id);
   }
   for (const pill of desired.values()) {
-    tr.insert(tr.selection.to, editor.schema.nodeFromJSON(pillContent(pill)));
+    if (pill.type === "imageRef" && pill.item.queued) {
+      // The wire prompt already contains numbered image references. Never append a duplicate.
+      const pattern = new RegExp("#" + pill.number + "(?![0-9])");
+      let found = false;
+      tr.doc.descendants((node, pos) => {
+        if (found) return false;
+        const match = node.text?.match(pattern);
+        if (match?.index == null) return;
+        found = true;
+        const at = pos + match.index;
+        tr.replaceWith(at, at + match[0].length, editor.schema.nodeFromJSON(pillContent(pill)));
+      });
+    } else tr.insert(tr.selection.to, editor.schema.nodeFromJSON(pillContent(pill)));
   }
   if (tr.docChanged) editor.view.dispatch(tr.setMeta("mediaSync", true).setMeta("addToHistory", false));
 }

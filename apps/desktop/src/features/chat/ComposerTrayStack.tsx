@@ -1,7 +1,8 @@
-import { GripVertical, Paperclip, Check, CornerDownRight, Pencil, Send, Trash2, X } from "lucide-react";
+import { beginEdit } from "./composer/DraftActions";
+import { useDraftTools } from "./composer/draftTools";
+import { GripVertical, Paperclip, CornerDownRight, Pencil, Send, Trash2 } from "lucide-react";
 import { useState } from "react";
 import type { AgentInboxItem, BotTask, QueuedTurnItem } from "../../api/types";
-import { isImeComposing } from "../../components/ui";
 import { useEntityEntry, useEntityField } from "../../stores/keyed";
 import { useAgentThreadsStore } from "../../stores/useAgentThreadsStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
@@ -25,24 +26,9 @@ function QueueItemRow({
 }) {
   const client = useWorkspaceStore((s) => s.client);
   const [expanded, setExpanded] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(item.prompt);
-  const [busy, setBusy] = useState(false);
-
-  async function saveEdit() {
-    const next = draft;
-    if (!client || !next.trim() || busy) return;
-    setBusy(true);
-    try {
-      await client.editQueuedTurn(item.session_id, item.id, { prompt: next, ...(item.attachments?.length ? { attachments: item.attachments } : {}) });
-      await useAgentThreadsStore.getState().refreshQueue(item.session_id);
-      setEditing(false);
-    } catch (err) {
-      reportError(err);
-    } finally {
-      setBusy(false);
-    }
-  }
+  const edit = useDraftTools(s => s.edits[item.session_id]);
+  const [working, setBusy] = useState(false);
+  const busy = working || edit?.id === item.id;
 
   async function sendNow() {
     if (!client || busy) return;
@@ -78,54 +64,6 @@ function QueueItemRow({
     ? (zh ? "当前运行不支持插话，完成后将自动发送" : "Active run cannot steer; will send when complete")
     : sendLabel;
 
-  if (editing) {
-    return (
-      <div className="mc-queue-row is-editing" data-queue-item={item.id} data-steer-target={highlight}>
-        <textarea
-          rows={Math.min(6, Math.max(2, draft.split("\n").length))}
-          className="mc-queue-input"
-          aria-label={zh ? "编辑排队消息" : "Edit queued message"}
-          value={draft}
-          disabled={busy}
-          autoFocus
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (isImeComposing(e)) return;
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              void saveEdit();
-            } else if (e.key === "Escape") {
-              e.preventDefault();
-              setDraft(item.prompt);
-              setEditing(false);
-            }
-          }}
-        />
-        <button
-          type="button"
-          className="chat-secondary"
-          disabled={busy || !draft.trim()}
-          aria-label={zh ? "保存排队消息" : "Save queued message"}
-          onClick={() => void saveEdit()}
-        >
-          <Check size={13} />
-        </button>
-        <button
-          type="button"
-          className="chat-secondary"
-          disabled={busy}
-          aria-label={zh ? "取消编辑" : "Cancel edit"}
-          onClick={() => {
-            setDraft(item.prompt);
-            setEditing(false);
-          }}
-        >
-          <X size={13} />
-        </button>
-      </div>
-    );
-  }
-
   const meta = [item.coding_agent, item.model, item.reasoning_effort].filter(Boolean).join(" · ");
   return (
     <div className="mc-queue-row" data-queue-item={item.id} data-steer-target={highlight}
@@ -147,13 +85,10 @@ function QueueItemRow({
         <button
           type="button"
           className="chat-secondary"
-          disabled={busy}
+          disabled={busy || !!edit}
           aria-label={zh ? "编辑排队消息" : "Edit queued message"}
           title={zh ? "编辑" : "Edit"}
-          onClick={() => {
-            setDraft(item.prompt);
-            setEditing(true);
-          }}
+          onClick={() => beginEdit(item)}
         >
           <Pencil size={12} />
         </button>

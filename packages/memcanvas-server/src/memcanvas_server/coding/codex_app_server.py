@@ -13,10 +13,11 @@ from typing import TYPE_CHECKING, Any
 from memcanvas.runtime import AgentEvent
 
 from .adapters import NormalizedStreamEvent, PermissionMode
-from .attachments import codex_turn_input
+from .context_handoff import inject
 from .context_usage import codex_context_usage
 from .dialects.codex_interactions import Pending, handle_request, remove, reply
-from .host_mcp_wire import CodexRpcError, codex_thread
+from .dialects.codex_policy import AUTO, start_thread, start_turn
+from .host_mcp_wire import CodexRpcError
 
 if TYPE_CHECKING:
     from memcanvas_server.run_manager import ActiveRun
@@ -53,6 +54,7 @@ class CodexAppServer:
         self.stop: asyncio.Task[bool]
         self.steering: dict[str, tuple[str, asyncio.Future]] = {}
         self.accepted: list[str] = []
+        self.handoff = None
         self.ready = False
         self.model = ""
         self.requested_effort = self.resolved_effort = self.reasoning_effort = None
@@ -147,7 +149,7 @@ class CodexAppServer:
             while True:
                 msg = await self._read()
                 if "method" in msg:
-                    if number == 3:
+                    if method == "turn/start":
                         self.early.append(msg)
                     elif "id" in msg:
                         await handle_request(self, msg, "read-only")
@@ -155,11 +157,13 @@ class CodexAppServer:
                 if msg.get("id") == number:
                     if "error" in msg:
                         raise CodexRpcError(
-                            f"Codex {method}: {msg['error'].get('message', 'failed')}"
+                            f"Codex {method}: {msg['error'].get('message', 'failed')} "
+                            f"({msg['error'].get('code')})"
                         )
                     return msg["result"]
 
     async def _start(self, prompt, resume, permission, model, attachments=(), host_mcp=None):
+        self.publish("coding.phase", phase="initializing")
         await self._rpc(
             1,
             "initialize",
@@ -169,7 +173,7 @@ class CodexAppServer:
         )
         await self.send(method="initialized", params={})
         read_only = permission == "read-only"
-        policy = "untrusted" if permission == "ask" else "never"
+        policy = {"read-only": "never", "ask": "untrusted", "auto": AUTO}[permission]
         params = dict(
             cwd=str(self.cwd),
             approvalPolicy=policy,
@@ -180,8 +184,9 @@ class CodexAppServer:
         if model:
             params["model"] = model
         if resume:
+            self.publish("coding.phase", phase="resuming_thread")
             params.update(threadId=resume, excludeTurns=True)
-        result = await codex_thread(
+        result = await start_thread(
             self._rpc, "thread/resume" if resume else "thread/start", params, host_mcp
         )
         thread = result["thread"]
@@ -192,9 +197,10 @@ class CodexAppServer:
         ):
             raise ValueError("Codex returned a different checkout")
         sandbox = result["sandbox"]
+        accepted = [AUTO, "never"] if permission == "auto" else [policy]
         if (
             sandbox["type"] != ("readOnly" if read_only else "workspaceWrite")
-            or result["approvalPolicy"] != policy
+            or result["approvalPolicy"] not in accepted
             or (permission == "ask" and result.get("approvalsReviewer") != "user")
             or sandbox.get("networkAccess")
             or sandbox.get("writableRoots")
@@ -202,15 +208,11 @@ class CodexAppServer:
             raise ValueError("Codex did not honor the requested sandbox or approval policy")
         self.thread_id = thread["id"]
         self.model = result["model"]
-        turn = await self._rpc(
-            3,
-            "turn/start",
-            {
-                "threadId": self.thread_id,
-                "input": codex_turn_input(prompt, list(attachments)),
-                **({"effort": self.reasoning_effort} if self.reasoning_effort else {}),
-            },
-        )
+        if self.handoff and not resume:
+            self.publish("coding.phase", phase="injecting_handoff")
+            prompt = await inject(self, prompt, *self.handoff)
+        self.publish("coding.phase", phase="starting_turn")
+        turn = await start_turn(self, prompt, attachments, read_only)
         self.turn_id = turn["turn"]["id"]
         self.resolved_effort = (
             turn["turn"].get("reasoningEffort") or turn["turn"].get("effort")
@@ -222,6 +224,7 @@ class CodexAppServer:
             raise ValueError("Missing Codex turn id")
         self.ready = True
         self.publish("coding.turn_ready", **self.snapshot())
+        self.publish("coding.phase", phase="waiting_first_token")
 
     def _item(self, method: str, p: Frame) -> list[NormalizedStreamEvent]:
         item = p.get("item") or {}
@@ -274,7 +277,7 @@ class CodexAppServer:
                 call_id=key,
                 tool_name="codex." + kind,
                 args=args,
-                output=str(output)[-4096:],
+                output=str(output),
                 ok=item.get("status") not in ("failed", "declined", "denied", "cancelled")
                 and item.get("exitCode") in (0, None),
             )

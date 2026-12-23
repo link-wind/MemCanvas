@@ -106,7 +106,12 @@ def follow_up(state, tid, aid, req):
             transport = "stream-json"
         elif same_agent and adapter.capabilities.native_resume and root and root.is_dir():
             key = json.dumps([executor, str(root), original.checkout_id])
-            saved = session.external_session.get(key, "")
+            from memcanvas_server.coding.context_handoff import latest_turn, native_id
+
+            saved = native_id(
+                session.external_session.get(key), latest_turn(ws, session),
+                adapter.continuation_key
+            ) or ""
             if re.fullmatch(r"[\w][\w.:/-]{0,511}", saved):
                 external = saved
         history = _history(repo, attempt, original)

@@ -1,5 +1,6 @@
+import { DockCollapsed, useDockGuard } from "./useDockGuard";
 import { ChevronDown, ChevronUp } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import type { AgentInboxItem } from "../../api/types";
 
 function summarize(item: AgentInboxItem, zh: boolean): { badge: string; text: string } {
@@ -32,21 +33,18 @@ export function DockedPromptCard({
   restoreFocus?: boolean;
   renderItem: (item: AgentInboxItem) => ReactNode;
 }) {
-  const [collapsed, setCollapsed] = useState(false);
   const hostRef = useRef<HTMLDivElement>(null);
   const scopeRef = useRef<Element | null>(null);
   const prevCount = useRef(items.length);
   const firstKey = items[0]?.[0];
 
-  // Auto-expand whenever a new prompt arrives so urgent requests are never hidden.
-  useEffect(() => {
-    if (firstKey) setCollapsed(false);
-  }, [firstKey]);
+  const item = items[0]?.[1];
+  const { waiting, collapsed, toggle } = useDockGuard(firstKey, item?.kind === "decision" ? undefined : item?.session_id);
 
   // Capture container while mounted and return focus to composer editor on resolution.
   useEffect(() => {
     if (items.length > 0) {
-      scopeRef.current = hostRef.current?.closest(".desk-pane, main") ?? null;
+      scopeRef.current = hostRef.current?.closest(".mc-chat-pane, .desk-pane, main") ?? null;
     } else if (prevCount.current > 0 && restoreFocus) {
       const field = scopeRef.current?.querySelector<HTMLElement>(
         ".desk-compose [role=textbox][contenteditable=true]",
@@ -65,13 +63,13 @@ export function DockedPromptCard({
     <div ref={hostRef} className="chat-column mc-docked-prompts">
       <section
         className={"chat-card desk-question mc-docked-card" + (collapsed ? " is-collapsed" : "")}
-        data-question={activeKey}
+        data-question={activeKey} data-waiting={waiting}
         tabIndex={-1}
       >
         <div className="mc-docked-head">
           <span className="mc-docked-title">
             <i className="chat-dot" />
-            <strong>{info.badge}</strong>
+            <strong>{info.badge}{waiting && (zh ? " · 稍后展开" : " · Pending")}</strong>
             {items.length > 1 && <small>1 / {items.length}</small>}
             {collapsed && <span className="mc-docked-preview">{info.text}</span>}
           </span>
@@ -79,7 +77,7 @@ export function DockedPromptCard({
             type="button"
             className="chat-secondary"
             aria-expanded={!collapsed}
-            onClick={() => setCollapsed((v) => !v)}
+            onClick={() => toggle(!collapsed)}
           >
             {collapsed ? (
               <>
@@ -94,8 +92,8 @@ export function DockedPromptCard({
             )}
           </button>
         </div>
-        {(!collapsed || activeItem.kind === "question") &&
-          <div key={activeKey} hidden={collapsed} className="mc-docked-body">{renderItem(activeItem)}</div>}
+        {!waiting && (!collapsed || activeItem.kind === "question") &&
+          <div key={activeKey} hidden={collapsed} className="mc-docked-body"><DockCollapsed.Provider value={collapsed}>{renderItem(activeItem)}</DockCollapsed.Provider></div>}
       </section>
     </div>
   );

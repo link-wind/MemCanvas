@@ -52,6 +52,7 @@ class ActiveRun:
     task: asyncio.Task[None] | None = None
     process: asyncio.subprocess.Process | None = field(default=None, repr=False)
     capabilities: DriverCapabilities = field(default_factory=DriverCapabilities)
+    provider_instance_id: str | None = None
 
     @property
     def turn(self):

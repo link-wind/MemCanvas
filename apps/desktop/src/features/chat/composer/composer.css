@@ -114,7 +114,7 @@
   .mc-effort-capsule, .mc-effort-track [data-effort-stop] { transition: background-color 180ms ease-out; }
 }
 .mc-model-menu {
-  gap: 0; padding: 0; overflow: hidden; width: min(440px, var(--anchor-width));
+  gap: 0; padding: 0; overflow: hidden; width: min(440px, max(300px, var(--anchor-width)));
   height: min(58vh, 380px); container-type: inline-size;
 }
 
@@ -293,11 +293,6 @@
 .mc-queue-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--chat-ink-strong); }
 .mc-queue-meta { flex: none; color: var(--chat-ink-faint); max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mc-queue-actions { display: inline-flex; align-items: center; gap: 2px; flex: none; }
-.mc-queue-input {
-  flex: 1; min-width: 0; padding: 4px 7px; border-radius: 6px; font-size: 12px;
-  border: 1px solid var(--color-border-default); background: var(--color-surface); color: var(--chat-ink-strong);
-}
-
 .mc-docked-prompts { flex: none; padding-top: 4px; max-height: 46%; overflow: auto; }
 .mc-docked-card { margin: 0; }
 .mc-docked-card.is-collapsed { padding-block: 7px; }
@@ -376,8 +371,30 @@
 .mc-queue-row[data-expanded=true] { align-items: flex-start; padding-bottom: 32px; }
 .mc-queue-row[data-expanded=true] .mc-queue-actions { bottom: 3px; }
 .mc-queue-row[data-expanded=true] .mc-queue-meta { display: none; }
-.mc-queue-input { resize: vertical; line-height: 1.5; min-height: 3lh; max-height: 10lh; }
 @container (max-width: 480px) {
   .mc-queue-meta, .mc-queue-actions span { display: none; }
   .mc-queue-text { padding-right: 8px; }
 }
+
+.mc-account-picker {
+  display: flex; flex-wrap: wrap; padding: 3px 8px 8px; gap: 5px;
+  border-bottom: 1px solid var(--menu-separator); margin-bottom: 4px;
+}
+.mc-account-picker button {
+  display: inline-flex; align-items: center; gap: 4px; min-height: 26px;
+  padding: 3px 9px; border: 1px solid var(--floating-border); border-radius: 9px;
+  color: var(--chat-ink-prose); font-size: 12px; overflow-wrap: anywhere;
+}
+.mc-account-picker button[aria-pressed=true] {
+  background: var(--chat-fill); color: var(--color-accent-link);
+}
+.mc-prompt[data-idle-caret=true] { caret-color: var(--color-accent-link); caret-animation: manual; }
+.mc-draft-actions {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px; font-size: 12px;
+  color: var(--chat-ink-faint); margin-bottom: 5px; justify-content: flex-end;
+}
+.mc-draft-actions button { background: var(--chat-fill); border-radius: 12px; padding: 3px 8px; }
+.mc-draft-actions button:hover { color: var(--chat-ink-strong); }
+.mc-edit-banner strong { margin-right: auto; font-weight: 500; }
+.mc-edit-banner button:last-child { color: var(--color-accent-link); }
+.mc-secret { color: var(--color-warning-ink); padding: 6px; border: var(--chat-line); border-radius: 8px; }

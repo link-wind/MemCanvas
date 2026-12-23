@@ -1,3 +1,8 @@
+import { QueuedBubbles } from "../chat/composer/DraftActions";
+import { useTimelineScroll } from "../chat/useTimelineScroll";
+import { useThreadFind, FindActive } from "../chat/useThreadFind";
+import { ThreadFindBar } from "../chat/ThreadFindBar";
+import { TimelineSystemDivider } from "../chat/HandoffRow";
 import { useStageRuns, useSessionInbox } from "../../stores/threadSelectors";
 import { useEntityEntry } from "../../stores/keyed";
 import { NoteSender, type SendFileNotes } from "../chat/diffNotes";
@@ -10,7 +15,7 @@ import { MemoryUpdatedRow } from "../chat/MemoryUpdatedRow";
 import { MemoryReceiptRow } from "../chat/MemoryReceiptRow";
 import { DockedPromptCard } from "../chat/DockedPromptCard";
 import { ChevronRight, GitBranch, PanelRight } from "lucide-react";
-import { useContext, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useMemo, useRef, useState } from "react";
 import type { AgentSession, BotTask } from "../../api/types";
 import { Button, IconButton } from "../../components/ui";
 import { useAgentThreadsStore, type ThreadRun } from "../../stores/useAgentThreadsStore";
@@ -20,7 +25,7 @@ import { RideAlongBadge } from "../chat/RideAlongBadge";
 import { BotOfferCard, stripBotOffer } from "../bots/BotOfferCard";
 import { PendingMessage } from "../chat/PendingMessage";
 import { InboxPrompt } from "./InboxPrompt";
-import { MarkdownView } from "../inspector/MarkdownView";
+import { StreamingMarkdown, StreamGap } from "../chat/StreamingMarkdown";
 import { reportError } from "./dispatch";
 import { BoundNodes, ThreadContextDrawer } from "./ThreadContextDrawer";
 import { ThreadComposer } from "./ThreadComposer";
@@ -43,7 +48,7 @@ function RunPrompt({
   const attempt = task?.attempts.find((a) => a.session_id === run.sessionId && a.run_id === run.id);
   if (!task || !attempt) {
     return (
-      <Message
+      <Message attachments={run.selection?.attachments ?? run.record?.config?.attachments}
         message={{ id: run.id, text: run.prompt }}
         zh={zh}
         runId={rewind ? run.id : undefined}
@@ -99,7 +104,7 @@ export function AgentsStage({
   const sender = useRef<SendFileNotes>(null);
   const mainSender = useContext(NoteSender);
   const [drawer, showDrawer] = useState(false);
-  const { locale, focusCanvasNode } = useWorkspaceStore();
+  const { locale } = useWorkspaceStore();
   const zh = locale === "zh";
   const nodes = useCanvasStore((s) => s.detail?.nodes) ?? [];
   const bound = nodes.filter((n) => session.bound_node_ids.includes(n.id));
@@ -107,71 +112,21 @@ export function AgentsStage({
   const reconnect = useAgentThreadsStore(s => s.reconnect);
   const runs = useStageRuns(session.id)
   const latest = runs.at(-1);
-  const latestAnswer = runs.filter(r => r.result?.final_answer || r.record?.final_answer || r.streamingText).at(-1);
+  const latestAnswer = runs.filter(r => r.status === "running" || r.result?.final_answer || r.record?.final_answer || r.streamingText).at(-1);
   const delivery = useAgentThreadsStore(s => s.deliveryBySession[session.id]);
   const sessionId = peek ? composerId : session.archived ? undefined : session.id;
-  const messages = runs.flatMap((run) => [
+  const messages = useMemo(() => runs.flatMap((run) => [
     ...(task?.attempts.some((a) => a.run_id === run.id && a.session_id === run.sessionId)
       ? []
       : [{ id: run.id, text: run.prompt }]),
     ...followUps(run),
-  ]);
+  ]), [task, runs]);
   const pending = Object.entries(inboxById);
   const activeRunId = useEntityEntry(useAgentThreadsStore, "activeRunBySession", session.id);
   const scroll = useRef<HTMLDivElement>(null);
-  const followRef = useRef(true);
   const snap = delivery?.body.idempotency_key ?? activeRunId;
-  const prevRunRef = useRef(snap);
-  const [away, setAway] = useState(false);
-  const jumpToLatest = () => {
-    followRef.current = true;
-    setAway(false);
-    if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
-  };
-  useLayoutEffect(() => {
-    if (snap && snap !== prevRunRef.current) jumpToLatest();
-    prevRunRef.current = snap;
-  }, [snap]);
-  useLayoutEffect(() => {
-    const pane = scroll.current;
-    const content = pane?.firstElementChild;
-    if (!pane || !content) return;
-    followRef.current = true;
-    setAway(false);
-    let lastBottom = -1;
-    const distance = () => pane.scrollHeight - pane.clientHeight - pane.scrollTop;
-    const onScroll = () => {
-      if (!pane.clientHeight || pane.scrollTop === lastBottom) return;
-      const dist = distance();
-      followRef.current = dist < 60;
-      if (followRef.current) setAway(false);
-      else {
-        lastBottom = -1;
-        setAway(true);
-      }
-    };
-    const fit = () => {
-      if (!followRef.current || !pane.clientHeight) return;
-      if (pane.scrollTop < lastBottom && distance() >= 60) {
-        followRef.current = false;
-        lastBottom = -1;
-        setAway(true);
-        return;
-      }
-      pane.scrollTop = pane.scrollHeight;
-      lastBottom = pane.scrollTop;
-    };
-    fit();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(fit);
-    observer.observe(pane);
-    observer.observe(content);
-    pane.addEventListener("scroll", onScroll);
-    return () => {
-      observer.disconnect();
-      pane.removeEventListener("scroll", onScroll);
-    };
-  }, [session.id]);
+  const { setFollowing, detach, away, spacer, jumpToLatest } = useTimelineScroll(scroll, session.id, snap);
+  const find = useThreadFind(scroll, session.id, setFollowing);
   return (
     <NoteSender.Provider value={peek ? mainSender : sender}>
       <main className="mc-chat-pane flex min-w-0 flex-1 flex-col">
@@ -195,6 +150,7 @@ export function AgentsStage({
         <div className="mc-transcript relative flex flex-1 flex-col">
           <div data-thread={session.id} ref={scroll} className="min-h-0 flex-1 overflow-auto">
             <div className="chat-column space-y-6 py-5">
+              <FindActive.Provider value={find.open}>
               {runs.map((r) => {
                 const deltas = r.result?.coding_summary?.ride_along ?? r.result?.cost?.coding_summary?.ride_along ??
                   r.record?.cost?.coding_summary?.ride_along;
@@ -203,6 +159,7 @@ export function AgentsStage({
                 const text = stripBotOffer(r.result?.final_answer || r.record?.final_answer || r.streamingText || "", offer);
                 return (
                   <article key={r.id} data-run-status={r.status} className="space-y-3">
+                    <TimelineSystemDivider run={r} zh={zh} />
                     <RunPrompt run={r} task={task}
                       rewind={!peek && !activeRunId && r.status !== "running" && (!task || task.kind === "session")
                         && !r.record?.follow_up_of_attempt_id && !r.record?.artifacts?.coordination_attempt_id} zh={zh} sessionId={sessionId} />
@@ -212,19 +169,9 @@ export function AgentsStage({
                       <Message key={input.id} message={input} zh={zh} sessionId={sessionId} />
                     ))}
                     <TurnWorkingStatus runId={r.id} running={r.status === "running"} status={r.status} run={r} zh={zh} />
-                    {text && (
-                      <Message
-                        message={{ id: r.id + ":answer", text }}
-                        sessionId={sessionId}
-                        latest={r === latestAnswer}
-                        runId={!peek && r.status !== "running" ? r.id : undefined}
-                        time={r.finishedAt ?? r.record?.finished_at ?? undefined}
-                        zh={zh}
-                      >
-                        <MarkdownView streaming={r.status === "running"} content={text}
-                          nodes={nodes} onFocusNode={(id) => focusCanvasNode(id, session.canvas_id)} />
-                      </Message>
-                    )}
+                    <StreamingMarkdown id={r.id} text={text} streaming={r.status === "running"}
+                      canvasId={session.canvas_id} sessionId={sessionId} latest={r === latestAnswer}
+                      peek={peek} time={r.finishedAt ?? r.record?.finished_at ?? undefined} zh={zh} />
                     {offer && <BotOfferCard offer={offer} canvasId={session.canvas_id} runId={r.id} zh={zh} />}
                     <MemoryUpdatedRow runId={r.id} canvasId={session.canvas_id} zh={zh}
                       updates={r.result?.coding_summary?.memory_updates ?? r.record?.cost?.coding_summary?.memory_updates} />
@@ -258,11 +205,7 @@ export function AgentsStage({
                             : r.status)}
                       </p>
                     )}
-                    {r.gap && (
-                      <p className="text-xs text-warning-ink">
-                        {zh ? "部分输出已超出回放范围" : "Some output is no longer available."}
-                      </p>
-                    )}
+                    <StreamGap running={r.status === "running"} id={r.id} gap={r.gap} zh={zh} />
                     {r.disconnected && (
                       <Button onClick={() => void reconnect(r.id).catch(reportError)}>
                         {zh ? "重新连接" : "Reconnect"}
@@ -271,15 +214,19 @@ export function AgentsStage({
                   </article>
                 );
               })}
+              </FindActive.Provider>
               <PendingMessage sid={session.id} zh={zh} />
               {!latest && !delivery && (
                 <p className="pt-16 text-center text-ink-muted">
                   {zh ? "输入第一条消息开始会话" : "Send a message to begin."}
                 </p>
               )}
+              {!peek && <QueuedBubbles sid={session.id} zh={zh} />}
             </div>
+            <div ref={spacer} aria-hidden="true" />
           </div>
-          <MessageRail messages={messages} viewport={scroll} zh={zh} onJump={() => { followRef.current = false; setAway(true); }} />
+          <ThreadFindBar find={find} zh={zh} />
+          <MessageRail messages={messages} viewport={scroll} zh={zh} onJump={detach} />
           <JumpToLatestButton visible={away} zh={zh} onClick={jumpToLatest} />
         </div>
         <div className="mc-chat-dock">

@@ -1,4 +1,4 @@
-import type { CodingRunRequest, AgentRunDetail } from "../api/types";
+import type { ComposerAttachment, CodingRunRequest, AgentRunDetail } from "../api/types";
 import { ApiError } from "../api/transport";
 import { scope } from "../runtime/runRegistry";
 import { useAgentThreadsStore as threads } from "./useAgentThreadsStore";
@@ -95,16 +95,24 @@ export function hideRewound(sid: string, ids: string[]) {
   });
 }
 
-export async function rewindTurn(sid: string, runId: string) {
+export async function rewindTurn(sid: string, runId: string, restoreFiles: boolean, zh: boolean) {
   const { client, current } = scope();
   if (!client || composingDraft(sid)) return;
-  const result = await client.rewindSession(sid, runId);
+  const result = await client.rewindSession(sid, runId, restoreFiles);
   if (!current()) return;
   hideRewound(sid, result.rewound_run_ids);
   const media = useComposerMediaStore.getState();
   const draft = threads.getState().draftsBySession[sid];
   if (draft) media.pushHistory(sid, draft);
-  media.setReplyTarget(sid);
+  media.clearSession(sid);
+  for (const item of result.restored_attachments ?? []) {
+    media.addAttachment(sid, { ...item as ComposerAttachment, status: "ready" });
+  }
   threads.getState().setDraft(sid, result.prompt);
+  const backup = result.pre_rewind_ref?.split("/").pop()?.slice(0, 8);
+  const message = result.files_restored
+    ? (zh ? "已回退对话并还原文件 · 备份 " : "Chat and files restored · Backup ") + backup
+    : zh ? "已回退对话，文件保持不变" : "Chat rewound. Files kept.";
+  useWorkspaceStore.getState().pushToast(message, "info");
   void threads.getState().refreshQueue(sid).catch(() => {});
 }

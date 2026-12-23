@@ -1,3 +1,4 @@
+import { useStreamingTextStore } from "./useStreamingTextStore";
 import { afterEach, expect, it, vi } from "vitest";
 import { MemCanvasApiClient } from "../api/client";
 import type { AgentInboxItem, AgentStreamEvent } from "../api/types";
@@ -192,7 +193,7 @@ it("shares one stream through competing reconnects, deduplicates answers and mar
   await Promise.all([threads().reconnect("ra"), threads().recoverRun("ra")]);
   expect(stream).toHaveBeenCalledTimes(1);
   channel.emit(event("ra",4,"llm.delta",{content:"tail"}));
-  expect(threads().runsById.ra.gap).toBe(true);
+  expect(useStreamingTextStore.getState().gapByRun.ra).toBe(true);
   channel.emit(event("ra",5,"tool.question_required",{question_id:"q",call_id:"call"}));
   const respond = () => threads().answer("ra",{question_id:"q",skipped:true,answers:[]});
   await Promise.all([respond(),respond()]);
@@ -229,7 +230,7 @@ it("uses the snapshot's retained output, then folds an interrupted process witho
   const channel=streams.get("ra")!;
   channel.emit(event("ra",7,"llm.delta",{content:"first"}));
   channel.emit(event("ra",8,"llm.delta",{content:" next"}));
-  expect(threads().runsById.ra.streamingText).toBe("first next");
+  expect(useStreamingTextStore.getState().textByRun.ra).toBe("first next");
   vi.spyOn(client,"listAgentRuns").mockResolvedValue([{...run,status:"interrupted"}]);
   await threads().loadHistory("c");
   expect(channel.signal?.aborted).toBe(true);
@@ -281,4 +282,50 @@ it("does not recreate a second live prompt for an escalated decision on reconnec
   });
   await threads().refreshInbox();
   expect(threads().inboxById).toEqual({ "decision:ra:question:q": decision });
+});
+
+it("recovers a delta gap at the hot cursor and commits the final authoritative answer", async () => {
+  const { client, streams } = setup();
+  const run = activeRun();
+  vi.spyOn(client, "getAgentInbox").mockResolvedValue([]);
+  vi.spyOn(client, "getAgentRun").mockResolvedValue({
+    run, event_seq: 4, streaming_text: "whole", streaming_reasoning: "thought",
+    pending_approvals: [], pending_questions: [],
+  });
+  const done = send("a");
+  await vi.waitFor(() => expect(streams.has("ra")).toBe(true));
+  const channel = streams.get("ra")!;
+  channel.emit(event("ra", 4, "llm.delta", { content: "le" }));
+  await vi.waitFor(() => expect(threads().runsById.ra.lastSeq).toBe(4));
+  expect(threads().runsById.ra.streamingText).toBe("whole");
+  channel.emit(event("ra", 5, "llm.delta", { content: "!" }));
+  expect(useStreamingTextStore.getState().textByRun.ra).toBe("whole!");
+  channel.emit(event("ra", 6, "run.completed", { result: { final_answer: "saved" } }));
+  channel.finish();
+  await done;
+  expect(threads().runsById.ra).toMatchObject({
+    lastSeq: 6, streamingReasoning: "thought", result: { final_answer: "saved" },
+  });
+  expect(useStreamingTextStore.getState().reasoningByRun).toEqual({});
+});
+
+it("clears local buffers and replay cursor on workspace reset", async () => {
+  const { streams } = setup();
+  const done = send("a");
+  await vi.waitFor(() => expect(streams.has("ra")).toBe(true));
+  streams.get("ra")!.emit(event("ra", 1, "llm.delta", { content: "private", reasoning: "draft" }));
+  useWorkspaceStore.setState({ client: null });
+  await done;
+  expect(useStreamingTextStore.getState()).toMatchObject({
+    textByRun: {}, reasoningByRun: {}, phaseByRun: {}, timingByRun: {}, gapByRun: {},
+  });
+  const second = setup("other");
+  const again = send("a");
+  await vi.waitFor(() => expect(second.streams.has("ra")).toBe(true));
+  const channel = second.streams.get("ra")!;
+  channel.emit(event("ra", 1, "llm.delta", { content: "fresh" }));
+  expect(useStreamingTextStore.getState().textByRun.ra).toBe("fresh");
+  channel.emit(event("ra", 2, "run.cancelled"));
+  channel.finish();
+  await again;
 });

@@ -1,11 +1,11 @@
-import type { RefObject } from "react";
+import { memo, useLayoutEffect, useRef, type RefObject } from "react";
 
 export interface MessageAnchor {
   id: string;
   text: string;
 }
 
-export function MessageRail({
+export const MessageRail = memo(function MessageRail({
   messages,
   viewport,
   zh,
@@ -16,14 +16,30 @@ export function MessageRail({
   zh: boolean;
   onJump?: () => void;
 }) {
+  const rail = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const root = viewport.current;
+    if (!root || !rail.current || typeof IntersectionObserver === "undefined") return;
+    const ticks = new Map(Array.from(rail.current.querySelectorAll("button"), tick => [tick.dataset.tick, tick]));
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        const tick = ticks.get((entry.target as HTMLElement).dataset.message);
+        if (tick) tick.dataset.inView = String(entry.isIntersecting);
+      }
+    }, { root });
+    root.querySelectorAll<HTMLElement>("[data-message]").forEach(node => {
+      if (ticks.has(node.dataset.message)) observer.observe(node);
+    });
+    return () => observer.disconnect();
+  }, [viewport, messages]);
   if (messages.length < 2) return null;
   return (
-    <nav className="chat-rail" aria-label={zh ? "消息导航" : "Message navigation"}>
+    <nav ref={rail} className="chat-rail" aria-label={zh ? "消息导航" : "Message navigation"}>
       {messages.map(({ id, text }, index) => {
         const preview = text.trim().replace(/\s+/g, " ").slice(0, 100);
         return (
           <button
-            key={id}
+            key={id} data-tick={id} data-in-view="false"
             type="button"
             aria-label={`${index + 1} · ${preview}`}
             onClick={() => {
@@ -46,4 +62,4 @@ export function MessageRail({
       })}
     </nav>
   );
-}
+});

@@ -1,3 +1,4 @@
+import { useStreamingTextStore } from "../../stores/useStreamingTextStore";
 import { useEffect, useState } from "react";
 import type { AgentRunDetail, ManagedCheckout } from "../../api/types";
 import { Button } from "../../components/ui";
@@ -27,8 +28,9 @@ export function CheckoutSession({ checkout, zh, open }: {
     ? live.canvasId === checkout.canvas_id && live.sessionId === checkout.session_id
     : detail?.run.id === id && detail?.run.canvas_id === checkout.canvas_id && detail?.run.session_id === checkout.session_id;
   const status = live ? live.status : detail?.run.status;
+  const output = useStreamingTextStore(s => live?.status === "running" ? s.textByRun[live.id] : undefined);
   const text = live
-    ? live.result?.final_answer || live.record?.final_answer || live.streamingText
+    ? live.result?.final_answer || live.record?.final_answer || output || live.streamingText
     : detail?.run.final_answer || detail?.streaming_text;
   const labels: Record<string, string> = {
     running: "执行中", completed: "执行完成", failed: "执行失败", cancelled: "已取消", interrupted: "已中断",

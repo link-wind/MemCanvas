@@ -118,6 +118,9 @@ def test_interactive_followup_replay_and_resume(desk):
         for line in client.get(path + "/events").text.splitlines()
         if line.startswith("data: ")
     ]
+    assert [f["payload"]["phase"] for f in frames if f["event_type"] == "coding.phase"] == [
+        "connecting", "initializing", "starting_turn", "waiting_first_token",
+    ]
     assert [f["event_type"] for f in frames].count("tool.interaction_resolved") == 2
     assert frames[-1]["event_type"] == "run.completed"
     path = launch(desk, "basic", session_id=run["session_id"])

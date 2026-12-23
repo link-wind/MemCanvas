@@ -6,7 +6,7 @@ from ..coding.bot_offers import BotOffer
 from ..coding.bot_templates import TemplateKey
 from ..orchestration.work_items import EventVisibility, WorkState
 from .artifacts import MemoryReceipt
-from .runs import AutoMemoryUpdate, ChangedFileStat, MemoryHit, RideAlongEntry
+from .runs import AutoMemoryUpdate, ChangedFileStat, HandoffMetadata, MemoryHit, RideAlongEntry
 from .sessions import AgentInboxItem, AgentTraceToolCall
 
 
@@ -69,6 +69,10 @@ class BotTask(TypedDict):
 
 
 class BotEvent(TypedDict):
+    checkpoint: NotRequired[dict[str, Any]]
+    handoff: NotRequired[HandoffMetadata]
+    context_reset: NotRequired[bool]
+    model_switch: NotRequired[str | None]
     ride_along: NotRequired[list[RideAlongEntry]]
     bot_offer: NotRequired[BotOffer]
     reasoning_text: NotRequired[str | None]

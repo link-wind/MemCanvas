@@ -1,19 +1,18 @@
 """Read-only Codex app-server catalog. Each RPC owns stdout until its response."""
 
 import asyncio
-import os
 import time
 from pathlib import Path
 
 from ...events import _object
-from ..identity import classify_codex_account
+from ..identity import classify_codex_account, probe_env
 from ..models import MAX_MODELS, _string, parse_models
 from .process import Listing, ProbeError, isolated
 
 
-def _cache():
+def _cache(driver):
     try:
-        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        home = Path(probe_env(driver).get("CODEX_HOME") or Path.home() / ".codex")
         stat = (home / "models_cache.json").stat()
         return stat.st_mtime_ns, stat.st_size, stat.st_ino
     except (OSError, RuntimeError):
@@ -80,7 +79,7 @@ async def _listing(peer):
 
 
 async def discover_codex(driver, command):
-    before = _cache()
+    before = _cache(driver)
     args = [*command, "-c", "project_root_markers=[]", "-c", "approval_policy=on-request"]
     for plugins in (["-c", "features.plugins=false"], []):
         async with isolated(
@@ -107,7 +106,7 @@ async def discover_codex(driver, command):
                     )
                 ):
                     raise
-    after = _cache()
+    after = _cache(driver)
     local = _string(config.get("model_catalog_json"), config.get("modelCatalogJson"))
     if not local and (kind == "chatgpt" or (kind == "unavailable" and before)):
         if not after or (before == after and time.time_ns() - after[0] > 300_000_000_000):

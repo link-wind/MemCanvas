@@ -217,13 +217,16 @@ test("Orca composer: inline popovers, @/ menus, queue tray, steer, docked prompt
     await composer.fill("暂停后恢复发送");
     await composer.press("Enter");
     await expect(page.locator(".mc-queue-card")).toContainText("排队中 · 1");
-    await button("停止").click();
+    // A pointer click immediately after Queue becomes Stop is intentionally ignored.
+    await button("停止").click({ delay: 550 });
     await expect(page.locator(".mc-queue-card")).toContainText("队列已暂停 · 1");
     await expect(page.locator('.mc-working-status[data-status="cancelled"]').first()).toContainText("已停止");
     await writeFile(join(root, "release-orca"), "go");
     await page.locator(".mc-queue-row").first().hover();
     await page.locator(".mc-queue-row").first().getByRole("button", { name: "立即发送" }).click();
-    await expect(page.locator(".desk-story")).toContainText("暂停后恢复发送");
+    // A dashed queue bubble is visible before dispatch. Wait for the resumed run itself.
+    const resumed = page.locator(".desk-story article[data-run]").filter({ hasText: "暂停后恢复发送" });
+    await expect(resumed.locator(".mc-working-status").first()).toHaveAttribute("data-status", "completed");
     await expect(page.locator(".mc-queue-card")).toHaveCount(0);
 
     // 6. Scroll up on long transcript -> JumpToLatestButton appears and scrolls back to bottom.

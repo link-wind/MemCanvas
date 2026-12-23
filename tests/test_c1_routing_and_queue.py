@@ -135,7 +135,9 @@ def test_nullable_migration_preserves_legacy_rows(tmp_path):
     legacy = hashes(path)
     extra = {
         "workbench_bots": ["default_agent", "default_model", "default_effort"],
-        "agent_sessions": ["reasoning_effort"],
+        "agent_sessions": [
+            "reasoning_effort", "provider_instance_id", "context_cleared_after_rowid"
+        ],
         "plan_items": ["reasoning_effort"],
     }
     with closing(sqlite3.connect(path)) as db:
@@ -150,7 +152,8 @@ def test_nullable_migration_preserves_legacy_rows(tmp_path):
             for table, fields in extra.items():
                 info = {r[1]: r for r in db.execute(f"PRAGMA table_info({table})")}
                 for field in fields:
-                    assert info[field][2:5] == ("TEXT", 0, None)
+                    kind = "INTEGER" if field == "context_cleared_after_rowid" else "TEXT"
+                    assert info[field][2:5] == (kind, 0, None)
                     assert not db.execute(
                         f"SELECT 1 FROM {table} WHERE {field} IS NOT NULL"
                     ).fetchall()
@@ -310,7 +313,8 @@ def test_reserve_switch_during_turn_keeps_session_history_and_native_scope(peers
     assert first["memory_hits"] == result["memory_hits"]
     assert first["memory_hits"][0]["node_id"] == node["id"]
     assert current["bound_node_ids"] == [node["id"]] and current["turn_count"] == 3
-    assert set(current["external_session"].values()) == {"codex-native", "claude-native"}
+    handles = {v["thread_id"] for v in current["external_session"].values()}
+    assert handles == {"codex-native", "claude-native"}
     assert client.get(path).json()["run"] == first
     assert len(client.get(base + "/agent/runs", params=dict(session_id=sid)).json()) == 3
 
@@ -508,7 +512,9 @@ def test_v06_migration_retains_project_columns_and_all_old_values(tmp_path, monk
     with monkeypatch.context() as old:
         for table, fields in {
             "workbench_bots": ("default_agent", "default_model", "default_effort"),
-            "agent_sessions": ("reasoning_effort",),
+            "agent_sessions": (
+                "reasoning_effort", "provider_instance_id", "context_cleared_after_rowid"
+            ),
             "plan_items": ("reasoning_effort",),
         }.items():
             for field in fields:
@@ -524,7 +530,9 @@ def test_v06_migration_retains_project_columns_and_all_old_values(tmp_path, monk
     with MemCanvasWorkspace(path) as ws:
         for sql, rows in legacy.items():
             assert [tuple(row) for row in ws.store._conn.execute(sql)] == rows, sql
-        assert ws.runs.get_session("old_chat").reasoning_effort is None
+        original = ws.runs.get_session("old_chat")
+        assert original.reasoning_effort is None
+        assert original.provider_instance_id == original.executor
 
 
 def test_queue_freezes_options_and_switches_driver_without_stale_flags(peers, tmp_path):

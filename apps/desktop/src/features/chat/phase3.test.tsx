@@ -150,11 +150,14 @@ it("rolls back a rejected reorder, supports drag, steer highlight and multiline 
   expect(reorder).toHaveBeenCalledWith("s",{item_ids:["b","a"]});
   fireEvent.click(screen.getAllByLabelText("Edit queued message")[0]);
   const input = screen.getByRole("textbox",{name:"Edit queued message"});
-  expect(input.tagName).toBe("TEXTAREA");
+  expect(input).toHaveClass("mc-prompt");
   fireEvent.keyDown(input,{key:"Enter",shiftKey:true});
   fireEvent.keyDown(input,{key:"Enter",keyCode:229});
   expect(edit).not.toHaveBeenCalled();
-  fireEvent.change(input,{target:{value:"a\nb"}});
+  act(() => {
+    const editor = (input as HTMLElement & {editor: import("@tiptap/react").Editor}).editor;
+    editor.chain().selectAll().insertContent([{type:"text",text:"a"},{type:"hardBreak"},{type:"text",text:"b"}]).run();
+  });
   fireEvent.keyDown(input,{key:"Enter"});
   await waitFor(() => expect(edit).toHaveBeenCalledWith("s","b",{prompt:"a\nb",attachments:[{id:"pic"}]}));
 });

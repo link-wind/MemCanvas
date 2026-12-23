@@ -1,3 +1,4 @@
+import { InspectorAnswer, InspectorReasoning } from "./InspectorOutput";
 import {
   AlertCircle,
   ArrowLeft,
@@ -39,7 +40,6 @@ import { ApprovalReviewCard } from "./ApprovalReviewCard";
 import { CodeModeControls } from "./CodeModeControls";
 import { ExecutionLocationMenu } from "../agents/ExecutionLocationMenu";
 import { CodingSummaryCard } from "./CodingSummaryCard";
-import { MarkdownView } from "./MarkdownView";
 import { QuestionOptionCard } from "./QuestionOptionCard";
 
 export function AgentRunTab() {
@@ -563,24 +563,13 @@ export function AgentRunTab() {
               </div>
             </details>
 
-            {/* Optional Collapsible Reasoning Trace (borderless) */}
-            {agentRunning && streamingReasoning.trim() && (
-              <details className="mc-disclosure">
-                <summary className="flex items-center gap-1.5 rounded-sm px-1.5 py-1.5 text-xs font-medium text-ink-muted transition-colors hover:bg-surface-subtle hover:text-ink-primary">
-                  <ChevronRight size={13} className="mc-chevron shrink-0" aria-hidden="true" />
-                  <span>{locale === "zh" ? "思考过程" : "Reasoning"}</span>
-                </summary>
-                <div className="mt-1 max-h-40 overflow-y-auto border-l border-border-subtle pl-3 py-1 text-xs leading-relaxed whitespace-pre-wrap text-ink-secondary">
-                  {streamingReasoning}
-                </div>
-              </details>
-            )}
+            {agentRunning && <InspectorReasoning id={activeRunId} fallback={streamingReasoning} locale={locale} />}
 
             {/* Rendered GFM Markdown Output (clean borderless prose directly on panel) */}
-            {activeAnswerText.trim() ? (
+            {agentRunning || activeAnswerText.trim() ? (
               <div className="space-y-2.5">
                 <div className="px-0.5 py-0.5">
-                  <MarkdownView
+                  <InspectorAnswer id={agentRunning ? activeRunId : null} streaming={agentRunning}
                     content={activeAnswerText}
                     nodes={activeNodes}
                     onFocusNode={focusNodeById}

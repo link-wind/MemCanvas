@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NoReturn
 
-from memcanvas.domain.errors import InvalidReferenceError, RunConflictError
+from memcanvas.domain.errors import InvalidReferenceError, NotFoundError, RunConflictError
 from memcanvas.engine.artifacts import load_workspace_repo_root
 from memcanvas.engine.repo_sync import analyze_canvas_drift, inspect_git_diff
 from memcanvas.storage.run_repo import ExecutionCheckout
@@ -21,6 +21,7 @@ from memcanvas_server.coding.checkout import (
     _is_git_root,
     lock_repository,
 )
+from memcanvas_server.coding.worktree_cleanup import remove_staged
 
 
 def _reject(reason: str, message: str, **details: Any) -> NoReturn:
@@ -173,10 +174,10 @@ def checkout_for(
             if lease["run_id"]:
                 try:
                     lease_run = ws.runs.get_run(lease["run_id"])
-                    if lease_run.status == "running":
-                        _reject("run_active", "Stop the active coding run first.")
-                except Exception:
-                    pass
+                except NotFoundError:
+                    continue
+                if lease_run.status == "running":
+                    _reject("run_active", "Stop the active coding run first.")
     validate_checkout(directory, record)
     return record
 
@@ -367,15 +368,10 @@ def discard_checkout(
         head = _head(path)
         if not head or _branch(root) == record.branch_name:
             _reject("branch_busy", "Check out the target branch before removing the worktree.")
-        _git(
-            root,
-            "worktree",
-            "remove",
-            *(["--force"] if force else []),
-            str(path),
-            required=True,
-            timeout=60,
-        )
-        _git(root, "update-ref", "-d", f"refs/heads/{record.branch_name}", head, required=True)
+        if managed_path(directory, checkout_id) != path or not path.is_dir():
+            _reject("invalid_path", "The managed worktree moved.")
+        if (_git_dir(path, "--git-dir") / "locked").exists():
+            _reject("branch_busy", "Unlock this worktree before removing it.")
+        remove_staged(root, path, record.branch_name, head, _git_dir(path, "--git-dir"))
         ws.runs.update_checkout_status(record, "discarded")
     return {"status": "discarded"}

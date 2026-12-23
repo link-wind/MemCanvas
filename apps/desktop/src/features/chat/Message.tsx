@@ -1,4 +1,7 @@
-import { forkTurn, rewindTurn } from "../../stores/threadDelivery";
+import { useLayoutEffect } from "react";
+import { RepoImage } from "./RepoLink";
+import { RewindDialog } from "./RewindDialog";
+import { forkTurn } from "../../stores/threadDelivery";
 import { ArrowUp, GitFork, RotateCcw, Copy, Pin, Quote } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import { useComposerMediaStore } from "./composer/useComposerMediaStore";
@@ -22,7 +25,7 @@ export function followUps(run?: ThreadRun): MessageAnchor[] {
 }
 
 export function Message({
-  message,
+  message, attachments,
   runId,
   latest,
   sessionId,
@@ -31,6 +34,7 @@ export function Message({
   zh,
 }: {
   message: MessageAnchor;
+  attachments?: unknown;
   runId?: string;
   latest?: boolean;
   sessionId?: string;
@@ -41,13 +45,15 @@ export function Message({
   const [pinned, setPinned] = useState(false);
   const user = children == null;
   const root = useRef<HTMLDivElement>(null);
+  const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const label = user ? zh ? "回滚到此消息" : "Rewind" : zh ? "分叉会话" : "Fork";
   async function changeHistory() {
     if (!sessionId || !runId || busy) return;
+    if (user) return setConfirm(true);
     setBusy(true);
     try {
-      await (user ? rewindTurn : forkTurn)(sessionId, runId);
+      await forkTurn(sessionId, runId);
     } catch (error) {
       reportError(error);
     } finally {
@@ -67,7 +73,11 @@ export function Message({
   };
   return (
     <div ref={root} className="chat-message" data-latest={latest} data-message={message.id} data-author={author} data-pinned={pinned}>
-      {children ?? <p className="desk-user">{message.text}</p>}
+      {confirm && sessionId && runId && (
+        <RewindDialog sid={sessionId} runId={runId} prompt={message.text} zh={zh}
+          close={() => setConfirm(false)} />
+      )}
+      {children ?? <UserBubble text={message.text} attachments={attachments} zh={zh} />}
       <div className="chat-actions" data-user={user}>
         {date && Number.isFinite(+date) && (
           <time dateTime={time}>
@@ -106,4 +116,34 @@ export function Message({
       </div>
     </div>
   );
+}
+
+export function UserBubble({ text, zh, attachments }: { text: string; zh: boolean; attachments?: unknown }) {
+  const body = useRef<HTMLParagraphElement>(null);
+  const [long, measure] = useState(false);
+  const [expanded, expand] = useState(false);
+  useLayoutEffect(() => {
+    const node = body.current!;
+    const reveal = () => expand(true);
+    node.addEventListener("beforematch", reveal);
+    const inspect = () => measure(node.scrollHeight >= 22 * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16));
+    inspect();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(inspect);
+    observer?.observe(node);
+    return () => {
+      observer?.disconnect();
+      node.removeEventListener("beforematch", reveal);
+    };
+  }, [text]);
+  const images = Array.isArray(attachments) ? attachments.filter(item =>
+    item?.kind === "image" && typeof item.id === "string") : [];
+  return <>
+    {!!images.length && <div className="mc-user-media" data-turn-user>{images.map(item =>
+      <RepoImage key={item.id} attachment={item.id} path={item.name || item.id} />)}</div>}
+    <p ref={body} className="desk-user" data-turn-user={images.length ? undefined : true}
+      data-find-fold data-folded={long && !expanded}>{text}</p>
+    {long && <button className="chat-secondary mc-fold" aria-expanded={expanded} onClick={() => expand(!expanded)}>
+      {expanded ? zh ? "收起" : "Collapse" : zh ? "展开全部" : "Show all"}
+    </button>}
+  </>;
 }

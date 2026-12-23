@@ -1,3 +1,5 @@
+import { QueuedBubbles } from "../chat/composer/DraftActions";
+import { TimelineSystemDivider } from "../chat/HandoffRow";
 import { SuggestionsCard } from "./SuggestionsCard";
 import { RideAlongBadge } from "../chat/RideAlongBadge";
 import { BotOfferCard, stripBotOffer } from "../bots/BotOfferCard";
@@ -21,8 +23,7 @@ import { timelineRows } from "./timelineRows";
 import type { AgentInboxItem, AgentSession, BotTask, BotView, WorkbenchBot } from "../../api/types";
 import { useAgentThreadsStore } from "../../stores/useAgentThreadsStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
-import { useCanvasStore } from "../../stores/useCanvasStore";
-import { MarkdownView } from "../inspector/MarkdownView";
+import { StreamingMarkdown, StreamGap } from "../chat/StreamingMarkdown";
 import { InboxPrompt } from "../agents/AgentsStage";
 import { reportError } from "../agents/dispatch";
 
@@ -64,13 +65,12 @@ export function Timeline({
   const runsById = useSessionRuns(ids);
   const activeHomeRunId = useEntityEntry(useAgentThreadsStore, "activeRunBySession", bot.home_session_id);
   const reconnect = useAgentThreadsStore(s => s.reconnect);
-  const { focusCanvasNode, showDeskTool } = useWorkspaceStore.getState();
-  const nodes = useCanvasStore((s) => s.detail?.nodes);
+  const { showDeskTool } = useWorkspaceStore.getState();
   const rewound = useAgentThreadsStore(s => s.rewoundBySession[bot.home_session_id]);
   const delivery = useAgentThreadsStore(s => s.deliveryBySession[bot.home_session_id]);
   const { rows, messages, ownerOf, groups } = timelineRows(view, bot, tasks, runsById, inbox, rewound);
-  const latest = rows.filter(row => row.summary && !ownerOf(row)).at(-1);
-  // timelineRows rebuilds arrays when a token arrives. Keep unrelated task
+  const latest = rows.filter(row => (row.summary || row.status === "running") && !ownerOf(row)).at(-1);
+  // timelineRows rebuilds arrays on structural updates. Keep unrelated task
   // groups referentially stable so memoized task cards can skip that update.
   const previous = useRef<Record<string, BotEvent[]>>({});
   const grouped = replaceRecordEntries(previous.current, Object.fromEntries(groups));
@@ -186,8 +186,9 @@ export function Timeline({
               </EventRow>
             ) : (
               <>
+                <TimelineSystemDivider run={run} saved={r} zh={zh} />
                 {r.prompt && (
-                  <Message
+                  <Message attachments={run?.selection?.attachments ?? run?.record?.config?.attachments}
                     message={{ id: r.id, text: r.prompt }}
                     runId={!activeHomeRunId && r.status !== "running" && !r.follow_up_of_attempt_id ? r.id : undefined}
                     time={r.created_at}
@@ -210,23 +211,9 @@ export function Timeline({
                   finishedAt={r.finished_at}
                   zh={zh}
                 />
-                {answer && (
-                  <Message
-                    message={{ id: r.id + ":answer", text: answer }}
-                    runId={r.status !== "running" ? r.id : undefined}
-                    latest={r === latest}
-                    time={r.finished_at ?? undefined}
-                    sessionId={sessionId}
-                    zh={zh}
-                  >
-                    <MarkdownView
-                      streaming={r.status === "running"}
-                      content={answer}
-                      nodes={nodes ?? []}
-                      onFocusNode={(id) => focusCanvasNode(id, bot.canvas_id)}
-                    />
-                  </Message>
-                )}
+                <StreamingMarkdown id={r.id} text={answer} streaming={r.status === "running"}
+                  canvasId={bot.canvas_id} sessionId={sessionId} latest={r === latest}
+                  time={r.finished_at ?? undefined} zh={zh} />
                 <MemoryUpdatedRow canvasId={bot.canvas_id} runId={r.id} updates={r.memory_updates} zh={zh} />
                 {r.status !== "running" && (!r.summary || r.status !== "completed") && (
                   <small role="status" className="desk-meta">
@@ -238,9 +225,7 @@ export function Timeline({
             )}
             {r.bot_offer && <BotOfferCard offer={r.bot_offer} canvasId={bot.canvas_id} runId={r.id} zh={zh} />}
             <InlineTurnDiff files={r.changed_file_stats} runId={r.id} sessionId={sessionId} zh={zh} />
-            {run?.gap && (
-              <small>{zh ? "部分输出已超出回放范围" : "Some output is no longer available."}</small>
-            )}
+            <StreamGap running={r.status === "running"} id={r.id} gap={run?.gap} zh={zh} />
             {run?.disconnected && (
               <button className="desk-link" onClick={() => void reconnect(r.id).catch(reportError)}>
                 {zh ? "重新连接" : "Reconnect"}
@@ -267,6 +252,7 @@ export function Timeline({
           <InboxPrompt item={item} inline />
         </CalmCard>
       ))}
+      {sessionId && <QueuedBubbles sid={bot.home_session_id} zh={zh} />}
     </TimelineViewport>
   );
 }

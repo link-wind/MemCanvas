@@ -1,3 +1,4 @@
+import { useQuestionKeys, type QuestionSelection } from "./useQuestionKeys";
 import { Check, CheckSquare, Circle, HelpCircle, Square } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -10,18 +11,13 @@ import type { Locale } from "../../i18n/translations";
 interface QuestionOptionCardProps {
   pending: PendingQuestionItem;
   canvasId?: string;
+  sessionId?: string;
   locale: Locale;
   onSubmit: (
     answers: Array<{ question: string; selected: string[]; other_text?: string }>,
     skipped?: boolean,
     attachments?: ComposerAttachmentRef[]
   ) => Promise<void>;
-}
-
-interface QuestionSelection {
-  selected: string[];
-  useOther: boolean;
-  otherText: string;
 }
 
 function cleanOptionLabel(label: string): { text: string; isRecommended: boolean } {
@@ -36,7 +32,7 @@ function cleanOptionLabel(label: string): { text: string; isRecommended: boolean
   return { text: label, isRecommended: false };
 }
 
-export function QuestionOptionCard({ canvasId, pending, locale, onSubmit }: QuestionOptionCardProps) {
+export function QuestionOptionCard({ canvasId, sessionId, pending, locale, onSubmit }: QuestionOptionCardProps) {
   const questions: AgentQuestionItem[] =
     pending.questions.length > 0
       ? pending.questions
@@ -84,6 +80,7 @@ export function QuestionOptionCard({ canvasId, pending, locale, onSubmit }: Ques
   }, [pending.question_id]);
 
   const toggleOption = (qIdx: number, label: string, multi: boolean) => {
+    if (!multi) keys.advance(qIdx);
     setSelections((prev) => {
       const cur = prev[qIdx] ?? { selected: [], useOther: false, otherText: "" };
       if (multi) {
@@ -107,7 +104,9 @@ export function QuestionOptionCard({ canvasId, pending, locale, onSubmit }: Ques
     });
   };
 
+  const keys = useQuestionKeys(sessionId, questions, selections, toggleOption);
   const toggleOther = (qIdx: number, multi: boolean) => {
+    keys.preserve(qIdx);
     setSelections((prev) => {
       const cur = prev[qIdx] ?? { selected: [], useOther: false, otherText: "" };
       const nextUse = !cur.useOther;
@@ -141,6 +140,7 @@ export function QuestionOptionCard({ canvasId, pending, locale, onSubmit }: Ques
           ...(other ? { other_text: other } : {}),
         };
       });
+      keys.submitted.current = true;
       if (attachments.length) await onSubmit(payload, false, attachments);
       else await onSubmit(payload, false);
     } finally {
@@ -152,6 +152,7 @@ export function QuestionOptionCard({ canvasId, pending, locale, onSubmit }: Ques
     if (submitting) return;
     setSubmitting(true);
     try {
+      keys.preserveAll();
       await onSubmit([], true);
     } finally {
       setSubmitting(false);
@@ -160,7 +161,7 @@ export function QuestionOptionCard({ canvasId, pending, locale, onSubmit }: Ques
 
   return (
     <div
-      role="region"
+      ref={keys.root} role="region"
       aria-label={locale === "zh" ? "Agent 选项确认" : "Agent question options"}
       className="shrink-0 border-t border-info-border bg-info-surface-soft"
     >
@@ -186,7 +187,8 @@ export function QuestionOptionCard({ canvasId, pending, locale, onSubmit }: Ques
           const sel = selections[qIdx] ?? { selected: [], useOther: false, otherText: "" };
           const multi = Boolean(q.multi_select);
           return (
-            <div key={qIdx} className="space-y-2">
+            <div key={qIdx} className="space-y-2" tabIndex={-1} data-choice={qIdx}
+              onFocus={() => keys.focus(qIdx)} data-active={keys.active === qIdx}>
               <div className="flex items-start justify-between gap-2">
                 <p className="m-0 text-[13.5px] font-semibold leading-snug text-ink-primary">
                   {questions.length > 1 ? `${qIdx + 1}. ` : ""}
@@ -208,6 +210,7 @@ export function QuestionOptionCard({ canvasId, pending, locale, onSubmit }: Ques
                     <button
                       key={oIdx}
                       type="button"
+                      aria-keyshortcuts={oIdx < 9 ? String(oIdx + 1) + " Alt+" + (oIdx + 1) : undefined}
                       aria-pressed={isChecked}
                       onClick={() => toggleOption(qIdx, opt.label, multi)}
                       className={cn(

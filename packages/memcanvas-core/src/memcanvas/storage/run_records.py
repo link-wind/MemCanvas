@@ -19,9 +19,11 @@ class AgentSessionRecord(BaseModel):
     executor: str = "codex"
     model: str = ""
     reasoning_effort: str | None = None
+    provider_instance_id: str | None = None
     bound_node_ids: list[str] = Field(default_factory=list)
     archived: bool = False
-    external_session: dict[str, str] = Field(default_factory=dict)
+    external_session: dict[str, str | dict[str, Any]] = Field(default_factory=dict)
+    context_cleared_after_rowid: int | None = None
     compacted_summary: str = ""
     compacted_until_run_id: str | None = None
     turn_count: int = 0
@@ -68,9 +70,10 @@ class RunRecords:
         executor: str = "codex",
         model: str = "",
         reasoning_effort: str | None = None,
+        provider_instance_id: str | None = None,
         bound_node_ids: list[str] | None = None,
         archived: bool = False,
-        external_session: dict[str, str] | None = None,
+        external_session: dict[str, str | dict[str, Any]] | None = None,
     ) -> AgentSessionRecord:
         now_iso = datetime.now(UTC).isoformat()
         rec = AgentSessionRecord(
@@ -80,6 +83,7 @@ class RunRecords:
             executor=executor,
             model=model,
             reasoning_effort=reasoning_effort,
+            provider_instance_id=provider_instance_id or executor,
             bound_node_ids=bound_node_ids or [],
             archived=archived,
             external_session=external_session or {},
@@ -95,8 +99,8 @@ class RunRecords:
                 INSERT INTO agent_sessions (
                     id, canvas_id, title, compacted_summary, compacted_until_run_id,
                     turn_count, created_at, updated_at, executor, model, reasoning_effort,
-                    bound_node_ids_json, archived, external_session_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    provider_instance_id, bound_node_ids_json, archived, external_session_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     rec.id,
@@ -110,6 +114,7 @@ class RunRecords:
                     rec.executor,
                     rec.model,
                     rec.reasoning_effort,
+                    rec.provider_instance_id,
                     json.dumps(rec.bound_node_ids),
                     rec.archived,
                     json.dumps(rec.external_session),
@@ -153,15 +158,17 @@ class RunRecords:
         session_id: str,
         *,
         title: str | None = None,
+        context_cleared_after_rowid: int | None = None,
         compacted_summary: str | None = None,
         compacted_until_run_id: str | None = None,
         turn_count: int | None = None,
         executor: str | None = None,
         model: str | None = None,
         reasoning_effort: str | None = None,
+        provider_instance_id: str | None = None,
         bound_node_ids: list[str] | None = None,
         archived: bool | None = None,
-        external_session: dict[str, str] | None = None,
+        external_session: dict[str, str | dict[str, Any]] | None = None,
     ) -> AgentSessionRecord:
         with self._store.transaction() as conn:
             conn.execute(
@@ -171,6 +178,9 @@ class RunRecords:
                    turn_count=COALESCE(?,turn_count), executor=COALESCE(?,executor),
                    model=COALESCE(?,model), bound_node_ids_json=COALESCE(?,bound_node_ids_json),
                    reasoning_effort=NULLIF(COALESCE(?,reasoning_effort),''),
+                   provider_instance_id=COALESCE(?, CASE WHEN ? != executor THEN ?
+                       ELSE provider_instance_id END),
+                   context_cleared_after_rowid=COALESCE(?,context_cleared_after_rowid),
                    archived=COALESCE(?,archived),
                    external_session_json=COALESCE(?,external_session_json),
                    updated_at=? WHERE id=?""",
@@ -183,6 +193,8 @@ class RunRecords:
                     model,
                     json.dumps(bound_node_ids) if bound_node_ids is not None else None,
                     reasoning_effort,
+                    provider_instance_id, executor, executor,
+                    context_cleared_after_rowid,
                     archived,
                     json.dumps(external_session) if external_session is not None else None,
                     datetime.now(UTC).isoformat(),
@@ -223,6 +235,7 @@ class RunRecords:
         fields = dict(row)
         for name in ("bound_node_ids", "external_session"):
             fields[name] = json.loads(fields.pop(f"{name}_json"))
+        fields["provider_instance_id"] = fields["provider_instance_id"] or fields["executor"]
         return AgentSessionRecord(**fields)
 
     @staticmethod

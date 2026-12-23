@@ -1,3 +1,6 @@
+import { useContext, useEffect, useRef } from "react";
+import { DockCollapsed } from "../chat/useDockGuard";
+import { activePane, printable } from "../chat/composer/editorKeys";
 import { Check, CheckCheck, Maximize2, Pencil, RotateCcw, ShieldAlert, X } from "lucide-react";
 import { Button, cn, Dialog, Input, isImeComposing } from "../../components/ui";
 import { useApprovalReview } from "./useApprovalReview";
@@ -10,9 +13,23 @@ export function ApprovalReviewCard(props: Parameters<typeof useApprovalReview>[0
     rejectReason, setRejectReason, submitting, editedCount, resetAllEdits, handleReviseWithEdits,
     driverApproval, localNote, noteLabel, handleAction, headerInfo,
   } = model;
+  const root = useRef<HTMLDivElement>(null);
+  const docked = useContext(DockCollapsed) === false;
+  useEffect(() => {
+    if (!docked || submitting || expandedReview) return;
+    const type = (event: KeyboardEvent) => {
+      if (!root.current || !activePane(root.current, event) || !printable(event)) return;
+      event.preventDefault();
+      setRejectOpen(true);
+      setRejectReason(value => (value + event.key).slice(0, 2000));
+      root.current.querySelector<HTMLInputElement>(".mc-feedback input")?.focus();
+    };
+    window.addEventListener("keydown", type, true);
+    return () => window.removeEventListener("keydown", type, true);
+  }, [docked, submitting, expandedReview, setRejectOpen, setRejectReason]);
   return (
     <div
-      role="region"
+      ref={root} role="region"
       aria-label={locale === "zh" ? "写入审批确认" : "Write approval review"}
       className="shrink-0 border-t border-warning-border bg-warning-bg-soft"
     >
@@ -70,11 +87,12 @@ export function ApprovalReviewCard(props: Parameters<typeof useApprovalReview>[0
       <div className="max-h-[min(36dvh,230px)] overflow-y-auto px-4 py-2.5">{<ApprovalBody {...model} />}</div>
 
       {/* Optional inline reject reason box */}
-      {rejectOpen && (
-        <div className="flex flex-wrap items-center gap-1.5 border-t border-warning-border/50 bg-surface px-4 py-2">
+      {(rejectOpen || docked) && (
+        <div className="mc-feedback flex flex-wrap items-center gap-1.5 border-t border-warning-border/50 bg-surface px-4 py-2">
           <span className="w-full text-xs text-ink-muted">{noteLabel}</span>
           <Input
-            autoFocus
+            autoFocus={!docked}
+            onFocus={() => setRejectOpen(true)}
             fieldSize="sm"
             value={rejectReason}
             onChange={(e) => setRejectReason(e.target.value)}
@@ -89,7 +107,7 @@ export function ApprovalReviewCard(props: Parameters<typeof useApprovalReview>[0
             placeholder={locale === "zh" ? "说明原因或建议…" : localNote ? "Optional local note…" : "Optional feedback…"}
             className="min-w-0 flex-1"
           />
-          <Button
+          {rejectOpen && <><Button
             variant="danger"
             size="sm"
             disabled={submitting}
@@ -104,7 +122,7 @@ export function ApprovalReviewCard(props: Parameters<typeof useApprovalReview>[0
             className="rounded-sm p-1 text-ink-muted hover:bg-surface-muted hover:text-ink-primary cursor-pointer"
           >
             <X size={14} aria-hidden="true" />
-          </button>
+          </button></>}
         </div>
       )}
 

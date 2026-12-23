@@ -14,6 +14,9 @@ export interface LiveStep {
 }
 
 export interface ThreadRun {
+  selection?: Pick<CodingRunRequest, "coding_agent" | "provider_instance_id" | "model" | "reasoning_effort" | "reset_context" | "attachments">;
+  handoff?: import("../api/types").HandoffMetadata;
+  modelSwitch?: string;
   memoryHits?: PersistedAgentRun["memory_hits"];
   codexTurn?: CodexTurn;
   context?: { context_tokens: number; context_window: number };
@@ -42,6 +45,7 @@ export type EventListener = (event: AgentStreamEvent) => void;
 type Approval = Parameters<MemCanvasApiClient["approveAgentTool"]>[1];
 type Answer = Parameters<MemCanvasApiClient["answerAgentQuestion"]>[1];
 interface ComposerOptions {
+  resetContext?: boolean;
   location?: CodingRunRequest["execution_location"];
   transport?: CodingTransport;
   permission?: CodingPermissionMode;

@@ -130,9 +130,20 @@ class RunRepository(RunCheckouts, RunTraces):
                 record.session_id, record.canvas_id, record.idempotency_key
             ):
                 return existing
+            if record.config.get("context_reset"):
+                conn.execute(
+                    """UPDATE agent_sessions SET context_cleared_after_rowid=(
+                        SELECT COALESCE(MAX(rowid),0) FROM agent_runs WHERE session_id=?),
+                        external_session_json='{}', compacted_summary='',
+                        compacted_until_run_id=NULL
+                        WHERE id=?""", (record.session_id, record.session_id),
+                )
             conn.execute(
-                "UPDATE agent_sessions SET turn_count=turn_count+1, updated_at=? WHERE id=?",
-                (record.created_at, record.session_id),
+                """UPDATE agent_sessions SET turn_count=turn_count+1, updated_at=?,
+                   provider_instance_id=CASE WHEN executor=? THEN COALESCE(?,provider_instance_id)
+                     ELSE provider_instance_id END WHERE id=?""",
+                (record.created_at, record.config.get("coding_agent"),
+                 record.config.get("provider_instance_id"), record.session_id),
             )
             reservation = conn.execute(
                 "SELECT * FROM plan_item_attempts WHERE session_id=? AND status='claiming'",

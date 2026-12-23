@@ -1,5 +1,5 @@
 import type {
-  ForkRequest, RewindRequest, RewindResult, ComposerAttachmentRef, QueueReorder, ComposerSkill, ComposerAttachment, QueueCreate, QueueDelivery, QueuedTurnItem, QueuePatch, RunLaunch,
+  ForkRequest, RewindPreview, RewindRequest, RewindResult, ComposerAttachmentRef, QueueReorder, ComposerSkill, ComposerAttachment, QueueCreate, QueueDelivery, QueuedTurnItem, QueuePatch, RunLaunch,
   RuntimeEvent, SendNow, SessionCreate, SteerReceipt,
 } from "./schema.generated";
 import type {
@@ -29,9 +29,13 @@ export function sessionApi(http: Transport) {
     });
   }
 
-  function rewindSession(id: string, runId: string): Promise<RewindResult> {
+  function previewRewind(id: string, runId: string): Promise<RewindPreview> {
+    return http.request(`/api/agent/sessions/${encodeURIComponent(id)}/rewind-preview?run_id=${encodeURIComponent(runId)}`);
+  }
+
+  function rewindSession(id: string, runId: string, restoreFiles = false): Promise<RewindResult> {
     return http.request(`/api/agent/sessions/${encodeURIComponent(id)}/rewind`, {
-      method: "POST", body: JSON.stringify({ run_id: runId } satisfies RewindRequest),
+      method: "POST", body: JSON.stringify({ run_id: runId, restore_files: restoreFiles } satisfies RewindRequest),
     });
   }
 
@@ -314,7 +318,7 @@ export function sessionApi(http: Transport) {
   }
 
   return {
-    forkSession, rewindSession, getSkills, listSessions, createSession, updateSession, launchRun, getAgentRun, getAgentInbox, streamRunEvents,
+    forkSession, previewRewind, rewindSession, getSkills, listSessions, createSession, updateSession, launchRun, getAgentRun, getAgentInbox, streamRunEvents,
     streamCodingAgent, listAgentRuns, uploadComposerAttachment, deleteComposerAttachment,
     composerAttachmentUrl, fetchComposerAttachmentBlobUrl, steerTurn, steerCodex: steerTurn,
     cancelAgentRun, approveAgentTool,

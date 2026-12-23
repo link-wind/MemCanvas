@@ -286,10 +286,12 @@ AGENT_COLUMN_MIGRATIONS = {
     },
 
     "agent_sessions": {
+        "provider_instance_id": "TEXT",
         "executor": "TEXT NOT NULL DEFAULT 'builtin'",
         "model": "TEXT NOT NULL DEFAULT ''", "reasoning_effort": "TEXT",
         "bound_node_ids_json": "TEXT NOT NULL DEFAULT '[]'",
         "archived": "INTEGER NOT NULL DEFAULT 0",
+        "context_cleared_after_rowid": "INTEGER",
         "external_session_json": "TEXT NOT NULL DEFAULT '{}'",
     },
     "agent_runs": {

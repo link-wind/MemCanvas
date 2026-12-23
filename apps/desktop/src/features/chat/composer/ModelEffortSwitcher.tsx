@@ -28,6 +28,7 @@ import type { Picker } from "./usePickerFocusReturn";
 
 export interface ModelChoice {
   executor: CodingAgentId;
+  provider_instance_id?: string;
   model: string;
   reasoning_effort: string | null;
 }
@@ -58,7 +59,12 @@ export function ModelEffortSwitcher(props: Props) {
   const { picker, zh, executor, model } = props;
   const agent = useWorkspaceStore((s) => s.codingAgents.find((a) => a.id === executor));
   const active = picker.panel === "model" || picker.panel === "effort" || picker.panel === "runtime";
-  const entry = useAgentCatalogEntry(executor);
+  const instance = props.provider_instance_id ?? executor;
+  const entry = useAgentCatalogEntry(executor, instance);
+  const profiles = useCatalogStore(s => s.instances).filter(i => i.driver_id === executor);
+  const account = profiles.length > 1 || instance !== executor
+    ? instance === executor ? (zh ? "系统默认" : "Default") : profiles.find(i => i.id === instance)?.label ?? instance
+    : "";
   const cold = useCatalogStore((s) => !s.loaded && s.busy > 0);
   const loading = entry ? entry.status === "loading" && !entry.models.length : cold;
   const unavailable = (agent?.available ?? entry?.available) === false;
@@ -76,6 +82,7 @@ export function ModelEffortSwitcher(props: Props) {
   const title = [
     zh ? "选择模型" : "Select model",
     agent?.name ?? names[executor],
+    account,
     label || text,
     effort && (zh ? "思考深度 " : "Reasoning ") + effort,
     unavailable && label && text,
@@ -96,7 +103,7 @@ export function ModelEffortSwitcher(props: Props) {
       >
         <Icon size={14} aria-hidden="true" />
         <span className="truncate">
-          {text}
+          {account && account + " · "}{text}
           {effort && " · " + effort}
         </span>
         <ChevronDown size={13} aria-hidden="true" />
@@ -130,7 +137,14 @@ function ModelMenu(props: Props) {
   const [query, setQuery] = useState("");
   const [expanded, expand] = useState(false);
   const search = useRef<HTMLInputElement>(null);
-  const { catalog, loading, failed, refresh } = useCodingCatalog(client, { agent: browsed, waitMs: 2500 });
+  const selectedId = props.provider_instance_id ?? executor;
+  const profiles = useCatalogStore(s => s.instances).filter(i => i.driver_id === browsed);
+  const instance = browsed === executor ? selectedId : browsed;
+  const { catalog: all, loading, failed, refresh } = useCodingCatalog(client, {
+    agent: browsed, instance: instance !== browsed ? instance : undefined, waitMs: 2500,
+  });
+  const catalog = all.filter(c => (c.provider_instance_id ?? c.agent_id) ===
+    (c.agent_id === executor ? selectedId : c.agent_id));
   const entry = catalog.find((c) => c.agent_id === browsed);
   const busy = loading || entry?.status === "loading";
   const visible = new Set([
@@ -234,7 +248,7 @@ function ModelMenu(props: Props) {
           type="button"
           aria-label={t("刷新目录", "Refresh catalog")}
           disabled={loading}
-          onClick={() => void refresh(browsed)}
+          onClick={() => void refresh(browsed, instance === browsed ? undefined : instance)}
         >
           <RefreshCw size={14} aria-hidden="true" className={busy ? "motion-safe:animate-spin" : ""} />
         </button>
@@ -274,13 +288,29 @@ function ModelMenu(props: Props) {
             {names[browsed]}
             {badge && <span>{badge}</span>}
           </div>}
+          {!q && (profiles.length > 1 || instance !== browsed) && (
+            <div className="mc-account-picker" role="group" aria-label={t("选择账户", "Select account")}>
+              {profiles.map(profile => (
+                <button key={profile.id} type="button" aria-pressed={profile.id === selectedId}
+                  disabled={changing} title={profile.label}
+                  onClick={() => void save({
+                    executor: browsed, provider_instance_id: profile.id,
+                    model: browsed === executor ? model : "",
+                    reasoning_effort: browsed === executor ? reasoning_effort : null,
+                  })}>
+                  {profile.id === selectedId && <Check size={12} />}
+                  {profile.is_default ? t("系统默认", "Default") : profile.label}
+                </button>
+              ))}
+            </div>
+          )}
           {running && <p>{t("下一回合生效", "Applies next turn")}</p>}
           <CatalogStatus
             entry={entry}
             failed={failed}
             loading={busy}
             name={name(browsed)}
-            retry={() => void refresh(browsed)}
+            retry={() => void refresh(browsed, instance === browsed ? undefined : instance)}
             zh={zh}
           />
           {!q && canUse && !models.length && browsed !== executor && (

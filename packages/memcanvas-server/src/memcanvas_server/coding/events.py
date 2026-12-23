@@ -14,7 +14,8 @@ if TYPE_CHECKING:
 
 class NormalizedStreamEvent(BaseModel):
     kind: Literal[
-        "delta", "reasoning", "tool_called", "tool_completed", "session", "error", "context_usage"
+        "delta", "reasoning", "tool_called", "tool_completed", "session", "error", "context_usage",
+        "phase",
     ]
     text: str = ""
     tool_name: str = ""

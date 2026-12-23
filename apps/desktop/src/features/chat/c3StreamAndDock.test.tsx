@@ -1,3 +1,4 @@
+import { ThreadComposer } from "../agents/ThreadComposer";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MemCanvasApiClient } from "../../api/client";
@@ -6,7 +7,7 @@ import { useAgentThreadsStore } from "../../stores/useAgentThreadsStore";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 import { DeskDialog } from "../bots/DeskDialog";
 import { AgentAccounts } from "../settings/AgentAccounts";
-import { ComposerTrayStack } from "./ComposerTrayStack";
+
 import { DockedPromptCard } from "./DockedPromptCard";
 import { JumpToLatestButton } from "./JumpToLatestButton";
 import { TurnWorkingStatus } from "./TurnWorkingStatus";
@@ -55,6 +56,9 @@ describe("C3 stream polish, trays, docked prompt, and multi-CLI controls", () =>
         run={run}
       />,
     );
+    const summary = screen.getByRole("button", { name: "已用时 18s" });
+    expect(summary).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(summary);
     const btn = screen.getByRole("button", { name: /读取了 2 个文件 · 运行了 shell ✗/ });
     expect(btn).toHaveClass("mc-working-status");
     fireEvent.click(btn);
@@ -127,14 +131,17 @@ describe("C3 stream polish, trays, docked prompt, and multi-CLI controls", () =>
     });
     useAgentThreadsStore.setState({ queueBySession: { s1: [item] } });
 
-    render(<ComposerTrayStack sessionId="s1" zh />);
-    expect(screen.getByRole("status")).toHaveTextContent("队列已暂停 · 1");
+    useWorkspaceStore.setState({ locale: "zh" });
+    render(<ThreadComposer session={{ id: "s1", canvas_id: "c1", executor: "claude", archived: false,
+      title: "demo", model: "", bound_node_ids: [], turn_count: 1, updated_at: "" }} />);
+    expect(screen.getByText("队列已暂停 · 1")).toBeVisible();
     expect(screen.getByText("下一步跑单测")).toBeVisible();
 
     // Edit inline and submit via Enter.
     fireEvent.click(screen.getByRole("button", { name: "编辑排队消息" }));
     const input = screen.getByRole("textbox", { name: "编辑排队消息" });
-    fireEvent.change(input, { target: { value: "下一步跑全量测试" } });
+    expect(input).toHaveClass("mc-prompt");
+    act(() => { (input as HTMLElement & { editor: import("@tiptap/react").Editor }).editor.commands.setContent("下一步跑全量测试"); });
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() =>
       expect(editQueuedTurn).toHaveBeenCalledWith("s1", "q1", { prompt: "下一步跑全量测试" }),

@@ -1,3 +1,6 @@
+import { closeHistory, history } from "@tiptap/pm/history";
+import { lastTypedAt, cachedEditors, rememberEditor } from "./draftTools";
+import { mountedView, suspiciousPaste, useEditorKeys } from "./editorKeys";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
@@ -17,6 +20,8 @@ import type { useComposerUploads } from "./useComposerUploads";
 
 type Props = {
   sessionId: string;
+  owner: string;
+  onSecret: (value: string) => void;
   canvasId: string;
   prompt: string;
   placeholder: string;
@@ -40,6 +45,8 @@ function DraftNotSaved({ zh }: { zh: boolean }) {
 
 export function PromptEditor(props: Props) {
   const { sessionId: sid, canvasId, composing, field, prompt, zh } = props;
+  const editing = sid !== props.owner;
+  const typed = () => lastTypedAt.set(props.owner, Date.now());
   const latest = useRef(props);
   latest.current = props;
   const [failed, setFailed] = useState(false);
@@ -48,9 +55,14 @@ export function PromptEditor(props: Props) {
     return draftSlot(info?.workspace_dir ?? canvasId, info?.project_id, sid);
   });
   const [saved] = useState(() => {
+    if (editing) return;
     const draft = readDraft(slot);
     const current = threads.getState().draftsBySession[sid];
     return current === undefined || draft?.text === current ? draft : undefined;
+  });
+  const [cached] = useState(() => {
+    const value = cachedEditors.get(slot);
+    if (value && !editing && promptText(value.doc) === (saved?.text ?? prompt)) return value;
   });
   const [writer] = useState(() => draftWriter(slot, setFailed));
   const attachments = media(s => s.attachmentsBySession[sid] ?? EMPTY_ATTACHMENTS);
@@ -59,7 +71,7 @@ export function PromptEditor(props: Props) {
   const [revision, refresh] = useState(0);
 
   function persist(editor: Editor) {
-    if (composing.current) return;
+    if (editing || composing.current) return;
     const state = media.getState();
     writer.schedule({
       text: promptText(editor.state.doc), docJson: editor.getJSON(), caret: editor.state.selection.head,
@@ -85,6 +97,10 @@ export function PromptEditor(props: Props) {
   }
 
   const editor = useEditor({
+    onBeforeCreate({ editor }) {
+      // History steps refer to node types by identity. Reuse the schema, never the old view plugins.
+      if (cached) editor.schema = editor.extensionManager.schema = cached.schema;
+    },
     shouldRerenderOnTransaction: false,
     content: saved?.docJson ?? plainDoc(prompt),
     enableInputRules: false,
@@ -101,7 +117,7 @@ export function PromptEditor(props: Props) {
     ],
     editorProps: {
       attributes: () => ({
-        role: "textbox", "aria-multiline": "true", "aria-label": latest.current.zh ? "任务描述" : "Message",
+        role: "textbox", "aria-multiline": "true", "aria-label": editing ? (zh ? "编辑排队消息" : "Edit queued message") : latest.current.zh ? "任务描述" : "Message",
         class: "mc-prompt",
         ...(latest.current.controls ? { "aria-controls": latest.current.controls } : {}),
         ...(latest.current.active ? { "aria-activedescendant": latest.current.active } : {}),
@@ -109,12 +125,14 @@ export function PromptEditor(props: Props) {
       clipboardTextSerializer: slice => slice.content.textBetween(0, slice.content.size, "\n", n => plainLeaf(n, true)),
       handleDOMEvents: {
         compositionstart(view) {
+          typed();
           composing.current = true;
           setComposing(sid, true);
           view.dom.setAttribute("data-composing", "");
           return false;
         },
         compositionend(view) {
+          typed();
           composing.current = false;
           setComposing(sid, false);
           view.dom.removeAttribute("data-composing");
@@ -124,6 +142,7 @@ export function PromptEditor(props: Props) {
           return false;
         },
         keydown(_, event) {
+          if (event.key.length === 1 || event.key === "Backspace" || event.key === "Delete") typed();
           if (composing.current || isImeComposing(event)) return true;
           if (field.current) latest.current.onKeyDown(event, field.current);
           if (!event.defaultPrevented && event.key === "Backspace" && field.current) {
@@ -137,6 +156,13 @@ export function PromptEditor(props: Props) {
         },
         paste(_, event) {
           if (composing.current) return true;
+          typed();
+          const text = event.clipboardData?.getData("text/plain") ?? "";
+          if (suspiciousPaste(text)) {
+            event.preventDefault();
+            latest.current.onSecret(text);
+            return true;
+          }
           const current = field.current;
           if (current) latest.current.onPaste(event, current, text => current.commands.insertContent(plainContent(text)));
           return event.defaultPrevented;
@@ -147,14 +173,16 @@ export function PromptEditor(props: Props) {
       if (composing.current) return;
       if (!transaction.getMeta("mediaSync")) mediaChanged(sid, transaction.before, editor.state.doc);
       threads.getState().setDraft(sid, promptText(editor.state.doc));
-      if (!transaction.getMeta("mediaSync")) latest.current.onInput(editor);
+      if (!transaction.getMeta("mediaSync")) { typed(); latest.current.onInput(editor); }
       persist(editor);
     },
     onSelectionUpdate: ({ editor }) => persist(editor),
   }, [sid]);
+  useEditorKeys(editor);
 
   useLayoutEffect(() => {
-    if (editor && !composing.current) editor.view.updateState(editor.state);
+    const view = composing.current ? null : mountedView(editor);
+    if (editor && view) view.updateState(editor.state);
   }, [editor, composing, props.active, props.controls, props.placeholder, zh]);
 
   useLayoutEffect(() => {
@@ -167,8 +195,28 @@ export function PromptEditor(props: Props) {
       threads.getState().setDraft(sid, saved.text);
       if (typeof saved.caret === "number") editor.commands.setTextSelection(saved.caret);
     }
+    let applied = false;
+    const onMount = () => {
+      const view = mountedView(editor);
+      if (applied || !view) return;
+      applied = true;
+      if (cached) {
+        view.updateState(cached.reconfigure({ plugins: editor.state.plugins }));
+        view.dispatch(closeHistory(editor.state.tr));
+      }
+      if (editing) {
+        editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+        view.focus();
+      }
+    };
+    onMount();
+    if (!applied) editor.on("mount", onMount);
+    const client = workspace.getState().client;
     window.addEventListener("pagehide", writer.flush);
     return () => {
+      editor.off("mount", onMount);
+      if (!editing && !editor.isDestroyed && client === workspace.getState().client)
+        rememberEditor(slot, editor.state.reconfigure({ plugins: [history()] }));
       field.current = null;
       setComposing(sid, false);
       window.removeEventListener("pagehide", writer.flush);

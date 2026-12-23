@@ -20,7 +20,8 @@ export function CatalogStatus({
   const t = (cn: string, en: string) => (zh ? cn : en);
   const signedOut = entry?.status === "signed_out";
   const commands: Partial<Record<CodingAgentId, string>> = loginCommands;
-  const command = entry && commands[entry.agent_id];
+  const named = entry?.provider_instance_id && entry.provider_instance_id !== entry.agent_id;
+  const command = entry && !named && commands[entry.agent_id];
   if (entry?.error === "session_required")
     return (
       <p role="status">
@@ -49,6 +50,7 @@ export function CatalogStatus({
               ? t("目录可能已过期", "Catalog may be stale")
               : t("目录读取失败", "Catalog unavailable")}
           {signedOut && command && <code>{command}</code>}
+          {signedOut && named && <small>{t("请在设置的账户页登录", "Sign in under Settings → Accounts")}</small>}
         </span>
         <button type="button" onClick={retry}>
           {signedOut ? t("重新检查", "Check again") : t("重试", "Retry")}

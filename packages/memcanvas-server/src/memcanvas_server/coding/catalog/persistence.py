@@ -13,6 +13,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+from ..instances import config_dir
 from .identity import SCHEMA_VERSION, Identity
 from .models import MAX_MODELS, AgentModelCatalogEntry, AgentModelOption
 
@@ -43,7 +44,7 @@ def _path():
     path = (
         Path(value).expanduser()
         if value
-        else Path.home() / ".memcanvas" / "model-catalog-v2.sqlite3"
+        else config_dir() / "model-catalog-v2.sqlite3"
     )
     if not path.is_absolute() or ".." in path.parts or path.parent == Path(path.anchor):
         return None

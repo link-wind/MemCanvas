@@ -35,7 +35,9 @@ def hashes(path):
         result = {}
         # Hash every original column. C1 tests separately verify new fields start NULL.
         added = {
-            "agent_sessions": {"reasoning_effort"},
+            "agent_sessions": {
+                "reasoning_effort", "provider_instance_id", "context_cleared_after_rowid"
+            },
             "plan_items": {"reasoning_effort"},
             "workbench_bots": {
                 "default_agent",

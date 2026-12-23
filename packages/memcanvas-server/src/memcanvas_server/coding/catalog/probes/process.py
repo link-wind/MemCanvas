@@ -102,7 +102,11 @@ async def _finish(process, errors):
 
 @asynccontextmanager
 async def isolated(driver, command, *, account=False, capture_error=False, check_error=None):
+    from ...instances import agy_cli_env
+
     env = probe_env(driver)
+    if "acp" not in command[1:3]:
+        env = agy_cli_env(driver, env)
     stderr = asyncio.subprocess.PIPE if capture_error else asyncio.subprocess.DEVNULL
     if account and driver.account_stderr:
         stderr = asyncio.subprocess.STDOUT

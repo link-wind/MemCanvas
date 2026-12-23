@@ -17,6 +17,7 @@ from pydantic import AfterValidator, AliasChoices, BaseModel, Field, field_valid
 
 from memcanvas_server.coding.adapters import CodingAgentId, CodingTransport, PermissionMode
 from memcanvas_server.coding.attachments import ComposerAttachmentRef
+from memcanvas_server.coding.instances import ProviderInstanceId
 
 
 class OpenWorkspaceRequest(BaseModel):
@@ -269,6 +270,7 @@ SessionEffort = Annotated[str | None, AfterValidator(lambda value: value or None
 
 
 class SessionCreate(BaseModel):
+    provider_instance_id: ProviderInstanceId | None = None
     bot_id: str | None = None
     reasoning_effort: SessionEffort = None
     title: str = ""
@@ -280,6 +282,7 @@ class SessionCreate(BaseModel):
 
 
 class SessionPatch(BaseModel):
+    provider_instance_id: ProviderInstanceId | None = None
     reasoning_effort: SessionEffort = None
     title: str | None = None
     executor: CodingAgentId | None = Field(
@@ -295,6 +298,8 @@ class DiscardCheckoutRequest(BaseModel):
 
 
 class CodingRunRequest(BaseModel):
+    reset_context: bool = False
+    provider_instance_id: ProviderInstanceId | None = None
     reasoning_effort: str | None = None
     prompt: str = Field(min_length=1)
     coding_agent: CodingAgentId | None = None

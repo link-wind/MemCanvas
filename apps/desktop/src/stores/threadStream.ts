@@ -1,3 +1,4 @@
+import { cursor as streamCursor, withOutput } from "./useStreamingTextStore";
 import type { AgentStreamEvent } from "../api/types";
 import type { MemCanvasApiClient } from "../api/client";
 import { scope, streams as controllers } from "../runtime/runRegistry";
@@ -15,8 +16,11 @@ export function threadStream(
     async launch(canvasId, mode, body, listener, onAccepted) {
       const { client, current } = scope();
       if (!client) return;
-      const init = (id: string, sessionId: string, status: string, memoryHits?: ThreadRun["memoryHits"]) => {
-        bind({ id, memoryHits, sessionId, canvasId, mode, prompt: body.prompt, status, startedAt: new Date().toISOString(),
+      const init = (id: string, sessionId: string, status: string, memoryHits?: ThreadRun["memoryHits"],
+        handoff?: ThreadRun["handoff"], modelSwitch?: string) => {
+        const { coding_agent, provider_instance_id, model, reasoning_effort, reset_context } = body;
+        bind({ id, handoff, modelSwitch, selection: { attachments: body.attachments, coding_agent, provider_instance_id, model, reasoning_effort, reset_context },
+          memoryHits, sessionId, canvasId, mode, prompt: body.prompt, status, startedAt: new Date().toISOString(),
           lastSeq: 0, liveSteps: [], streamingText: "", streamingReasoning: "" });
       };
       // Older desktop clients only expose the combined launch/stream methods.
@@ -59,7 +63,7 @@ export function threadStream(
       delivered(sid, body.idempotency_key);
       onAccepted?.();
       if (controllers.has(id)) return;
-      if (!get().runsById[id]) init(id, sid, status, response.memory_hits);
+      if (!get().runsById[id]) init(id, sid, status, response.memory_hits, response.handoff, response.model_switch);
       if (!get().sessionsById[sid]) void get().loadSessions(canvasId).catch(() => {});
       if (get().draftsBySession[sid] === body.prompt) get().setDraft(sid, "");
       if (status === "running") await get().reconnect(id, listener);
@@ -71,11 +75,13 @@ export function threadStream(
       if (controllers.has(id)) return;
       const controller = new AbortController();
       controllers.set(id, controller);
+      const run = get().runsById[id];
+      if (run.disconnected) bind({ ...withOutput(run), disconnected: false });
       const valid = () => current() && controllers.get(id) === controller;
       try {
         let failures = 0;
         while (valid() && get().runsById[id]?.status === "running") {
-          const cursor = get().runsById[id].lastSeq;
+          const cursor = streamCursor(get().runsById[id]);
           try {
             await client.streamRunEvents(id, cursor, ev => {
               if (valid() && ev.run_id === id) receive(ev, listener);
@@ -85,7 +91,7 @@ export function threadStream(
             if (failures >= 3) throw error;
           }
           if (!valid() || get().runsById[id]?.status !== "running") return;
-          if (get().runsById[id].lastSeq > cursor) failures = 0;
+          if (streamCursor(get().runsById[id]) > cursor) failures = 0;
           if (++failures > 3) return;
           await new Promise(resolve => setTimeout(resolve, 250 * failures));
         }
@@ -93,7 +99,7 @@ export function threadStream(
         if (valid()) {
           controllers.delete(id);
           const run = get().runsById[id];
-          if (run?.status === "running") bind({ ...run, disconnected: true });
+          if (run?.status === "running") bind({ ...withOutput(run), disconnected: true });
         }
       }
     },

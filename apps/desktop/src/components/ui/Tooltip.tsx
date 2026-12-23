@@ -1,14 +1,6 @@
 import { Tooltip as BaseTooltip } from "@base-ui/react/tooltip";
 import type { ReactElement, ReactNode } from "react";
 
-export function TooltipProvider({ children }: { children: ReactNode }) {
-  return (
-    <BaseTooltip.Provider delay={450} closeDelay={80}>
-      {children}
-    </BaseTooltip.Provider>
-  );
-}
-
 export function Tooltip({ children, content }: { children: ReactElement; content: ReactNode }) {
   return (
     <BaseTooltip.Root>

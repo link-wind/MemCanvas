@@ -354,8 +354,8 @@ describe("Code Mode Copilot", () => {
     expect(screen.getByText("Inspecting source.")).toBeVisible();
     expect(useInspectorStore.getState()).toMatchObject({
       runScope: { workspaceDir: workspace.workspace_dir, canvasId, runId },
-      streamingReasoning: "Checking constraints.",
     });
+    expect(screen.getByText("Checking constraints.")).toBeInTheDocument();
     if (status === "cancelled") {
       fireEvent.click(screen.getByRole("button", { name: "Stop" }));
       expect(client.cancelAgentRun).toHaveBeenCalledWith(runId);

@@ -104,7 +104,7 @@ class AntigravityAdapter(AgentDriver):
         executable = self.executable()
         if not executable:
             raise InvalidReferenceError(f"{self.name} CLI is unavailable.")
-        argv = [*executable, "acp", "--stdio"]
+        argv = [*executable, "acp", "--stdio", *self.profile_args]
         if permission_mode == "read-only":
             argv.append("--sandbox")
         elif permission_mode == "auto" and allow_dangerous_auto:

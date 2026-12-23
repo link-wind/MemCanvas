@@ -87,16 +87,41 @@ def acp_context_usage(update: dict[str, Any]) -> NormalizedStreamEvent | None:
 
 
 def acp_prompt_usage(result: dict[str, Any]) -> NormalizedStreamEvent | None:
-    """Extract billing token counts from ACP `session/prompt` result without guessing window."""
-    usage = _pick_counts(
-        _object(result.get("usage")),
-        {
-            "inputTokens": "input_tokens",
-            "outputTokens": "output_tokens",
-            "cachedReadTokens": "cache_read_input_tokens",
-            "cachedWriteTokens": "cache_creation_input_tokens",
-        },
+    """Merge standard ACP billing with Antigravity's measured turn context."""
+    meta = _object(_object(result.get("_meta")).get("antigravity"))
+    gemini = _object(meta.get("geminiPromptUsage"))
+    fields = {
+        "inputTokens": "input_tokens",
+        "input_tokens": "input_tokens",
+        "outputTokens": "output_tokens",
+        "output_tokens": "output_tokens",
+        "cachedReadTokens": "cache_read_input_tokens",
+        "cached_read_tokens": "cache_read_input_tokens",
+        "cachedWriteTokens": "cache_creation_input_tokens",
+        "cached_write_tokens": "cache_creation_input_tokens",
+        "promptTokenCount": "input_tokens",
+        "candidatesTokenCount": "output_tokens",
+        "cachedContentTokenCount": "cache_read_input_tokens",
+    }
+    standard = _object(result.get("usage"))
+    usage = _pick_counts(standard, fields) | _pick_counts(gemini, fields)
+    counts = {**standard, **gemini}
+    used = positive_int(
+        counts.get("totalTokens")
+        or counts.get("total_tokens")
+        or counts.get("totalTokenCount")
+        or counts.get("contextTokens")
+        or counts.get("context_tokens")
     )
+    window = positive_int(counts.get("contextWindow") or counts.get("context_window"))
+    if not used and gemini and usage.get("input_tokens"):
+        used = usage["input_tokens"] + usage.get("output_tokens", 0)
+        if "promptTokenCount" not in gemini:
+            used += usage.get("cache_read_input_tokens", 0)
+    if used and window:
+        return NormalizedStreamEvent(
+            kind="context_usage", context_tokens=used, context_window=window, usage=usage
+        )
     return NormalizedStreamEvent(kind="context_usage", usage=usage) if usage else None
 
 

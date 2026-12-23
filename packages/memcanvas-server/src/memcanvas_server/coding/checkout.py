@@ -38,12 +38,21 @@ class ExecutionEnv(BaseModel):
         return self.worktree_path or self.repo_root
 
 
-def _git_result(root: Path, *args: str, timeout: int = 10) -> subprocess.CompletedProcess[str]:
+def _git_result(
+    root: Path, *args: str, timeout: float = 10,
+    env_extra: dict[str, str] | None = None, input_text: str | None = None,
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
             "git",
             "-C",
             str(root),
+            "-c",
+            "safe.bareRepository=explicit",
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "maintenance.auto=false",
             "-c",
             "core.fsmonitor=false",
             "-c",
@@ -52,13 +61,16 @@ def _git_result(root: Path, *args: str, timeout: int = 10) -> subprocess.Complet
         ],
         env={
             **checkout_environment(),
+            **(env_extra or {}),
+            "GIT_CEILING_DIRECTORIES": str(root.parent),
             "GIT_OPTIONAL_LOCKS": "0",
             "GIT_TERMINAL_PROMPT": "0",
             "GIT_NO_LAZY_FETCH": "1",
         },
         capture_output=True,
+        input=input_text,
         encoding="utf-8",
-        errors="replace",
+        errors="surrogateescape" if input_text is not None else "replace",
         timeout=timeout,
         check=False,
     )
@@ -316,30 +328,15 @@ def _line_counts(path: Path) -> int:
 def _dirty_counts(root: Path, name: str, before: bytes) -> tuple[int, int]:
     if not (root / name).exists():
         return 0, before.count(b"\n") + int(bool(before and not before.endswith(b"\n")))
-    result = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(root),
-            "--literal-pathspecs",
-            "diff",
-            *_DIFF_FLAGS,
-            "--no-index",
-            "--numstat",
-            "--",
-            "-",
-            name,
-        ],
-        input=before,
-        capture_output=True,
-        timeout=10,
-        env=checkout_environment(),
+    result = _git_result(
+        root, "--literal-pathspecs", "diff", *_DIFF_FLAGS, "--no-index", "--numstat",
+        "--", "-", name, input_text=before.decode("utf-8", errors="surrogateescape"),
     )
     if result.returncode not in (0, 1):
         raise InvalidReferenceError("Unable to count per-turn changes.")
     if not result.stdout:
         return 0, 0
-    added, deleted, _ = result.stdout.split(b"\t", 2)
+    added, deleted, _ = result.stdout.split("\t", 2)
     return (int(added), int(deleted)) if added.isdigit() else (0, 0)
 
 

@@ -11,6 +11,7 @@ AgentEventType = Literal[
     "tool.approval_required",
     "tool.question_required",
     "tool.interaction_resolved",
+    "coding.phase",
     "coding.turn_ready",
     "coding.input_accepted",
     "coding.context_usage",

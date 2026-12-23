@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from memcanvas.domain.errors import InvalidReferenceError
 
 from ..driver import AgentDriver, get_dialect, list_dialects
+from ..instances import Registry
 from . import persistence
 from .identity import catalog_identity, private_values
 from .models import AgentModelCatalogEntry, parse_models
@@ -46,6 +47,7 @@ class AgentModelCatalog:
         listing = listing or Listing([])
         return AgentModelCatalogEntry(
             agent_id=driver.id,
+            provider_instance_id=driver.provider_instance_id,
             available=available,
             status=status or ("ready" if listing.models else "unavailable"),
             source="live" if listing.models else "unavailable",
@@ -67,13 +69,13 @@ class AgentModelCatalog:
         if observation:
             self._observed[observation] = expires, entry
         else:
-            self._cache[entry.agent_id] = expires, entry
+            self._cache[entry.provider_instance_id] = expires, entry
         if self.publish and notify:
             self.publish(
                 {
                     "event_type": "catalog.updated",
                     "scope": "workspace",
-                    "entity_id": entry.agent_id,
+                    "entity_id": entry.provider_instance_id,
                     "project_id": observation[1] if observation else None,
                     "canvas_id": None,
                     "payload": {"entry": entry.model_dump(mode="json")},
@@ -85,7 +87,7 @@ class AgentModelCatalog:
             for scope, (until, row) in sorted(
                 self._observed.items(), key=lambda item: item[1][1].revision
             ):
-                if scope[2] != entry.agent_id:
+                if scope[2] != entry.provider_instance_id:
                     continue
                 if entry.status == "signed_out":
                     del self._observed[scope]
@@ -93,17 +95,23 @@ class AgentModelCatalog:
                     self._commit(row, observation=scope, ttl=remaining)
         return entry
 
+    def forget_instance(self, key, *, cancel=True):
+        self._generation[key] += 1
+        self._identities.pop(key, None)
+        if (task := self._pending.pop(key, None)) and cancel:
+            task.cancel()
+        self._cache.pop(key, None)
+        for scope in list(self._observed):
+            if scope[2] == key:
+                del self._observed[scope]
+
     def _identify(self, driver, command):
-        key = driver.id
+        key = driver.provider_instance_id
         identity = catalog_identity(driver, command)
         if self._identities.get(key) != identity:
-            self._generation[key] += 1
+            # Late probes can finish, but their generation must never be committed.
+            self.forget_instance(key, cancel=False)
             self._identities[key] = identity
-            self._pending.pop(key, None)
-            self._cache.pop(key, None)
-            for obs in list(self._observed):
-                if obs[2] == key:
-                    del self._observed[obs]
         return identity
 
     def record_live_models(
@@ -132,7 +140,7 @@ class AgentModelCatalog:
             current = self._identify(driver, _command(driver))
             if identity and current != identity:
                 return
-            scope = (workspace_id, pid, driver.id, current.cache_key, transport)
+            scope = (workspace_id, pid, driver.provider_instance_id, current.cache_key, transport)
             self._commit(self._entry(driver, listing=Listing(models)), observation=scope)
 
     async def _discover(self, driver, command):
@@ -155,7 +163,7 @@ class AgentModelCatalog:
             return self._entry(driver, status="error", error="probe_failed")
 
     async def _probe(self, driver, command, identity, generation):
-        key = driver.id
+        key = driver.provider_instance_id
         try:
             if generation != self._generation[key]:
                 return
@@ -198,9 +206,9 @@ class AgentModelCatalog:
         self._commit(entry, ttl=max(0, self.ttl - age))
 
     def _get(self, driver, force=False, *, workspace_id=None, project_id=None, transport=None):
-        key = driver.id
+        key = driver.provider_instance_id
         command = _command(driver)
-        if driver.cli_override is not None or (key not in _PROBES and key != "gemini"):
+        if driver.cli_override is not None or (driver.id not in _PROBES and driver.id != "gemini"):
             error = "override_blocked" if driver.cli_override is not None else "unsupported"
             self.revision += 1
             entry = self._entry(driver, bool(command), error=error)
@@ -222,14 +230,14 @@ class AgentModelCatalog:
                 matches.append(entry)
         if matches:
             return max(matches, key=lambda row: row.revision), None
-        if key not in self._cache and command and key in _PROBES and not force:
+        if key not in self._cache and command and driver.id in _PROBES and not force:
             self._hydrate(driver, identity)
         expires, cached = self._cache.get(key, (0, None))
         if key in self._pending or (not force and expires > time.monotonic()):
             if expired:
                 cached = self._commit(cached, ttl=expires - now)
             return cached, self._pending.get(key)
-        if not command or key == "gemini":
+        if not command or driver.id == "gemini":
             reason = "session_required" if command else "not_installed"
             entry = self._entry(driver, bool(command), error=reason)
             return self._commit(entry, notify=expired or self._generation[key] > 1), None
@@ -245,11 +253,25 @@ class AgentModelCatalog:
         task.add_done_callback(self._tasks.discard)
         return entry, task
 
-    def _rows(self, overrides, agent, force, project=None, **scope):
+    def _rows(
+        self,
+        overrides,
+        agent,
+        force,
+        project=None,
+        provider_instance_id=None,
+        registry=None,
+        **scope,
+    ):
+        if provider_instance_id:
+            agent = agent or provider_instance_id.partition(":")[0]
+        registry = registry or Registry()
         if project is not None:
             scope["project_id"] = project
         return [
-            self._get(get_dialect(key, overrides), force, **scope)
+            self._get(
+                registry.bind(get_dialect(key, overrides), provider_instance_id), force, **scope
+            )
             for key in ([agent] if agent else list_dialects())
         ]
 

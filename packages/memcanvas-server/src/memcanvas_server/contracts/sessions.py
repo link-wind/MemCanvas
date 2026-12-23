@@ -75,16 +75,29 @@ class ForkRequest(BaseModel):
 
 class RewindRequest(BaseModel):
     run_id: str
+    restore_files: bool = False
+
+
+class RewindPreview(TypedDict):
+    turn_count: int
+    worktree_isolated: bool
+    restorable: bool
+    reason: str | None
 
 
 class RewindResult(TypedDict):
+    files_restored: NotRequired[bool]
+    pre_rewind_ref: NotRequired[str | None]
+    restored_attachments: NotRequired[list[dict[str, Any]]]
     session_id: str
     rewound_run_ids: list[str]
     prompt: str
 
 
 class AgentSession(TypedDict):
-    external_session: NotRequired[dict[str, str]]
+    provider_instance_id: NotRequired[str | None]
+    context_cleared_after_rowid: NotRequired[int | None]
+    external_session: NotRequired[dict[str, str | dict[str, Any]]]
     reasoning_effort: NotRequired[str | None]
     id: str
     canvas_id: str

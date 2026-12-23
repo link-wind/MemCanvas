@@ -154,14 +154,14 @@ export function useAutocomplete(
       });
     }
   } else if (slash) {
-    const builtins: Command[] = [
+    const slashCommands: Command[] = [
       { name: "model", label: zh ? "切换模型" : "Switch model", run: () => picker.open("model") },
       { name: "effort", label: zh ? "切换推理力度" : "Switch effort", run: () => picker.open("effort") },
-      ...(onClearDraft ? [{ name: "clear", label: zh ? "清空草稿与附件" : "Clear draft & attachments", run: onClearDraft }] : []),
+      ...(onClearDraft ? [{ name: "clear", label: zh ? "下条消息开启全新上下文" : "Start fresh on the next message", run: onClearDraft }] : []),
     ];
     const seen = new Set(commands.map(c => c.name));
     const group = zh ? "命令" : "Commands";
-    for (const command of [...commands, ...builtins.filter(c => !seen.has(c.name))]) {
+    for (const command of [...commands, ...slashCommands.filter(c => !seen.has(c.name))]) {
       if (!more && ((!query && ["link", "nodes"].includes(command.name)) || !matches(command.name + " " + command.label))) continue;
       rows.push({
         group, content: <><code>/{command.name}</code>{command.hint}<small className="truncate">{command.label}</small></>,

@@ -286,13 +286,18 @@ class ClaudeSession:
         self.permission, self.model, self.thread_id = permission, model or "", resume or ""
         self.writer, reader = process.stdin, process.stdout
         stop = asyncio.create_task(self.active.cancel_event.wait())
+        self.interactions.publish("coding.phase", phase="initializing")
         read = asyncio.create_task(self._initialize(reader))
         try:
             await asyncio.wait([stop, read], return_when=asyncio.FIRST_COMPLETED)
             if stop.done():
                 return
             read.result()
+            self.interactions.publish(
+                "coding.phase", phase="resuming_thread" if resume else "starting_turn"
+            )
             await self.user(prompt, attachments)
+            self.interactions.publish("coding.phase", phase="waiting_first_token")
             if self.thread_id:
                 yield NormalizedStreamEvent(kind="session", session_id=self.thread_id)
             read = asyncio.create_task(reader.readline())

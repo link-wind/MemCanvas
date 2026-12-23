@@ -84,7 +84,22 @@ class RideAlongEntry(TypedDict):
     summary: str
 
 
+class HandoffMetadata(TypedDict):
+    status: Literal["pending", "inline", "injected"]
+    from_agent: str
+    to_agent: str
+    from_instance_id: str
+    to_instance_id: str
+    reason: str
+    included_count: int
+    omitted_count: int
+    omitted_item_ids: list[str]
+    inline_context_length: int
+    turn_count: int
+
+
 class CodingSummary(TypedDict):
+    handoff: NotRequired[HandoffMetadata]
     ride_along: NotRequired[list[RideAlongEntry]]
     bot_offer: NotRequired[BotOffer]
     memory_updates: NotRequired[list[AutoMemoryUpdate]]
@@ -190,6 +205,8 @@ class AgentRunDetail(TypedDict):
 
 
 class RunLaunch(TypedDict):
+    handoff: NotRequired[HandoffMetadata]
+    model_switch: NotRequired[str]
     run_id: str
     session_id: str
     status: str

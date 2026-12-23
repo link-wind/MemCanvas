@@ -105,7 +105,7 @@ assert (req["method"], req["id"]) == ("initialize", 1)
 assert req["params"] == {
     "protocolVersion": 1,
     "clientCapabilities": {
-        "fs": {"readTextFile": False, "writeTextFile": False},
+        "fs": {"readTextFile": True, "writeTextFile": False},
         "terminal": False,
     },
     "clientInfo": {"name": "memcanvas", "version": "1.1.0"},
@@ -238,7 +238,9 @@ elif scenario == "abort-after-deny":
     assert response["result"]["outcome"] == {"outcome": "selected", "optionId": "deny"}
     update("tool_call_update", toolCallId="cmd-1", title="ls -la", status="failed")
 elif scenario == "permissions" or scenario == "permissions-no-reject":
-    send(id="unknown", method="fs/read_text_file", params={})
+    send(id="read", method="fs/read_text_file", params={"path": "../secret"})
+    assert receive()["error"]["code"] == -32602
+    send(id="unknown", method="fs/write_text_file", params={})
     assert receive() == {
         "jsonrpc": "2.0", "id": "unknown",
         "error": {"code": -32601, "message": "Method not found"},
@@ -323,6 +325,10 @@ def test_acp_handshake_streams_events_and_detects_drift(
 ) -> None:
     monkeypatch.setenv("MEMCANVAS_TEST_ACP_SCENARIO", "new")
     events = _run_acp(repo, acp_adapter)
+    assert [e.payload["phase"] for e in events if e.event_type == "coding.phase"] == [
+        "connecting", "initializing", "starting_turn", "waiting_first_token",
+    ]
+    events = [e for e in events if e.event_type != "coding.phase"]
     assert [event.event_type for event in events] == [
         "run.started",
         "step.started",
@@ -364,7 +370,8 @@ def test_acp_resume_and_fallback(
     session_id: str,
 ) -> None:
     monkeypatch.setenv("MEMCANVAS_TEST_ACP_SCENARIO", scenario)
-    *_, terminal = _run_acp(repo, acp_adapter, resume="previous-session")
+    *handshake, terminal = _run_acp(repo, acp_adapter, resume="previous-session")
+    assert any(e.payload.get("phase") == "resuming_thread" for e in handshake)
     assert terminal.event_type == "run.completed", terminal.payload
     assert terminal.payload["result"]["coding_summary"]["external_session_id"] == session_id
 

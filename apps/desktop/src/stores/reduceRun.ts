@@ -7,6 +7,9 @@ export function reduceRun(run: ThreadRun, ev: AgentStreamEvent): ThreadRun {
   if (typeof p.context_tokens === "number" && typeof p.context_window === "number") {
     next.context = { context_tokens: p.context_tokens, context_window: p.context_window };
   }
+  if (p.handoff && (ev.event_type === "run.started" || ev.event_type === "coding.turn_ready")) {
+    next.handoff = p.handoff as ThreadRun["handoff"];
+  }
   if (ev.event_type === "coding.turn_ready") {
     next.codexTurn = {
       turn_id: String(p.turn_id), model: String(p.model), can_steer: p.can_steer === true,
@@ -24,14 +27,6 @@ export function reduceRun(run: ThreadRun, ev: AgentStreamEvent): ThreadRun {
       step: ev.step, compiled_tokens: Number(p.compiled_tokens ?? 0),
       expansion_hint_count: Number(p.expansion_hint_count ?? 0), assistant_content: "", tool_calls: [],
     }];
-  } else if (ev.event_type === "llm.delta") {
-    const delta = String(p.content ?? "");
-    next.streamingText = (next.streamingText + delta).slice(-128_000);
-    if (run.streamingText.length + delta.length > 128_000) next.gap = true;
-    if (p.reasoning && !run.streamingReasoning) next.reasoningStart = Date.now();
-    next.streamingReasoning = (next.streamingReasoning + String(p.reasoning ?? "")).slice(0, 32768);
-    if (delta) next.liveSteps = run.liveSteps.map(s => s.step === ev.step
-      ? { ...s, assistant_content: (s.assistant_content + delta).slice(-128_000) } : s);
   } else if (ev.event_type === "tool.called" || ev.event_type === "tool.completed") {
     const running = ev.event_type === "tool.called";
     const ok = running || Boolean(p.ok);
@@ -58,6 +53,11 @@ export function reduceRun(run: ThreadRun, ev: AgentStreamEvent): ThreadRun {
     next.finishedAt = ev.timestamp;
     next.status = ev.event_type.slice(4);
     next.result = p.result as AgentRunResult | undefined;
+    if (run.record && next.result) {
+      next.record = { ...run.record, status: next.status, finished_at: ev.timestamp,
+        final_answer: next.result.final_answer, traces: next.result.traces, cost: next.result.cost,
+        steps_taken: next.result.steps_taken, terminated_reason: next.result.terminated_reason };
+    }
     if (p.error) next.error = String(p.error);
   }
   if (next.reasoningStart != null && (p.content || ev.event_type.startsWith("tool.") || next.status !== "running")) {

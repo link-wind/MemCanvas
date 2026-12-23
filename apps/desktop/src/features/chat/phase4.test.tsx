@@ -10,6 +10,7 @@ import { deliver } from "../../stores/threadDelivery";
 import { MarkdownView } from "../inspector/MarkdownView";
 import { PendingMessage } from "./PendingMessage";
 import { Message } from "./Message";
+import { useComposerMediaStore as media } from "./composer/useComposerMediaStore";
 import { ReasoningRow } from "./ReasoningRow";
 import { ToolRunRow } from "./ToolRunRow";
 import { describeTool, toolSummary } from "./toolSummary";
@@ -27,6 +28,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   threads.getState().reset();
+  media.getState().resetAll();
   workspace.setState(workspace.getInitialState(), true);
 });
 
@@ -73,7 +75,7 @@ it("groups files by action and expands per-tool output", () => {
 it("uses distinct user and assistant actions and opens the fork", async () => {
   const rewindSession = vi.fn().mockResolvedValue({session_id:"s",rewound_run_ids:["r"],prompt:"restore"});
   const forkSession = vi.fn().mockResolvedValue({id:"fork",canvas_id:"c"});
-  mockClient({rewindSession, forkSession});
+  mockClient({rewindSession, forkSession, previewRewind: async () => ({ turn_count: 2, restorable: false })});
   const open = vi.spyOn(workspace.getState(),"openAgentsSession").mockImplementation(() => {});
   const {container} = render(<>
     <Message zh message={{id:"r",text:"prompt"}} runId="r" sessionId="s"/>
@@ -91,7 +93,12 @@ it("uses distinct user and assistant actions and opens the fork", async () => {
   await waitFor(() => expect(open).toHaveBeenCalledWith("fork","c"));
   expect(forkSession).toHaveBeenCalledWith("s","r");
   fireEvent.click(button("回滚到此消息"));
+  await screen.findByText(/将回退 2 轮/);
+  expect(rewindSession).not.toHaveBeenCalled();
+  expect(button("同时还原文件改动")).toBeDisabled();
+  fireEvent.click(button("仅回退对话保留文件"));
   await waitFor(() => expect(threads.getState().draftsBySession.s).toBe("restore"));
+  expect(rewindSession).toHaveBeenCalledWith("s", "r", false);
   expect(threads.getState().rewoundBySession.s.has("r")).toBe(true);
 });
 
@@ -155,4 +162,35 @@ it("coalesces streaming updates and flushes the final answer immediately", () =>
   expect(screen.getByText("ABC")).toBeVisible();
   rerender(<MarkdownView content="ABC-final" />);
   expect(screen.getByText("ABC-final")).toBeVisible();
+});
+
+it("restores the isolated draft only after the server confirms file recovery", async () => {
+  const attachment = {
+    id: "att", name: "notes.txt", kind: "text", media_type: "text/plain",
+    size_bytes: 3, created_at: "now", url: "/attachments/att",
+  };
+  const rewindSession = vi.fn().mockRejectedValueOnce(new Error("Checkout busy")).mockResolvedValue({
+    session_id: "s", rewound_run_ids: ["r"], prompt: "try again", files_restored: true,
+    pre_rewind_ref: "refs/memcanvas/pre-rewind/12345678abcd", restored_attachments: [attachment],
+  });
+  mockClient({ rewindSession, previewRewind: async () => ({
+    turn_count: 1, restorable: true, worktree_isolated: true,
+  }) });
+  threads.getState().setDraft("s", "unsent");
+  threads.getState().setDraft("another", "preserved");
+  const toast = vi.spyOn(workspace.getState(), "pushToast");
+  render(<Message zh message={{ id: "r", text: "try again" }} runId="r" sessionId="s" />);
+  fireEvent.click(button("回滚到此消息"));
+  await screen.findByText("隔离工作树检查点");
+  fireEvent.click(button("同时还原文件改动"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Checkout busy");
+  expect(threads.getState().draftsBySession.s).toBe("unsent");
+  expect(media.getState().attachmentsBySession.s).toBeUndefined();
+  fireEvent.click(button("同时还原文件改动"));
+  await waitFor(() => expect(threads.getState().draftsBySession.s).toBe("try again"));
+  expect(rewindSession).toHaveBeenCalledWith("s", "r", true);
+  expect(threads.getState().draftsBySession.another).toBe("preserved");
+  expect(media.getState().historyBySession.s).toContain("unsent");
+  expect(media.getState().attachmentsBySession.s).toEqual([{ ...attachment, status: "ready" }]);
+  expect(toast).toHaveBeenCalledWith(expect.stringContaining("12345678"), "info");
 });

@@ -116,7 +116,9 @@ def test_builtin_and_stdio(tmp_path, monkeypatch, frozen):
         input='{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n',
     )
     tools = json.loads(response.stdout)["result"]["tools"]
-    assert len(tools) == 5 and "memcanvas_compile" in {t["name"] for t in tools}
+    assert len(tools) == 6 and {"memcanvas_compile", "memcanvas_thread_read"} <= {
+        t["name"] for t in tools
+    }
     assert (ws / "memcanvas.db").is_file()
 
 

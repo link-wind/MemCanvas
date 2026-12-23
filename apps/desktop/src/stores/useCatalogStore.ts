@@ -1,14 +1,14 @@
 import { useEffect } from "react";
 import { create } from "zustand";
 import type { MemCanvasApiClient } from "../api/client";
-import type { AgentModelCatalogEntry as Entry, CodingAgentId } from "../api/types";
+import type { AgentModelCatalogEntry as Entry, CodingAgentId, ProviderInstance } from "../api/types";
 import { normalizeCatalog } from "../features/modelCatalog";
 import { runtimeSync } from "../runtime/runtimeSync";
 import { useWorkspaceStore } from "./useWorkspaceStore";
 
 const EMPTY: Entry[] = [];
 type Client = MemCanvasApiClient;
-type Options = { agent?: CodingAgentId; waitMs?: number };
+type Options = { instance?: string; agent?: CodingAgentId; waitMs?: number };
 type Context = {
   client: Client;
   owner: Client | null;
@@ -32,6 +32,7 @@ function matches(ctx: Context | null, client: Client | null, workspace: string) 
 interface CatalogState {
   context: Context | null;
   entries: Entry[];
+  instances: ProviderInstance[];
   loaded: boolean;
   failed: boolean;
   busy: number;
@@ -40,7 +41,7 @@ interface CatalogState {
   merge(ctx: Context, rows: Entry[], full?: boolean): void;
 }
 
-const initial = { context: null, entries: EMPTY, loaded: false, failed: false, busy: 0 };
+const initial = { instances: [] as ProviderInstance[], context: null, entries: EMPTY, loaded: false, failed: false, busy: 0 };
 export const useCatalogStore = create<CatalogState>((set, get) => ({
   ...initial,
   reset: () => set(initial),
@@ -54,6 +55,7 @@ export const useCatalogStore = create<CatalogState>((set, get) => ({
       retired: new Set(), requests: new Map(),
     };
     set({ ...initial, context });
+    void reloadInstances(context);
     return context;
   },
   merge(ctx, rows, full = false) {
@@ -68,7 +70,7 @@ export const useCatalogStore = create<CatalogState>((set, get) => ({
         entries = EMPTY;
         loaded = false;
       }
-      const i = entries.findIndex((v) => v.agent_id === row.agent_id);
+      const i = entries.findIndex((v) => (v.provider_instance_id ?? v.agent_id) === (row.provider_instance_id ?? row.agent_id));
       const previous = entries[i];
       if (previous && row.revision < previous.revision) continue;
       if (previous && row.revision != null && previous.revision === row.revision &&
@@ -85,18 +87,37 @@ function current(ctx: Context) {
     matches(ctx, ctx.client, workspaceIdentity(useWorkspaceStore.getState()));
 }
 
+const instanceLoads = new WeakMap<Context, object>();
+
+export async function reloadInstances(ctx = useCatalogStore.getState().context) {
+  if (!ctx?.client.listInstances || !current(ctx)) return;
+  const token = {};
+  instanceLoads.set(ctx, token);
+  try {
+    const instances = await ctx.client.listInstances();
+    if (current(ctx) && instanceLoads.get(ctx) === token) {
+      useCatalogStore.setState(s => ({
+        instances,
+        entries: s.entries.filter(e => !e.provider_instance_id?.includes(":") ||
+          instances.some(i => i.id === e.provider_instance_id)),
+      }));
+    }
+  } catch { /* Older servers expose only system accounts. */ }
+}
+
 function request(ctx: Context, options: Options, refresh = false, fresh = false) {
   if (!current(ctx)) return Promise.resolve();
   const { client, requests } = ctx;
-  const key = JSON.stringify([refresh, options.agent, options.waitMs ?? 0]);
+  const key = JSON.stringify([refresh, options.agent, options.instance, options.waitMs ?? 0]);
   const pending = requests.get(key);
   if (!fresh && pending) return pending;
   useCatalogStore.setState((s) => ({ busy: s.busy + 1, failed: false }));
   const epoch = useCatalogStore.getState().entries[0]?.catalog_epoch;
   const result = Promise.resolve().then(async () => {
     if (!current(ctx)) return;
-    const rows = refresh ? await client.refreshCodingCatalog(options.agent)
-      : await client.getCodingCatalog(options);
+    const rows = !refresh ? await client.getCodingCatalog(options)
+      : options.instance ? await client.refreshCodingCatalog(options.agent, options.instance)
+      : await client.refreshCodingCatalog(options.agent);
     const store = useCatalogStore.getState();
     const active = store.entries[0]?.catalog_epoch;
     if (active !== epoch && rows.some(row => row.catalog_epoch !== active)) return;
@@ -135,10 +156,15 @@ function useContext(client: Client | null) {
   return ctx;
 }
 
-export function useAgentCatalogEntry(agent: CodingAgentId) {
+export function useAgentCatalogEntry(agent: CodingAgentId, instance?: string) {
   const client = useWorkspaceStore((s) => s.client);
   const ctx = useContext(client);
-  return useCatalogStore((s) => ctx ? s.entries.find((row) => row.agent_id === agent) : undefined);
+  const entry = useCatalogStore(s => ctx ? s.entries.find(row =>
+    (row.provider_instance_id ?? row.agent_id) === (instance ?? agent)) : undefined);
+  useEffect(() => {
+    if (ctx && instance && instance !== agent && !entry) void request(ctx, { agent, instance, waitMs: 2500 });
+  }, [ctx, agent, instance, entry]);
+  return entry;
 }
 
 export function useCodingCatalog(client: Client | null, options: Options = {}) {
@@ -146,14 +172,14 @@ export function useCodingCatalog(client: Client | null, options: Options = {}) {
   const catalog = useCatalogStore((s) => ctx ? s.entries : EMPTY);
   const loading = useCatalogStore((s) => !!ctx && s.busy > 0);
   const failed = useCatalogStore((s) => !!ctx && s.failed);
-  const { agent, waitMs } = options;
-  const waiting = catalog.find(row => row.agent_id === agent)?.status === "loading";
+  const { agent, instance, waitMs } = options;
+  const waiting = catalog.find(row => (row.provider_instance_id ?? row.agent_id) === (instance ?? agent))?.status === "loading";
   useEffect(() => {
-    if (ctx && agent && waitMs && waiting) void request(ctx, { agent, waitMs });
-  }, [ctx, agent, waitMs, waiting]);
+    if (ctx && agent && waitMs && waiting) void request(ctx, { agent, waitMs, ...(instance && { instance }) });
+  }, [ctx, agent, instance, waitMs, waiting]);
   return {
     catalog, loading, failed,
-    refresh: (agent?: CodingAgentId) => ctx ? request(ctx, { agent }, true) : Promise.resolve(),
-    reload: () => ctx ? request(ctx, {}) : Promise.resolve(),
+    refresh: (agent?: CodingAgentId, instance?: string) => ctx ? request(ctx, { agent, instance }, true) : Promise.resolve(),
+    reload: (agent?: CodingAgentId, instance?: string) => ctx ? request(ctx, agent ? { agent, instance } : {}) : Promise.resolve(),
   };
 }

@@ -1193,3 +1193,20 @@ html[data-theme-transition="circle"]::view-transition-new(root) {
   border: 1px solid var(--floating-border);
   box-shadow: var(--shadow-floating);
 }
+
+.mc-code-block {
+  --shiki-foreground: var(--color-ink-primary);
+  --shiki-background: var(--color-surface);
+  --shiki-token-comment: var(--color-ink-muted);
+  --shiki-token-keyword: light-dark(#8231a8, #d9a6f5);
+  --shiki-token-function: light-dark(#174eaa, #91bcff);
+  --shiki-token-string: light-dark(#106442, #91d7ae);
+  --shiki-token-string-expression: var(--shiki-token-string);
+  --shiki-token-constant: light-dark(#984107, #fab680);
+  --shiki-token-parameter: var(--shiki-foreground);
+  --shiki-token-link: var(--color-accent-link);
+  --shiki-token-punctuation: var(--color-ink-secondary);
+  --shiki-token-inserted: var(--shiki-token-string);
+  --shiki-token-deleted: var(--color-danger-ink);
+  --shiki-token-changed: var(--shiki-token-constant);
+}

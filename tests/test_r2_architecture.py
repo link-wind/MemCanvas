@@ -102,7 +102,10 @@ def test_registered_driver_discovery_dispatch_and_replay(tmp_path, audit):
         original = ws.runs.get_run(attempt["run_id"])
         assert original.final_answer.strip() == "audit complete", original
         assert (
-            "unusable-thread" in ws.runs.get_session(original.session_id).external_session.values()
+            "unusable-thread" in {
+                v["thread_id"]
+                for v in ws.runs.get_session(original.session_id).external_session.values()
+            }
         )
         response = client.post(
             f"{url}/attempts/{attempt['id']}/follow-up", json={"question": "What was the input?"}

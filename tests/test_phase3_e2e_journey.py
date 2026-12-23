@@ -125,7 +125,10 @@ def test_phase3_workspace_journey(tmp_path: Path) -> None:
                 for line in stream.iter_lines()
                 if line.startswith("data: ")
             ]
-        assert [event["event_type"] for event in events] == [
+        assert any(event["event_type"] == "coding.phase" for event in events)
+        assert [
+            event["event_type"] for event in events if event["event_type"] != "coding.phase"
+        ] == [
             "run.started",
             "step.started",
             "tool.called",

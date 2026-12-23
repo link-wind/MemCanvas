@@ -155,12 +155,14 @@ describe("T3-aligned Orca bottom composer", () => {
       ),
     );
 
-    // /clear clears both draft and memory pills.
+    // /clear consumes the command and arms the next message without dropping attachments.
     fill(textbox, "/cl");
     expect(await screen.findByRole("option", { name: /\/clear/ })).toBeVisible();
     fireEvent.keyDown(textbox, { key: "Enter" });
     expect(useAgentThreadsStore.getState().draftsBySession[baseSession.id]).toBe("");
-    expect(useComposerMediaStore.getState().memoryRefsBySession[baseSession.id]).toBeUndefined();
+    expect(screen.getByText("下条消息将开启全新上下文")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(screen.queryByText("下条消息将开启全新上下文")).toBeNull();
 
     // /plan executes plan command.
     fill(textbox, "/pl");
@@ -476,6 +478,11 @@ describe("T3-aligned Orca bottom composer", () => {
     const stopBtn = screen.getByRole("button", { name: "停止" });
     fireEvent.click(stopBtn, { detail: 2 });
     expect(client.cancelAgentRun).not.toHaveBeenCalled();
+    const landed = Date.now();
+    vi.mocked(Date.now).mockReturnValue(landed + 499);
+    fireEvent.click(stopBtn, { detail: 1 });
+    expect(client.cancelAgentRun).not.toHaveBeenCalled();
+    vi.mocked(Date.now).mockReturnValue(landed + 500);
     fireEvent.click(stopBtn, { detail: 1 });
     expect(client.cancelAgentRun).toHaveBeenCalledWith("run-1");
     expect(document.activeElement).toBe(outside);

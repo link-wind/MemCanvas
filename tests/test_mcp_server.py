@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 from memcanvas.domain.errors import InvalidReferenceError
-from memcanvas.engine.repo_sync import _infer_blueprint_zone
 from memcanvas.engine.lint import run_epistemic_lint
+from memcanvas.engine.repo_sync import _infer_blueprint_zone
 from memcanvas.workspace import MemCanvasWorkspace
 from memcanvas_mcp import MemCanvasMCPServer
 from memcanvas_server.demo import seed_scientific_demo
@@ -36,6 +36,7 @@ def test_mcp_server_full_tools_and_resources(tmp_path: Path) -> None:
     tool_names = {t["name"] for t in tools_resp["result"]["tools"]}
     assert tool_names == {
         "memcanvas_overview",
+        "memcanvas_thread_read",
         "memcanvas_compile",
         "memcanvas_mutate",
         "memcanvas_pack",
@@ -172,6 +173,7 @@ def test_mcp_slim_profile_and_compact_payloads(tmp_path: Path) -> None:
     slim_names = {t["name"] for t in tools_resp["result"]["tools"]}
     assert slim_names == {
         "memcanvas_overview",
+        "memcanvas_thread_read",
         "memcanvas_compile",
         "memcanvas_mutate",
         "memcanvas_expand",

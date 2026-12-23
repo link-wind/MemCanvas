@@ -4,6 +4,11 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 from memcanvas.domain.errors import RunConflictError
+from memcanvas.engine.artifacts import load_workspace_repo_root
+
+from memcanvas_server.coding.attachments import restored_attachments
+from memcanvas_server.coding.checkout import lock_repository
+from memcanvas_server.coding.checkpoints import restore_files, validate_range
 
 
 def conversation_history(ws, session):
@@ -12,9 +17,9 @@ def conversation_history(ws, session):
     with ws.store.transaction() as conn:
         rows = conn.execute(
             """SELECT substr(prompt,1,4096), substr(final_answer,1,12288) FROM agent_runs
-               WHERE session_id=? AND status NOT IN ('running','rewound')
+               WHERE session_id=? AND rowid>? AND status NOT IN ('running','rewound')
                ORDER BY rowid DESC LIMIT 12""",
-            (session.id,),
+            (session.id, session.context_cleared_after_rowid or 0),
         ).fetchall()
     summary = session.compacted_summary.encode()[:3072].decode(errors="ignore")
     remaining = 12288 - len(summary.encode())
@@ -64,6 +69,7 @@ def fork(ws, conn, source, rid, bot):
         source.canvas_id,
         title=f"{source.title.strip().removesuffix(' · 分叉')[:54] or '会话'} · 分叉",
         executor=source.executor,
+        provider_instance_id=source.provider_instance_id,
         model=source.model,
         reasoning_effort=source.reasoning_effort,
         bound_node_ids=source.bound_node_ids,
@@ -71,8 +77,16 @@ def fork(ws, conn, source, rid, bot):
     )
     for row in rows:
         run = ws.runs.get_run(row[0])
+        if run.config.get("context_reset"):
+            conn.execute(
+                """UPDATE agent_sessions SET context_cleared_after_rowid=(
+                   SELECT COALESCE(MAX(rowid),0) FROM agent_runs WHERE session_id=?) WHERE id=?""",
+                (sid, sid),
+            )
         config = dict(run.config, session_id=sid, forked_from_run_id=run.id)
         for key in (
+            "checkpoint",
+            "checkpoint_error",
             "checkout_id",
             "proposal_id",
             "idempotency_key",
@@ -105,7 +119,7 @@ def fork(ws, conn, source, rid, bot):
     return ws.runs.update_session(sid, turn_count=len(rows)).model_dump()
 
 
-def rewind(ws, conn, sid, rid):
+def _range(ws, conn, sid, rid):
     ws.runs.check_launch(sid, ws.runs.get_session(sid).canvas_id, None)
     start, prompt = target(conn, sid, rid)
     affected = conn.execute(
@@ -120,6 +134,10 @@ def rewind(ws, conn, sid, rid):
     ).fetchall()
     if any(row["protected"] for row in affected):
         raise RunConflictError("A coordinated turn or leased checkout cannot be rewound.")
+    return start, prompt, affected
+
+
+def _mutate(conn, sid, start, prompt, affected):
     conn.execute(
         "UPDATE agent_runs SET status='rewound' WHERE session_id=? AND rowid>=?", (sid, start)
     )
@@ -131,3 +149,44 @@ def rewind(ws, conn, sid, rid):
         (datetime.now(UTC).isoformat(), sid, sid),
     )
     return dict(session_id=sid, rewound_run_ids=[r[0] for r in affected], prompt=prompt)
+
+
+def rewind(ws, conn, sid, req, directory, *, disk, preview=False):
+    start, prompt, affected = _range(ws, conn, sid, req.run_id)
+    run = ws.runs.get_run(req.run_id)
+    if preview or req.restore_files:
+        info = dict(
+            turn_count=len(affected),
+            worktree_isolated=bool(run.checkout_id),
+            restorable=False,
+            reason=None,
+        )
+        try:
+            if not run.config.get("checkpoint", {}).get("pre_ref"):
+                raise RunConflictError("Missing turn checkpoint.")
+            root = load_workspace_repo_root(directory)
+            if not root:
+                raise RunConflictError("No Git repository is bound.")
+            disk.enter_context(lock_repository(root))
+            runs = [run, *(ws.runs.get_run(row[0]) for row in affected[1:])]
+            path, checkpoint = validate_range(ws, directory, root, runs)
+        except Exception as exc:
+            if preview:
+                return {**info, "reason": str(exc)}
+            raise RunConflictError(str(exc)) from exc
+        if preview:
+            return {**info, "restorable": True}
+    attachments = restored_attachments(directory, run)
+    result = _mutate(conn, sid, start, prompt, affected)
+    if req.restore_files:
+        try:
+            ref = disk.enter_context(restore_files(path, checkpoint))
+        except Exception as exc:
+            raise RunConflictError(str(exc)) from exc
+    else:
+        ref = None
+    if attachments or "restore_files" in req.model_fields_set:
+        result.update(
+            files_restored=req.restore_files, pre_rewind_ref=ref, restored_attachments=attachments
+        )
+    return result

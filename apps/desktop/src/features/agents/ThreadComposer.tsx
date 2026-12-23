@@ -1,3 +1,4 @@
+import { ContextPreview, usePreviousTurn } from "../chat/HandoffRow";
 import { useAgentCatalogEntry } from "../../stores/useCatalogStore";
 import { rememberedModel, resolveModel } from "../modelCatalog";
 import { defaultEffort } from "../chat/composer/EffortSlider";
@@ -64,9 +65,12 @@ export function ThreadComposer({
   const transport = draft?.transport ?? "auto";
   const turn = useEntityField(useAgentThreadsStore, "runsById", runId, "codexTurn");
   const [held, setHeld] = useState(false);
-  const canSteer = !!runId && !!turn?.can_steer;
+  const previous = usePreviousTurn(session.id, runId);
+  const reset = !!draft?.resetContext;
+  const canSteer = !!runId && !!turn?.can_steer && !reset && !previous?.foreign(session);
   useEffect(() => {
-    if (!canSteer) return;
+    // Hold the modifier across the gap between run launch and the driver's turn/started event.
+    if (!runId) return;
     const preview = (e: KeyboardEvent) => setHeld(e.metaKey || e.ctrlKey);
     const reset = () => setHeld(false);
     window.addEventListener("keydown", preview);
@@ -78,13 +82,14 @@ export function ThreadComposer({
       window.removeEventListener("blur", reset);
       reset();
     };
-  }, [canSteer]);
+  }, [runId]);
 
   const [posting, setPosting] = useState(false);
   const requested = draft?.permission ?? turn?.permission_mode ?? "read-only";
   // Older sessions keep their transcript. Pin the local agent only on an explicit choice or send.
   const executor = session.executor === "builtin" ? lastUsedAgent ?? preferredCodingAgent : session.executor;
-  const catalogEntry = useAgentCatalogEntry(executor);
+  const instance = session.executor === executor ? session.provider_instance_id ?? executor : executor;
+  const catalogEntry = useAgentCatalogEntry(executor, instance);
   const chosen = draft?.model?.trim() || session.model?.trim() ||
     rememberedModel(catalogEntry, lastUsedModels[executor]) || resolveModel(catalogEntry)?.id || "";
   const resolvedModel = resolveModel(catalogEntry, chosen);
@@ -159,9 +164,11 @@ export function ThreadComposer({
 
   const request = {
     prompt: effectivePrompt,
+    ...(reset && { reset_context: true }),
     focused_node_id: session.bound_node_ids[0],
     permission_mode: permission,
     coding_agent: executor,
+    ...(instance !== executor && { provider_instance_id: instance }),
     execution_location: location,
     transport: options.transport,
     model: model || undefined,
@@ -170,6 +177,7 @@ export function ThreadComposer({
   } as const;
 
   function accepted(sent: DiffNote[], consumeDraft: boolean) {
+    if (reset) threads.configure(session.id, { resetContext: false });
     if (sent.length) threads.editNotes(session.id, (prev) => withoutSent(prev, sent));
     if (consumeDraft) {
       useComposerMediaStore.getState().pushHistory(session.id, prompt);
@@ -231,7 +239,7 @@ export function ThreadComposer({
       prompt: fileNotes ? withNotes("", fileNotes) : effectivePrompt,
       ...(fileNotes ? { attachments: undefined } : {}),
     };
-    const needsCallback = !!replyTarget || sent.length > 0 || attachments.length > 0 || memoryRefs.length > 0;
+    const needsCallback = reset || !!replyTarget || sent.length > 0 || attachments.length > 0 || memoryRefs.length > 0;
     try {
       await deliver(body, async () => {
         if (
@@ -275,7 +283,9 @@ export function ThreadComposer({
   return (
     <>
       <HostMcpNotice key={session.id} id={session.id} runId={runId} zh={zh} />
-      <ComposerTrayStack held={held} sessionId={session.id} zh={zh} />
+      <ComposerTrayStack held={held && canSteer} sessionId={session.id} zh={zh} />
+      <ContextPreview session={session} previous={previous} model={model} effort={reasoning_effort}
+        zh={zh} reset={reset} onCancel={() => threads.configure(session.id, { resetContext: false })} />
       <ComposerCard
         key={session.id}
         canvasId={session.canvas_id}
@@ -289,6 +299,7 @@ export function ThreadComposer({
           sessionId: session.id,
           running: !!runId,
           executor,
+          provider_instance_id: instance,
           model,
           reasoning_effort,
           supportsModel: !!options.supportsModel,

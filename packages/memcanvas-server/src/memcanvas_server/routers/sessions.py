@@ -15,7 +15,6 @@ from memcanvas_server.bot_home import (
     HomeRequest,
     bot_home,
     create_bot_session,
-    patch_session_options,
 )
 from memcanvas_server.coding.attachments import format_attachments_section, resolve_attachments
 from memcanvas_server.coding.bot_templates import TEMPLATES, BotTemplate
@@ -28,6 +27,7 @@ from memcanvas_server.routers.attachments import router as attachments_router
 from memcanvas_server.routers.common import _ensure_canvas_role, _is_allowed_ws_origin
 from memcanvas_server.routers.queue import router as queue_router
 from memcanvas_server.routers.session_history import router as history_router
+from memcanvas_server.runtime.session_options import patch_session_options
 from memcanvas_server.schemas import (
     AnswerQuestionRequest,
     ApproveToolRequest,
@@ -110,7 +110,7 @@ def router(state: ServerState, workspace_change_lock: asyncio.Lock) -> APIRouter
             prefs = state.coding_preferences()
             with ws.store.transaction():
                 ws.store.get_canvas(canvas_id)
-                session = create_bot_session(ws, canvas_id, req, prefs)
+                session = create_bot_session(ws, canvas_id, req, prefs, state)
             return changed(session)
 
     @api.get(
@@ -175,6 +175,7 @@ def router(state: ServerState, workspace_change_lock: asyncio.Lock) -> APIRouter
             "status": run.status,
             "session_id": run.session_id,
             "memory_hits": run.memory_hits,
+            **{k: run.config[k] for k in ("handoff", "model_switch") if k in run.config},
         }
 
     @api.get("/api/agent/runs/{run_id}/events")

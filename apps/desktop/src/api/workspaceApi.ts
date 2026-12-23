@@ -1,6 +1,6 @@
 import type {
   AgentModelCatalogEntry, CodingAgentId, Project, BindRepoRequest, CanvasMarkdownExport, AccountAgent, AgentAccount, CodingAgentsResponse,
-  CodingPreferences, ImportRepoRequest, ImportRepoResponse, RestoreWorkspaceOptions,
+  ProviderInstance, CreateInstance, CodingPreferences, ImportRepoRequest, ImportRepoResponse, RestoreWorkspaceOptions,
   RestoreWorkspaceResponse, WorkspaceInfo, WorkspaceMemory, WorkspaceTreeResponse,
 } from "./types";
 import { type Transport, downloadBlob } from "./transport";
@@ -78,16 +78,33 @@ export function workspaceApi(http: Transport) {
     return http.request("/api/coding-agents");
   }
 
-  function getCodingCatalog(options: { waitMs?: number; agent?: CodingAgentId } = {}) {
+  const base = "/api/coding-agents/instances";
+  const path = (id: string) => base + "/" + encodeURIComponent(id);
+  const listInstances = () => http.request<ProviderInstance[]>(base, { cache: "no-store" });
+  const createInstance = (data: CreateInstance) =>
+    http.request<ProviderInstance>(base, { method: "POST", body: JSON.stringify(data) });
+  const renameInstance = (id: string, label: string) =>
+    http.request<ProviderInstance>(path(id), { method: "PATCH", body: JSON.stringify({ label }) });
+  const deleteInstance = async (id: string) => {
+    await http.fetchResponse(path(id), { method: "DELETE" });
+  };
+  const instanceAccount = (id: string) => http.request<AgentAccount>(path(id) + "/account", { cache: "no-store" });
+  const loginInstance = (id: string) => http.request<{ url: string }>(path(id) + "/login", { method: "POST" });
+
+  function getCodingCatalog(options: { waitMs?: number; agent?: CodingAgentId; instance?: string } = {}) {
     const params = new URLSearchParams();
     if (options.waitMs != null) params.set("wait_ms", String(options.waitMs));
     if (options.agent) params.set("agent", options.agent);
+    if (options.instance) params.set("provider_instance_id", options.instance);
     const query = params.size ? "?" + params : "";
     return http.request<AgentModelCatalogEntry[]>("/api/coding-agents/catalog" + query, { cache: "no-store" });
   }
 
-  function refreshCodingCatalog(agent?: CodingAgentId) {
-    const query = agent ? "?agent=" + encodeURIComponent(agent) : "";
+  function refreshCodingCatalog(agent?: CodingAgentId, instance?: string) {
+    const params = new URLSearchParams();
+    if (agent) params.set("agent", agent);
+    if (instance) params.set("provider_instance_id", instance);
+    const query = params.size ? "?" + params : "";
     return http.request<AgentModelCatalogEntry[]>("/api/coding-agents/catalog/refresh" + query, { method: "POST" });
   }
 
@@ -127,6 +144,7 @@ export function workspaceApi(http: Transport) {
 
   return {
     listProjects, registerProject, switchProject, getWorkspace, checkConnection, getWorkspaceTree, workspaceActivity, openWorkspace, bindRepo,
+    listInstances, createInstance, renameInstance, deleteInstance, instanceAccount, loginInstance,
     importRepo, getAgentAccount, listCodingAgents, getCodingCatalog, refreshCodingCatalog, getWorkspaceMemory, updateWorkspaceMemory,
     getCodingPreferences, updateCodingPreferences, exportCanvas, downloadWorkspaceBackup,
     restoreWorkspaceBackup,

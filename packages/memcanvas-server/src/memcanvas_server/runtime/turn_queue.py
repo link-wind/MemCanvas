@@ -19,9 +19,12 @@ from memcanvas_server.coding.driver import (
     PermissionMode,
     list_dialects,
 )
+from memcanvas_server.coding.instances import ProviderInstanceId, Registry
 
 
 class QueueOptions(BaseModel, extra="forbid"):
+    reset_context: bool = False
+    provider_instance_id: ProviderInstanceId | None = None
     coding_agent: CodingAgentId | None = None
     model: str | None = None
     reasoning_effort: str | None = None
@@ -125,6 +128,10 @@ class TurnQueue:
         if agent == session.executor:
             values.setdefault("model", session.model or None)
             values.setdefault("reasoning_effort", session.reasoning_effort)
+            values.setdefault("provider_instance_id", session.provider_instance_id)
+        values["provider_instance_id"] = Registry(self.state).validate(
+            agent, values.get("provider_instance_id")
+        )
         values["coding_agent"] = agent
         item = QueuedTurnItem(
             **values,
@@ -161,6 +168,13 @@ class TurnQueue:
             values.setdefault("model", None)
             values.setdefault("reasoning_effort", None)
             values.setdefault("transport", "auto")
+            values.setdefault("provider_instance_id", None)
+        if "provider_instance_id" in values:
+            agent = values.get("coding_agent", item.coding_agent)
+            values["provider_instance_id"] = Registry(self.state).validate(
+                agent or self.state.workspace.runs.get_session(sid).executor,
+                values["provider_instance_id"],
+            )
         updated = item.model_copy(update={**values, "updated_at": datetime.now(UTC).isoformat()})
         items = self._queues[sid]
         items[items.index(item)] = updated
@@ -206,6 +220,8 @@ class TurnQueue:
         active = self.manager.active_for_session(sid)
         if not active:
             return self._launch(item)
+        if item.reset_context:
+            raise RunConflictError("Context reset requires a new turn.")
         if not steer:
             raise RunConflictError("Session busy. Keep this turn queued or request steer.")
         turn = active.turn

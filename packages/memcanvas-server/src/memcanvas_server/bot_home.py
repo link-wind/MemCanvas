@@ -10,6 +10,7 @@ from pydantic import Field
 
 from .coding.adapters import CodingAgentId
 from .coding.bot_templates import BotPersona, SafeText, project_bot, save_persona
+from .coding.instances import Registry
 from .schemas import CodingPreferences
 
 
@@ -53,7 +54,7 @@ def _create(ws, conn, cid, name, role, prefs, coordinator=False):
     return bot
 
 
-def create_bot_session(ws, cid, req, prefs):
+def create_bot_session(ws, cid, req, prefs, state=None):
     """Link a new conversation atomically, without changing an existing linked chat."""
     values = req.model_dump(exclude={"bot_id", "executor"}, exclude_unset=True)
     bot = None
@@ -66,30 +67,12 @@ def create_bot_session(ws, cid, req, prefs):
         if not bot:
             raise HTTPException(404, "Bot unavailable")
     values = {**_defaults(prefs, bot, req.executor), **values}
+    Registry(state).validate(values["executor"], req.provider_instance_id)
     session = ws.runs.create_session(f"sess_{uuid4().hex}", cid, **values)
     if req.bot_id:
         ws.coordination.insert(
             "workbench_tasks", bot_id=req.bot_id, kind="session", source_id=session.id
         )
-    return session.model_dump()
-
-
-def patch_session_options(state, sid, req):
-    ws = state.workspace
-    values = req.model_dump(exclude_none=True)
-    if req.executor and req.executor != ws.runs.get_session(sid).executor:
-        prefs = state.coding_preferences()
-        values.setdefault("model", prefs.last_used_models.get(req.executor, ""))
-        values.setdefault("reasoning_effort", prefs.last_used_efforts.get(req.executor, ""))
-    if "reasoning_effort" in req.model_fields_set:
-        values["reasoning_effort"] = req.reasoning_effort or ""
-    session = ws.runs.update_session(sid, **values)
-    if req.executor or (req.model or "").strip() or (req.reasoning_effort or "").strip():
-        agent = req.executor or session.executor
-        if agent == "builtin":
-            prefs = state.coding_preferences()
-            agent = prefs.last_used_agent or prefs.preferred_coding_agent
-        state.record_last_used_model(agent, model=req.model, effort=req.reasoning_effort)
     return session.model_dump()
 
 
@@ -316,6 +299,10 @@ def bot_home(
                 json_extract(r.cost_json,'$.coding_summary.reasoning_duration_ms')
                     AS reasoning_duration_ms,
                 json_extract(r.cost_json,'$.coding_summary.bot_offer') AS offer_json,
+                json_extract(r.config_json,'$.checkpoint') AS checkpoint_json,
+                json_extract(r.config_json,'$.handoff') AS handoff_json,
+                json_extract(r.config_json,'$.context_reset') AS context_reset,
+                json_extract(r.config_json,'$.model_switch') AS model_switch,
                 json_extract(r.config_json,'$.ride_along') AS ride_json,r.traces_json
             FROM workbench_timeline l JOIN agent_runs r ON r.id=l.run_id
             LEFT JOIN plan_item_attempts a ON a.run_id=r.id OR a.id=r.follow_up_of_attempt_id
@@ -329,7 +316,7 @@ def bot_home(
                 CASE WHEN (e.message_type='memory_context' AND e.sender_kind='system')
                     OR e.message_type IN ('agent_qa','follow_up','coordinator.review',
                     'progress','completion_report','escalation') THEN e.payload_json END,
-                NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
+                NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
             FROM workbench_timeline l JOIN coordination_events e ON e.event_id=l.event_id
             JOIN coordination_tasks t ON t.id=e.task_id
             LEFT JOIN plan_item_attempts a ON a.id=e.attempt_id
@@ -342,8 +329,10 @@ def bot_home(
         timeline = []
         for row in rows[:req.limit]:
             entry = dict(row)
+            entry["context_reset"] = bool(entry["context_reset"])
             for column, field in (
-                ("ride_json", "ride_along"),
+                ("checkpoint_json", "checkpoint"),
+                ("handoff_json", "handoff"), ("ride_json", "ride_along"),
                 ("offer_json", "bot_offer"), ("memory_hits_json", "memory_hits"),
                 ("updates_json", "memory_updates"), ("stats_json", "changed_file_stats"),
             ):
@@ -363,7 +352,8 @@ def bot_home(
             "inbox":pending,
             "pending_decision_count":len(pending),
             "sessions":[dict(row) for row in conn.execute(
-                "SELECT id,title,executor,model,reasoning_effort,archived FROM agent_sessions "
+                "SELECT id,title,executor,provider_instance_id,model,reasoning_effort,archived "
+                "FROM agent_sessions "
                 "WHERE canvas_id=? "
                 f"AND id IN ({ids}) ORDER BY rowid",(cid,*sessions))],
             "workspace_id": workspace_id,

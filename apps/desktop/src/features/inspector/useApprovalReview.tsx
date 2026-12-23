@@ -116,7 +116,7 @@ export function useApprovalReview({
       if (useWorkspaceStore.getState().activePage !== page) return;
       if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !rejectOpen && !submitting) {
         const tag = (e.target as HTMLElement | null)?.tagName;
-        if (tag === "TEXTAREA" || tag === "INPUT") return;
+        if (e.defaultPrevented || (e.target as HTMLElement)?.closest?.("[contenteditable=true]") || tag === "TEXTAREA" || tag === "INPUT") return;
         e.preventDefault();
         setSubmitting(true);
         void onRespond(true, "", false).finally(() => setSubmitting(false));

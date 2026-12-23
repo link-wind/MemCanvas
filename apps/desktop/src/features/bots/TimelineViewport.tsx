@@ -1,4 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useTimelineScroll } from "../chat/useTimelineScroll";
+import { useThreadFind, FindActive } from "../chat/useThreadFind";
+import { ThreadFindBar } from "../chat/ThreadFindBar";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { BotEvent } from "../../api/types";
 import { JumpToLatestButton } from "../chat/JumpToLatestButton";
 import { MessageRail, type MessageAnchor } from "../chat/MessageRail";
@@ -33,20 +36,18 @@ export function TimelineViewport({
   children: ReactNode;
 }) {
   const area = useRef<HTMLDivElement>(null);
-  const follow = useRef(true);
-  const [away, setAway] = useState(false);
+  const { follow, setFollowing, detach, away, spacer, jumpToLatest, fit } = useTimelineScroll(area, botId, snapKey, visible);
+  const find = useThreadFind(area, botId, setFollowing);
   const [unread, setUnread] = useState(0);
   const [paging, setPaging] = useState(false);
   const older = useRef<{ top: number; height: number } | null>(null);
   const previous = useRef(count);
-  const prevSnap = useRef(snapKey);
 
   useLayoutEffect(() => {
     const el = area.current!;
     const saved = reading.get(botId);
     if (saved) {
-      follow.current = saved.following;
-      setAway(!saved.following);
+      setFollowing(saved.following);
       el.querySelectorAll("details").forEach((detail) => {
         detail.open = saved.expanded.includes(
           detail.closest<HTMLElement>("[data-run]")?.dataset.run ?? "tasks",
@@ -63,42 +64,19 @@ export function TimelineViewport({
   }, [botId, reading]);
 
   useLayoutEffect(() => {
-    if (snapKey && snapKey !== prevSnap.current) {
-      follow.current = true;
-      setAway(false);
-      setUnread(0);
-      if (area.current) area.current.scrollTop = area.current.scrollHeight;
-    }
-    prevSnap.current = snapKey;
-  }, [snapKey]);
-
-  useLayoutEffect(() => {
     const el = area.current;
     if (!el || !visible) return;
     if (older.current && !paging) {
       el.scrollTop = older.current.top + el.scrollHeight - older.current.height;
       older.current = null;
-    } else if (follow.current) el.scrollTop = el.scrollHeight;
+    } else if (follow.current) fit();
     else if (!paging && count > previous.current) setUnread((n) => n + count - previous.current);
     previous.current = count;
   }, [count, last?.summary, last?.status, visible, paging]);
 
-  useEffect(() => {
-    const el = area.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      if (visible && follow.current) el.scrollTop = el.scrollHeight;
-    });
-    observer.observe(el.firstElementChild!);
-    return () => observer.disconnect();
-  }, [visible]);
-
-  function jumpToLatest() {
-    follow.current = true;
-    setAway(false);
-    setUnread(0);
-    if (area.current) area.current.scrollTop = area.current.scrollHeight;
-  }
+  useLayoutEffect(() => {
+    if (!away && follow.current) setUnread(0);
+  }, [away, snapKey, follow]);
 
   return (
     <div className="desk-log mc-transcript">
@@ -106,19 +84,6 @@ export function TimelineViewport({
         className="desk-scroll"
         tabIndex={0}
         ref={area}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          if (!el.clientHeight) return;
-          const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-          const atBottom = dist < 32;
-          follow.current = atBottom;
-          if (atBottom) {
-            setAway(false);
-            setUnread(0);
-          } else if (dist > 48) {
-            setAway(true);
-          }
-        }}
       >
         <div className="desk-story chat-column">
           {more && (
@@ -128,8 +93,7 @@ export function TimelineViewport({
               onClick={async () => {
                 const el = area.current!;
                 older.current = { top: el.scrollTop, height: el.scrollHeight };
-                follow.current = false;
-                setAway(true);
+                setFollowing(false);
                 setPaging(true);
                 try {
                   await more();
@@ -141,19 +105,18 @@ export function TimelineViewport({
               {zh ? "加载更早的记录" : "Load earlier activity"}
             </button>
           )}
-          {children}
+          <FindActive.Provider value={find.open}>{children}</FindActive.Provider>
         </div>
+        <div ref={spacer} aria-hidden="true" />
       </div>
+      <ThreadFindBar find={find} zh={zh} />
       <MessageRail
         messages={messages}
         viewport={area}
         zh={zh}
-        onJump={() => {
-          follow.current = false;
-          setAway(true);
-        }}
+        onJump={detach}
       />
-      <JumpToLatestButton visible={away || unread > 0} unread={unread} zh={zh} onClick={jumpToLatest} />
+      <JumpToLatestButton visible={away} unread={unread} zh={zh} onClick={jumpToLatest} />
     </div>
   );
 }

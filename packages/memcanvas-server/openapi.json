@@ -232,6 +232,10 @@
             "title": "Models",
             "type": "array"
           },
+          "provider_instance_id": {
+            "title": "Provider Instance Id",
+            "type": "string"
+          },
           "revision": {
             "title": "Revision",
             "type": "integer"
@@ -714,6 +718,17 @@
             "title": "Canvas Id",
             "type": "string"
           },
+          "context_cleared_after_rowid": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context Cleared After Rowid"
+          },
           "executor": {
             "anyOf": [
               {
@@ -728,7 +743,15 @@
           },
           "external_session": {
             "additionalProperties": {
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                }
+              ]
             },
             "title": "External Session",
             "type": "object"
@@ -740,6 +763,17 @@
           "model": {
             "title": "Model",
             "type": "string"
+          },
+          "provider_instance_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Instance Id"
           },
           "reasoning_effort": {
             "anyOf": [
@@ -790,6 +824,7 @@
               "tool.approval_required",
               "tool.question_required",
               "tool.interaction_resolved",
+              "coding.phase",
               "coding.turn_ready",
               "coding.input_accepted",
               "coding.context_usage",
@@ -1521,6 +1556,15 @@
             ],
             "title": "Checkout Id"
           },
+          "checkpoint": {
+            "additionalProperties": true,
+            "title": "Checkpoint",
+            "type": "object"
+          },
+          "context_reset": {
+            "title": "Context Reset",
+            "type": "boolean"
+          },
           "created_at": {
             "title": "Created At",
             "type": "string"
@@ -1573,6 +1617,9 @@
             ],
             "title": "Follow Up Of Attempt Id"
           },
+          "handoff": {
+            "$ref": "#/components/schemas/HandoffMetadata"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -1601,6 +1648,17 @@
               }
             ],
             "title": "Message Type"
+          },
+          "model_switch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Switch"
           },
           "payload": {
             "additionalProperties": true,
@@ -4370,6 +4428,18 @@
             "title": "Prompt",
             "type": "string"
           },
+          "provider_instance_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_-]*(?::[a-z0-9][a-z0-9_-]{0,31})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Instance Id"
+          },
           "reasoning_effort": {
             "anyOf": [
               {
@@ -4380,6 +4450,11 @@
               }
             ],
             "title": "Reasoning Effort"
+          },
+          "reset_context": {
+            "default": false,
+            "title": "Reset Context",
+            "type": "boolean"
           },
           "resume_session_id": {
             "anyOf": [
@@ -4544,6 +4619,9 @@
               }
             ],
             "title": "External Session Id"
+          },
+          "handoff": {
+            "$ref": "#/components/schemas/HandoffMetadata"
           },
           "injected_caveats": {
             "items": {
@@ -6614,6 +6692,40 @@
         "title": "CreateCanvasRequest",
         "type": "object"
       },
+      "CreateInstance": {
+        "properties": {
+          "driver_id": {
+            "enum": [
+              "claude",
+              "codex",
+              "agy",
+              "dsh",
+              "custom",
+              "gemini"
+            ],
+            "title": "Driver Id",
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "slug": {
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+            "title": "Slug",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "driver_id",
+          "slug"
+        ],
+        "title": "CreateInstance",
+        "type": "object"
+      },
       "CreateSnapshotRequest": {
         "properties": {
           "actor_id": {
@@ -8463,6 +8575,77 @@
           }
         },
         "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "HandoffMetadata": {
+        "properties": {
+          "from_agent": {
+            "title": "From Agent",
+            "type": "string"
+          },
+          "from_instance_id": {
+            "title": "From Instance Id",
+            "type": "string"
+          },
+          "included_count": {
+            "title": "Included Count",
+            "type": "integer"
+          },
+          "inline_context_length": {
+            "title": "Inline Context Length",
+            "type": "integer"
+          },
+          "omitted_count": {
+            "title": "Omitted Count",
+            "type": "integer"
+          },
+          "omitted_item_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Omitted Item Ids",
+            "type": "array"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "inline",
+              "injected"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "to_agent": {
+            "title": "To Agent",
+            "type": "string"
+          },
+          "to_instance_id": {
+            "title": "To Instance Id",
+            "type": "string"
+          },
+          "turn_count": {
+            "title": "Turn Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "from_agent",
+          "to_agent",
+          "from_instance_id",
+          "to_instance_id",
+          "reason",
+          "included_count",
+          "omitted_count",
+          "omitted_item_ids",
+          "inline_context_length",
+          "turn_count"
+        ],
+        "title": "HandoffMetadata",
         "type": "object"
       },
       "HierarchyEdgeItem": {
@@ -12852,6 +13035,45 @@
         "title": "ProposeMemoryRequest",
         "type": "object"
       },
+      "ProviderInstance": {
+        "properties": {
+          "driver_id": {
+            "enum": [
+              "claude",
+              "codex",
+              "agy",
+              "dsh",
+              "custom",
+              "gemini"
+            ],
+            "title": "Driver Id",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[a-z][a-z0-9_-]*(?::[a-z0-9][a-z0-9_-]{0,31})?$",
+            "title": "Id",
+            "type": "string"
+          },
+          "is_default": {
+            "title": "Is Default",
+            "type": "boolean"
+          },
+          "label": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "id",
+          "driver_id",
+          "is_default"
+        ],
+        "title": "ProviderInstance",
+        "type": "object"
+      },
       "QueueCreate": {
         "additionalProperties": false,
         "properties": {
@@ -12933,6 +13155,18 @@
             "title": "Prompt",
             "type": "string"
           },
+          "provider_instance_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_-]*(?::[a-z0-9][a-z0-9_-]{0,31})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Instance Id"
+          },
           "reasoning_effort": {
             "anyOf": [
               {
@@ -12943,6 +13177,11 @@
               }
             ],
             "title": "Reasoning Effort"
+          },
+          "reset_context": {
+            "default": false,
+            "title": "Reset Context",
+            "type": "boolean"
           },
           "transport": {
             "default": "auto",
@@ -13072,6 +13311,18 @@
             ],
             "title": "Prompt"
           },
+          "provider_instance_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_-]*(?::[a-z0-9][a-z0-9_-]{0,31})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Instance Id"
+          },
           "reasoning_effort": {
             "anyOf": [
               {
@@ -13082,6 +13333,11 @@
               }
             ],
             "title": "Reasoning Effort"
+          },
+          "reset_context": {
+            "default": false,
+            "title": "Reset Context",
+            "type": "boolean"
           },
           "transport": {
             "default": "auto",
@@ -13213,6 +13469,18 @@
             "title": "Prompt",
             "type": "string"
           },
+          "provider_instance_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_-]*(?::[a-z0-9][a-z0-9_-]{0,31})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Instance Id"
+          },
           "reasoning_effort": {
             "anyOf": [
               {
@@ -13223,6 +13491,11 @@
               }
             ],
             "title": "Reasoning Effort"
+          },
+          "reset_context": {
+            "default": false,
+            "title": "Reset Context",
+            "type": "boolean"
           },
           "session_id": {
             "title": "Session Id",
@@ -13693,6 +13966,21 @@
           }
         },
         "title": "ReleaseExecutorRequest",
+        "type": "object"
+      },
+      "RenameInstance": {
+        "properties": {
+          "label": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "title": "RenameInstance",
         "type": "object"
       },
       "RepoBindingConfig": {
@@ -14665,8 +14953,48 @@
         "title": "ReviewRequest",
         "type": "object"
       },
+      "RewindPreview": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "restorable": {
+            "title": "Restorable",
+            "type": "boolean"
+          },
+          "turn_count": {
+            "title": "Turn Count",
+            "type": "integer"
+          },
+          "worktree_isolated": {
+            "title": "Worktree Isolated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "turn_count",
+          "worktree_isolated",
+          "restorable",
+          "reason"
+        ],
+        "title": "RewindPreview",
+        "type": "object"
+      },
       "RewindRequest": {
         "properties": {
+          "restore_files": {
+            "default": false,
+            "title": "Restore Files",
+            "type": "boolean"
+          },
           "run_id": {
             "title": "Run Id",
             "type": "string"
@@ -14680,9 +15008,32 @@
       },
       "RewindResult": {
         "properties": {
+          "files_restored": {
+            "title": "Files Restored",
+            "type": "boolean"
+          },
+          "pre_rewind_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pre Rewind Ref"
+          },
           "prompt": {
             "title": "Prompt",
             "type": "string"
+          },
+          "restored_attachments": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Restored Attachments",
+            "type": "array"
           },
           "rewound_run_ids": {
             "items": {
@@ -14811,12 +15162,19 @@
       },
       "RunLaunch": {
         "properties": {
+          "handoff": {
+            "$ref": "#/components/schemas/HandoffMetadata"
+          },
           "memory_hits": {
             "items": {
               "$ref": "#/components/schemas/MemoryHit"
             },
             "title": "Memory Hits",
             "type": "array"
+          },
+          "model_switch": {
+            "title": "Model Switch",
+            "type": "string"
           },
           "run_id": {
             "title": "Run Id",
@@ -15208,6 +15566,18 @@
             ],
             "title": "Model"
           },
+          "provider_instance_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_-]*(?::[a-z0-9][a-z0-9_-]{0,31})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Instance Id"
+          },
           "reasoning_effort": {
             "anyOf": [
               {
@@ -15330,6 +15700,18 @@
               }
             ],
             "title": "Model"
+          },
+          "provider_instance_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_-]*(?::[a-z0-9][a-z0-9_-]{0,31})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Instance Id"
           },
           "reasoning_effort": {
             "anyOf": [
@@ -18946,6 +19328,54 @@
           }
         },
         "summary": "Rewind Session"
+      }
+    },
+    "/api/agent/sessions/{session_id}/rewind-preview": {
+      "get": {
+        "operationId": "preview_rewind_api_agent_sessions__session_id__rewind_preview_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RewindPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Rewind"
       }
     },
     "/api/artifacts": {
@@ -23261,6 +23691,23 @@
               ],
               "title": "Agent"
             }
+          },
+          {
+            "in": "query",
+            "name": "provider_instance_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[a-z][a-z0-9_-]*(?::[a-z0-9][a-z0-9_-]{0,31})?$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Provider Instance Id"
+            }
           }
         ],
         "responses": {
@@ -23311,6 +23758,23 @@
               ],
               "title": "Agent"
             }
+          },
+          {
+            "in": "query",
+            "name": "provider_instance_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[a-z][a-z0-9_-]*(?::[a-z0-9][a-z0-9_-]{0,31})?$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Provider Instance Id"
+            }
           }
         ],
         "responses": {
@@ -23340,6 +23804,229 @@
           }
         },
         "summary": "Refresh Catalog"
+      }
+    },
+    "/api/coding-agents/instances": {
+      "get": {
+        "operationId": "instances_api_coding_agents_instances_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ProviderInstance"
+                  },
+                  "title": "Response Instances Api Coding Agents Instances Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Instances"
+      },
+      "post": {
+        "operationId": "create_api_coding_agents_instances_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateInstance"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderInstance"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create"
+      }
+    },
+    "/api/coding-agents/instances/{instance_id}": {
+      "delete": {
+        "operationId": "delete_api_coding_agents_instances__instance_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "instance_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z][a-z0-9_-]*(?::[a-z0-9][a-z0-9_-]{0,31})?$",
+              "title": "Instance Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete"
+      },
+      "patch": {
+        "operationId": "rename_api_coding_agents_instances__instance_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "instance_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z][a-z0-9_-]*(?::[a-z0-9][a-z0-9_-]{0,31})?$",
+              "title": "Instance Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameInstance"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderInstance"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Rename"
+      }
+    },
+    "/api/coding-agents/instances/{instance_id}/account": {
+      "get": {
+        "operationId": "account_api_coding_agents_instances__instance_id__account_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "instance_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z][a-z0-9_-]*(?::[a-z0-9][a-z0-9_-]{0,31})?$",
+              "title": "Instance Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentAccount"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Account"
+      }
+    },
+    "/api/coding-agents/instances/{instance_id}/login": {
+      "post": {
+        "operationId": "sign_in_api_coding_agents_instances__instance_id__login_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "instance_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z][a-z0-9_-]*(?::[a-z0-9][a-z0-9_-]{0,31})?$",
+              "title": "Instance Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Sign In Api Coding Agents Instances  Instance Id  Login Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Sign In"
       }
     },
     "/api/coding-agents/{agent}/account": {

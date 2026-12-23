@@ -1,3 +1,4 @@
+import { pauseOffscreen } from "../chat/domTimer";
 import { useSessions, useCanvasSessions } from "../../stores/threadSelectors";
 import { Archive, Inbox, Plus, Pencil } from "lucide-react";
 import { memo, useEffect, useState } from "react";
@@ -68,6 +69,7 @@ const SessionRow = memo(function SessionRow({ session, selected }: { session: Ag
           <span className="block truncate font-medium">{title}</span>
           <span className="flex items-center gap-1.5 text-xs text-ink-muted">
             <span
+              ref={running ? pauseOffscreen : undefined}
               aria-label={running ? (zh ? "运行中" : "Running") : undefined}
               className={cn(
                 "size-1.5 rounded-full",

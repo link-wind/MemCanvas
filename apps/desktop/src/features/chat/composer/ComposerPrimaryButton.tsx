@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from "react";
 import { Tooltip } from "../../../components/ui";
 import { ArrowUp, CornerDownRight, ListEnd, Square } from "lucide-react";
 import { sendState, type Action, type SendInput } from "./sendState";
@@ -14,6 +15,12 @@ export function ComposerPrimaryButton({
   notes: boolean;
 }) {
   const { action, disabled } = sendState(input);
+  const prev = useRef(action);
+  const landed = useRef(0);
+  useLayoutEffect(() => {
+    if (action === "stop" && prev.current === "send") landed.current = Date.now();
+    prev.current = action;
+  }, [action]);
   const Icon = { send: ArrowUp, stop: Square, queue: ListEnd, steer: CornerDownRight }[action];
   const label = {
     send: notes ? (zh ? "发送全部批注" : "Send all notes") : zh ? "运行" : "Run",
@@ -44,9 +51,12 @@ export function ComposerPrimaryButton({
           disabled={disabled}
           onMouseDown={(e) => e.preventDefault()}
           onClick={(e) => {
-            if (e.detail > 1) return;
+            if (e.detail > 1 || (action === "stop" && e.detail > 0 && Date.now() - landed.current < 500)) return;
             const next = sendState({ ...input, cmdOrCtrlHeld: input.cmdOrCtrlHeld || e.metaKey || e.ctrlKey });
-            if (!next.disabled) act(next.action);
+            if (!next.disabled) {
+              if (next.action !== "stop") landed.current = Date.now();
+              act(next.action);
+            }
           }}
         >
           <Icon size={action === "stop" ? 12 : 17} fill={action === "stop" ? "currentColor" : "none"} />

@@ -16,6 +16,7 @@ from ..context_usage import acp_context_usage, acp_prompt_usage
 from ..driver import PermissionMode
 from ..events import NormalizedStreamEvent, _object, _text
 from ..host_mcp_wire import acp_servers
+from .acp_files import read_text_file
 from .acp_options import antigravity_host_meta, effort_change, mode_change, model_change
 
 
@@ -150,13 +151,14 @@ async def run_acp_session(
     request_id, method = 1, "initialize"
     session_params = {"cwd": str(workdir), "mcpServers": acp_servers(host_mcp) if host_mcp else []}
     try:
+        yield NormalizedStreamEvent(kind="phase", text="initializing")
         await send(
             id=request_id,
             method=method,
             params={
                 "protocolVersion": 1,
                 "clientCapabilities": {
-                    "fs": {"readTextFile": False, "writeTextFile": False},
+                    "fs": {"readTextFile": True, "writeTextFile": False},
                     "terminal": False,
                 },
                 "clientInfo": {"name": "memcanvas", "version": "1.1.0"},
@@ -198,6 +200,9 @@ async def run_acp_session(
                                 update={"output": denied_notes.pop(event.call_id)}
                             )
                         yield event
+                elif incoming_method == "fs/read_text_file":
+                    reply = await asyncio.to_thread(read_text_file, workdir, params)
+                    await send(id=message["id"], **reply)
                 elif incoming_method == "session/request_permission":
                     mode = permission_mode
                     user_declined = False
@@ -280,6 +285,7 @@ async def run_acp_session(
             if method == "initialize":
                 init_result = _object(message.get("result"))
             if method == "initialize" and resume_session_id:
+                yield NormalizedStreamEvent(kind="phase", text="resuming_thread")
                 request_id, method = 2, "session/load"
                 await send(
                     id=request_id,
@@ -322,6 +328,7 @@ async def run_acp_session(
                     )
                     continue
                 deadline = None
+                yield NormalizedStreamEvent(kind="phase", text="starting_turn")
                 method = "session/prompt"
                 await send(
                     id=request_id,
@@ -331,6 +338,7 @@ async def run_acp_session(
                         "prompt": acp_prompt_blocks(prompt, list(attachments)),
                     },
                 )
+                yield NormalizedStreamEvent(kind="phase", text="waiting_first_token")
         raise InvalidReferenceError(f"ACP process closed stdout before replying to {method}.")
     except _SessionCancelled:
         if auth_failure and auth_failure.done():

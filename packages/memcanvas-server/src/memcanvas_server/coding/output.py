@@ -122,7 +122,7 @@ class _Output:
                 attributes={
                     "call_id": call_id,
                     "args": payload["args"],
-                    "output": output,
+                    "output": item.output,
                 },
                 error=error,
             )

@@ -1,3 +1,4 @@
+import { useStreamingTextStore } from "../../stores/useStreamingTextStore";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUp, CheckCheck, CircleAlert, GitBranch, ListChecks, MessageSquare, Play, RotateCcw } from "lucide-react";
 import type { CoordinationEventRecord as Event, CoordinationPlanItem as Item, TaskSnapshot } from "../../api/types";
@@ -52,7 +53,8 @@ export function LiveProgress({ item, zh }: { item: Item; zh: boolean }) {
   const run = useAgentThreadsStore(s => item.run_id ? s.runsById[item.run_id] : undefined);
   const last = run?.liveSteps.at(-1);
   const tools = last?.tool_calls.map(c => c.name).join(" · ");
-  const output = run?.streamingText || last?.assistant_content;
+  const text = useStreamingTextStore(s => run?.status === "running" ? s.textByRun[run.id] : undefined);
+  const output = text || run?.streamingText || last?.assistant_content;
   if (item.status !== "running" || !run || run.sessionId !== item.session_id) return null;
   return <div className="coord-progress">
     {run.disconnected && <span role="status">{zh ? "连接已断开，显示上次进展" : "Disconnected. Showing last update."}</span>}

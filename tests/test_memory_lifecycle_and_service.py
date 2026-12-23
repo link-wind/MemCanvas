@@ -256,7 +256,7 @@ def test_rest_and_mcp_parity_and_websocket_since_seq_replay(tmp_path: Path) -> N
         cursor_before = app.state.memcanvas.workspace.store.latest_event_seq()
         mcp = MemCanvasMCPServer.from_workspace_dir(tmp_path)
         try:
-            assert len(mcp.tool_definitions()) <= 10
+            assert len(mcp.tool_definitions()) <= 11
             mcp.call_tool(
                 "memcanvas_mutate",
                 {"create_canvas_title": "Root MCP", "canvas_id": "root_mcp"},

@@ -198,3 +198,47 @@ it("does not reuse a GET started before socket open or replace a newer WS row", 
   expect(hook.result.current.catalog).toEqual([row(3)]);
   expect(hook.result.current.loading).toBe(false);
 });
+
+it("keeps simultaneous account revisions apart and switches the session without changing the model", async () => {
+  const profiles = [
+    { id: "codex", driver_id: "codex", is_default: true, label: "Codex" },
+    { id: "codex:work", driver_id: "codex", is_default: false, label: "Work" },
+  ];
+  const client = setup("A", { listInstances: vi.fn().mockResolvedValue(profiles) });
+  const ctx = store().bind(client);
+  store().merge(ctx, [row(9), { ...row(3), provider_instance_id: "codex:work" }]);
+  expect(store().entries.map(e => e.revision)).toEqual([9, 3]);
+  const save = vi.fn().mockResolvedValue(true);
+  function Composer() {
+    return h(ModelEffortSwitcher, {
+      sessionId: "session", executor: "codex", model: "selected", reasoning_effort: "high",
+      zh: false, running: false, changing: false, location: "direct",
+      supportsModel: true, save, picker: usePickerFocusReturn(),
+    });
+  }
+  render(h(Composer));
+  fireEvent.click(await screen.findByRole("button", { name: /Select model, Codex, Default/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Work" }));
+  expect(save).toHaveBeenCalledWith({
+    provider_instance_id: "codex:work", executor: "codex", model: "selected", reasoning_effort: "high",
+  });
+});
+
+it("opens sign-in only on explicit action and offers a link when the browser is blocked", async () => {
+  const url = "https://accounts.example.test/oauth?state=fixture";
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  const api = setup("A", {
+    listInstances: vi.fn().mockResolvedValue([
+      { id: "codex", driver_id: "codex", is_default: true, label: "Codex" },
+    ]),
+    loginInstance: vi.fn().mockResolvedValue({ url }),
+  });
+  render(h(AgentAccounts, { api, t: (_, en) => en, configure: vi.fn() }));
+  const login = await screen.findByRole("button", { name: "Sign in" });
+  expect(api.loginInstance).not.toHaveBeenCalled();
+  fireEvent.click(login);
+  await waitFor(() => expect(open).toHaveBeenCalledWith(url, "_blank", "noopener,noreferrer"));
+  expect(api.loginInstance).toHaveBeenCalledWith("codex");
+  expect(screen.getByRole("button", { name: "Copy link" })).toBeVisible();
+  expect(document.body.textContent).not.toContain(url);
+});

@@ -28,6 +28,7 @@ _OS = {
 _PROVIDER = {
     "codex": {
         "CODEX_HOME",
+        "CODEX_SQLITE_HOME",
         "CODEX_API_KEY",
         "OPENAI_API_KEY",
         "OPENAI_BASE_URL",
@@ -160,7 +161,11 @@ def _install(command):
                 break
 
 
-def catalog_identity(driver, command=None):
+def catalog_identity(driver, command=None, *, instance=None):
+    if instance:
+        from ..instances import Registry
+
+        driver = Registry().bind(driver, instance)
     agent = driver.id
     env = probe_env(driver)
     home = Path(env.get("HOME") or env.get("USERPROFILE") or os.path.expanduser("~"))
@@ -188,6 +193,14 @@ def catalog_identity(driver, command=None):
         )
         credentials = [root / "auth.json", root / "credentials.json"]
 
+        if driver.profile:
+            root = driver.profile / "antigravity-acp"
+            configs = [root / "settings.json"]
+            credentials = [
+                root / ("antigravity-oauth-token" + suffix)
+                for suffix in ("", "-unified", "-unified-session")
+            ]
+
     auth = [_stat(path) for path in credentials]
     explicit = any(env.get(k, "").strip() for k in _AUTH.get(agent, ()))
     verified = sys.platform != "darwin" or explicit or any(s and s[3] for s in auth)
@@ -210,7 +223,7 @@ def catalog_identity(driver, command=None):
     provider = {
         k: v for k, v in env.items() if k in _PROVIDER.get(agent, ()) or k.startswith("XDG_")
     }
-    key = _digest([agent, str(home), provider, auth])
+    key = _digest([driver.provider_instance_id, str(home), provider, auth])
     stamp = _digest([SCHEMA_VERSION, PROBE_VERSION, key, command, list(_install(command)), inputs])
     return Identity(key, stamp, bool(verified))
 

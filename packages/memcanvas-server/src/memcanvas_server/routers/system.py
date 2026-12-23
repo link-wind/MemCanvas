@@ -19,6 +19,7 @@ from memcanvas.storage.project_repo import current_project, project
 from memcanvas_server.coding.accounts import account_agents, account_summary
 from memcanvas_server.coding.adapters import list_coding_agents
 from memcanvas_server.coding.catalog import AgentModelCatalogEntry
+from memcanvas_server.coding.instances import ProviderInstanceId, Registry
 from memcanvas_server.contracts import sessions
 from memcanvas_server.demo import seed_media_app_demo, seed_scientific_demo
 from memcanvas_server.routers.common import (
@@ -94,25 +95,35 @@ def router(state: ServerState, workspace_change_lock: asyncio.Lock) -> APIRouter
             "preferred_coding_agent": preferences.preferred_coding_agent,
         }
 
-    def catalog_scope():
+    def catalog_scope(provider_instance_id):
         pid = current_project.get() or project(state.workspace.store._conn)["id"]
-        return {"workspace_id": state.workspace_dir, "project_id": pid}
+        return {
+            "workspace_id": state.workspace_dir,
+            "project_id": pid,
+            "registry": Registry(state),
+            "provider_instance_id": provider_instance_id,
+        }
 
     @api.get("/api/coding-agents/catalog")
     async def catalog(
         wait_ms: int = Query(0, ge=0, le=4000),
         agent: sessions.CodingAgentId | None = None,
+        provider_instance_id: ProviderInstanceId | None = None,
     ) -> list[AgentModelCatalogEntry]:
         return await state.run_manager.catalog.read(
-            state.coding_preferences().cli_overrides, agent, wait_ms=wait_ms, **catalog_scope()
+            state.coding_preferences().cli_overrides,
+            agent,
+            wait_ms=wait_ms,
+            **catalog_scope(provider_instance_id),
         )
 
     @api.post("/api/coding-agents/catalog/refresh")
     async def refresh_catalog(
         agent: sessions.CodingAgentId | None = None,
+        provider_instance_id: ProviderInstanceId | None = None,
     ) -> list[AgentModelCatalogEntry]:
         return await state.run_manager.catalog.refresh(
-            state.coding_preferences().cli_overrides, agent, **catalog_scope()
+            state.coding_preferences().cli_overrides, agent, **catalog_scope(provider_instance_id)
         )
 
     @api.get(
@@ -124,7 +135,9 @@ def router(state: ServerState, workspace_change_lock: asyncio.Lock) -> APIRouter
         response.headers["Cache-Control"] = "no-store"
         return await account_summary(agent, state.coding_preferences().cli_overrides)
 
-    from . import host_mcp
+    from . import host_mcp, provider_instances
+
+    api.include_router(provider_instances.router(state))
 
     api.include_router(host_mcp.router(state))
     return api

@@ -94,7 +94,10 @@ def _classify(name: str, content_type: str | None, data: bytes) -> tuple[Attachm
         mime = "application/octet-stream"
     if mime in _IMAGE_MIMES:
         return "image", mime
-    if mime.startswith("text/") or mime in {"application/json", "application/xml"} or ext in _TEXT_EXTS:
+    if (
+        mime.startswith("text/") or mime in {"application/json", "application/xml"}
+        or ext in _TEXT_EXTS
+    ):
         return "text", mime if mime != "application/octet-stream" else "text/plain"
     # Fallback UTF-8 check for extensionless text snippets.
     if b"\x00" not in data[:4096]:
@@ -236,7 +239,8 @@ def format_attachments_section(attachments: list[ResolvedAttachment]) -> str:
     lines = ["## Attached Files & Context", ""]
     for att in attachments:
         lines.append(
-            f"- **{att.name}** (`{att.kind}`, `{att.media_type}`, {att.size_bytes} bytes) — `{att.path}`"
+            f"- **{att.name}** (`{att.kind}`, `{att.media_type}`, {att.size_bytes} bytes) "
+            f"— `{att.path}`"
         )
         if att.kind == "text":
             raw = att.path.read_bytes()
@@ -266,7 +270,9 @@ def codex_exec_image_args(attachments: list[ResolvedAttachment]) -> list[str]:
     return args
 
 
-def claude_user_content(prompt: str, attachments: list[ResolvedAttachment]) -> str | list[dict[str, Any]]:
+def claude_user_content(
+    prompt: str, attachments: list[ResolvedAttachment]
+) -> str | list[dict[str, Any]]:
     images = [att for att in attachments if att.kind == "image"]
     if not images:
         return prompt
@@ -289,3 +295,22 @@ def acp_prompt_blocks(prompt: str, attachments: list[ResolvedAttachment]) -> lis
             b64 = base64.b64encode(att.path.read_bytes()).decode("ascii")
             blocks.append({"type": "image", "mimeType": att.media_type, "data": b64})
     return blocks
+
+
+def restored_attachments(directory: Path, run) -> list[dict[str, Any]]:
+    result = []
+    for ref in run.config.get("attachments") or []:
+        try:
+            item = load_attachment(directory, ref["id"])
+            if item.path.stat().st_size != item.size_bytes:
+                continue
+            metadata = _attachments_dir(directory) / f"{item.id}.json"
+            saved = ComposerAttachment(
+                **json.loads(metadata.read_text(encoding="utf-8")),
+                url=f"/api/canvases/{run.canvas_id}/composer-attachments/{item.id}",
+            )
+            if saved.id == item.id:
+                result.append(saved.model_dump())
+        except (InvalidReferenceError, NotFoundError, OSError, ValueError, KeyError, TypeError):
+            continue
+    return result

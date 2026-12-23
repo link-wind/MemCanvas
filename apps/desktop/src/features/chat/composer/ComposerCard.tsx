@@ -1,10 +1,14 @@
+import { plainContent } from "./editorDocument";
+import { DraftActions, saveEdit, endEdit } from "./DraftActions";
+import { useDraftTools, editSlot } from "./draftTools";
+import type { QueuedTurnItem } from "../../../api/types";
 import { PromptEditor } from "./PromptEditor";
 import type { ComposerAttachmentItem } from "./useComposerMediaStore";
 import { PaneDrop } from "./PaneDrop";
 import { ReplyStrip } from "./ReplyStrip";
 import { SelectionAddToChatPopover } from "../SelectionAddToChatPopover";
 import { useRef, useState, type ReactNode } from "react";
-import { isImeComposing, TooltipProvider } from "../../../components/ui";
+import { isImeComposing } from "../../../components/ui";
 import { useAgentThreadsStore as store } from "../../../stores/useAgentThreadsStore";
 import type { DiffNote } from "../diffNotes";
 import { ComposerAutocompleteMenu, useAutocomplete } from "./ComposerAutocompleteMenu";
@@ -13,7 +17,6 @@ import { ComposerPillBar } from "./ComposerPillBar";
 import { ComposerPrimaryButton } from "./ComposerPrimaryButton";
 import { ComposerToolbar, type ToolbarOptions } from "./ComposerToolbar";
 import { sendState, type Action } from "./sendState";
-import { useComposerMediaStore } from "./useComposerMediaStore";
 import { useComposerUploads } from "./useComposerUploads";
 import { resolveModel } from "../../modelCatalog";
 import { useAgentCatalogEntry } from "./useCatalogCache";
@@ -41,7 +44,17 @@ type Props = {
   onQueue: () => void;
 };
 
-export function ComposerCard({
+export function ComposerCard(props: Props) {
+  const sid = props.options.sessionId;
+  const editing = useDraftTools(s => s.edits[sid]);
+  const draftId = editing ? editSlot(editing) : sid;
+  const editText = store(s => editing ? s.draftsBySession[draftId] : undefined);
+  return <ComposerBody key={draftId} {...props} editing={editing} draftId={draftId}
+    prompt={editing ? editText ?? "" : props.prompt} />;
+}
+
+function ComposerBody({
+  editing, draftId,
   options,
   canvasId,
   compact,
@@ -58,23 +71,30 @@ export function ComposerCard({
   onStop,
   onSteer,
   onQueue,
-}: Props) {
+}: Props & { editing?: QueuedTurnItem; draftId: string }) {
   const { sessionId, zh, running } = options;
   const picker = usePickerFocusReturn();
   const entry = useAgentCatalogEntry(options.executor);
   const hasEfforts = options.supportsModel && !!resolveModel(entry, options.model)?.efforts.length;
   const fileInput = useRef<HTMLInputElement>(null);
   const [preview, setPreview] = useState<ComposerAttachmentItem | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [secret, hold] = useState("");
+  async function commitEdit() {
+    if (!editing || saving || secret || uploads.uploading) return;
+    setSaving(true);
+    try { await saveEdit(editing); } finally { setSaving(false); }
+  }
   const composing = useRef(false);
 
-  const change = (value: string) => store.getState().setDraft(sessionId, value);
-  const uploads = useComposerUploads(sessionId, canvasId, zh);
-  const history = usePromptHistory(sessionId);
+  const change = (value: string) => store.getState().setDraft(draftId, value);
+  const uploads = useComposerUploads(draftId, canvasId, zh);
+  const history = usePromptHistory(draftId);
 
-  const clearDraft = () => {
-    change("");
-    useComposerMediaStore.getState().clearSession(sessionId);
-    store.getState().editNotes(sessionId, (prev) => prev.filter((n) => !n.attached));
+  const armReset = () => {
+    if (editing) return;
+    store.getState().configure(sessionId, { resetContext: true });
+    if (prompt.trim() === "/clear") change("");
     history.resetCursor();
   };
 
@@ -85,21 +105,22 @@ export function ComposerCard({
     zh,
     composing,
     () => fileInput.current?.click(),
-    clearDraft,
+    armReset,
   );
 
   const input = {
     running,
     hasDraft,
     canSteer,
-    disabled: disabled || uploads.uploading,
-    steerDisabled: steerDisabled || uploads.uploading,
+    disabled: disabled || !!secret || uploads.uploading,
+    steerDisabled: steerDisabled || !!secret || uploads.uploading,
     cmdOrCtrlHeld: held,
   };
   const act = (action: Action) => {
     if (composing.current) return;
     if (picker.panel) picker.close();
     history.resetCursor();
+    if (action !== "stop" && prompt.trim() === "/clear") return armReset();
     ({ send: onSend, stop: onStop, queue: onQueue, steer: onSteer })[action]();
   };
 
@@ -116,7 +137,6 @@ export function ComposerCard({
       : "Message, @ reference or / commands";
 
   return (
-    <TooltipProvider>
       <div className={"chat-column desk-compose" + (compact ? "" : " pb-5")}>
         <input
           ref={fileInput}
@@ -137,6 +157,8 @@ export function ComposerCard({
             if (e.key !== "Escape" || e.defaultPrevented || composing.current || isImeComposing(e)) {
               return;
             }
+            if (secret && !picker.panel) { e.preventDefault(); hold(""); return; }
+            if (editing && !picker.panel) { e.preventDefault(); if (!saving) endEdit(editing); return; }
             if (!picker.panel && !running) return;
             e.preventDefault();
             e.stopPropagation();
@@ -146,21 +168,39 @@ export function ComposerCard({
         >
           <ComposerAutocompleteMenu menu={menu} />
           <PaneDrop card={picker.card} upload={uploads.uploadFiles} zh={zh} />
-          <SelectionAddToChatPopover card={picker.card} sessionId={sessionId} zh={zh} />
-          <ReplyStrip sessionId={sessionId} zh={zh} />
+          <SelectionAddToChatPopover card={picker.card} sessionId={draftId} zh={zh} />
+          {editing ? <div className="mc-draft-actions mc-edit-banner">
+            <strong>{zh ? "正在编辑排队消息" : "Editing queued message"}</strong>
+            <button disabled={saving} onClick={() => endEdit(editing)}>{zh ? "取消" : "Cancel"}</button>
+            <button disabled={!!secret || saving || uploads.uploading || !prompt.trim()} onClick={() => void commitEdit()}>
+              {zh ? "保存修改" : "Save changes"}
+            </button>
+          </div> : <DraftActions sid={sessionId} zh={zh} editor={() => picker.field.current} busy={uploads.uploading || !!secret} />}
+          {secret && <div className="mc-draft-actions mc-secret" role="alert">
+            {zh ? "检测到疑似密钥/Token，请确认是否继续发送" : "Possible API key or token. Confirm before sending."}
+            <button onClick={() => { hold(""); picker.field.current?.view.focus(); }}>{zh ? "清除粘贴内容" : "Discard paste"}</button>
+            <button onClick={() => {
+              const editor = picker.field.current;
+              if (!editor || composing.current) return;
+              editor.commands.insertContent(plainContent(secret));
+              hold("");
+              editor.view.focus();
+            }}>{zh ? "忽略并保留" : "Keep paste"}</button>
+          </div>}
+          <ReplyStrip sessionId={draftId} zh={zh} />
           <ComposerPillBar
-            sessionId={sessionId}
+            sessionId={draftId} editing={!!editing}
             canvasId={canvasId}
             prompt={prompt}
-            notes={notes}
+            notes={editing ? [] : notes}
             zh={zh}
             uploads={uploads}
             preview={preview} setPreview={setPreview}
-            onStartPlanWithRefs={onStartPlanWithRefs}
+            onStartPlanWithRefs={editing ? undefined : onStartPlanWithRefs}
           />
           <PromptEditor
             field={picker.field} composing={composing} prompt={prompt} zh={zh}
-            canvasId={canvasId} sessionId={sessionId} preview={setPreview}
+            canvasId={canvasId} sessionId={draftId} owner={sessionId} onSecret={hold} preview={setPreview}
             controls={menu.visible && !menu.manual ? menu.id : undefined}
             active={!menu.manual ? menu.active : undefined}
             placeholder={placeholder}
@@ -214,13 +254,14 @@ export function ComposerCard({
               }
               if (e.key !== "Enter" || e.shiftKey) return;
               e.preventDefault();
+              if (editing) { if (!e.repeat) void commitEdit(); return; }
               if (running && mod && prompt.trimStart().startsWith("/")) return;
               const next = sendState({ ...input, cmdOrCtrlHeld: mod });
               if (!e.repeat && !next.disabled && next.action !== "stop") act(next.action);
             }}
           />
           <ComposerToolbar options={options} picker={picker}>
-            <ComposerPrimaryButton input={input} act={act} zh={zh} notes={!!notes.length} />
+            {!editing && <ComposerPrimaryButton input={input} act={act} zh={zh} notes={!!notes.length} />}
           </ComposerToolbar>
           {notice}
         </div>
@@ -233,6 +274,5 @@ export function ComposerCard({
           running={running}
         />
       </div>
-    </TooltipProvider>
   );
 }

@@ -1,5 +1,6 @@
 """Deterministic Codex app-server transcript in a disposable test checkout."""
 
+import os
 import time
 from pathlib import Path
 
@@ -44,6 +45,34 @@ def rich_turn(event, readonly):
 
 def handle_turn(text, turn, send, event, readonly, request):
     task = text.split("## User Task\n\n")[-1].split("\n\n")[0]
+    if task == "给出问候函数的 TypeScript 实现，并检查空白输入。":
+        root = Path(os.environ["MC_FIXTURE_ROOT"])
+
+        def wait_for(marker):
+            deadline = time.monotonic() + 40
+            while not (root / marker).exists():
+                assert time.monotonic() < deadline
+                time.sleep(0.04)
+
+        send(id=turn["id"], result={"turn": {"id": "turn"}})
+        wait_for("start-answer")
+        event("item/reasoning/summaryTextDelta", itemId="thought", delta="核对空白输入的默认值。")
+        item = dict(type="mcpToolCall", id="read", tool="Read", server="local",
+                    arguments={"file_path": "app.py"})
+        event("item/started", item=item)
+        event("item/completed", item=dict(item, status="completed", result="def greet(): ..."))
+        answer = (
+            "用 `trim()` 清除首尾空格，空白姓名回退到默认值。\n\n"
+            "```ts\nexport function greet(name: string) {\n"
+            "  const displayName = name.trim() || 'World';\n"
+            "  return `Hello, ${displayName}!`;\n}\n```"
+        )
+        event("item/agentMessage/delta", itemId="reply", delta=answer)
+        wait_for("finish-answer")
+        answer += "\n\n传入空格时，返回 `Hello, World!`。"
+        event("item/completed", item={"type": "agentMessage", "id": "reply", "text": answer})
+        event("turn/completed", turn={"id": "turn", "status": "completed"})
+        return True
     if task.startswith("为问候函数添加姓名参数"):
         send(id=turn["id"], result={"turn": {"id": "turn"}})
         rich_turn(event, readonly)

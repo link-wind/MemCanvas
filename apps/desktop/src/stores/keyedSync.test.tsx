@@ -1,3 +1,4 @@
+import { useStreamingTextStore } from "./useStreamingTextStore";
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { MemCanvasApiClient } from "../api/client";
@@ -38,10 +39,11 @@ it("streams 100 deltas through the production reducer with zero renders in five 
   const renders = new Map<string, number>();
   function Row({ id }: { id: string }) {
     const run = useEntityEntry(threads, "runsById", "run-" + id);
+    const text = useStreamingTextStore(s => s.textByRun["run-" + id]);
     const title = useEntityField(threads, "sessionsById", id, "title");
     const list = useStageRuns(id);
     renders.set(id, (renders.get(id) ?? 0) + 1);
-    return <div>{title} {run?.streamingText} {list.length}</div>;
+    return <div>{title} {text ?? run?.streamingText} {list.length}</div>;
   }
   const desk = vi.fn();
   function Navigation() {
@@ -56,7 +58,7 @@ it("streams 100 deltas through the production reducer with zero renders in five 
   for (let i = 1; i <= 100; i++)
     act(() => emit({ ...event, event_type: "llm.delta", seq: i }));
   await act(() => threads.getState().loadSessions("canvas"));
-  expect(threads.getState().runsById["run-A"].streamingText).toHaveLength(100);
+  expect(useStreamingTextStore.getState().textByRun["run-A"]).toHaveLength(100);
   expect(Object.fromEntries(renders)).toEqual({ A: 100 });
   expect(desk).not.toHaveBeenCalled();
   await act(async () => {

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 from contextlib import aclosing
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -14,23 +13,23 @@ from memcanvas.runtime import AgentEvent
 from memcanvas.storage.run_repo import AgentRunRecord, AgentSessionRecord, AgentSpanRecord
 from memcanvas.workspace import MemCanvasWorkspace
 
+from memcanvas_server.coding import context_handoff as context
 from memcanvas_server.coding.attachments import ResolvedAttachment, codex_exec_image_args
-from memcanvas_server.coding.auto_memory import capture_turn_memory
 from memcanvas_server.coding.catalog.identity import catalog_identity
 from memcanvas_server.coding.checkout import (
     ExecutionEnv,
     prepare_execution_env,
 )
+from memcanvas_server.coding.checkpoints import capture_turn
 from memcanvas_server.coding.driver import AgentDriver
 from memcanvas_server.coding.host_mcp import resolve_session_host_mcp
 from memcanvas_server.coding.interactions import Interactions
 from memcanvas_server.coding.packet import CodingTaskPacket, build_coding_task_packet
-from memcanvas_server.coding.ride_along import enqueue_turn_updates
 from memcanvas_server.coding.runner import stream_coding_run
 from memcanvas_server.coding.worktree import check_prerequisites
-from memcanvas_server.orchestration.artifacts import takeaways
 
 from .session_runtime import ActiveRun
+from .terminal import finish_turn
 
 if TYPE_CHECKING:
     from memcanvas_server.run_manager import RunManager
@@ -52,7 +51,7 @@ async def execute_run(
     direct_packet: CodingTaskPacket | None,
     bot_persona: str = "",
     rules,
-    history,
+    handoff,
     resolved_attachments: list[ResolvedAttachment] = (),  # type: ignore[assignment]
     attachments_section: str = "",
     resume_session_id: str | None,
@@ -92,7 +91,6 @@ async def execute_run(
                     prompt=prompt,
                     bot_persona=bot_persona,
                     ambient_rules=rules,
-                    conversation_history=history,
                     attachments_section=attachments_section,
                     focused_node_id=focused_node_id,
                     working_budget=working_budget,
@@ -129,18 +127,24 @@ async def execute_run(
                 checkout = ws.coordination.get("plan_item_attempts", follow_up_of_attempt_id)[
                     "checkout_id"
                 ]
-            key = json.dumps([adapter.id, str(root), checkout])
+            key = json.dumps([adapter.continuation_key, str(root), checkout])
 
-            def remember_thread(external: str) -> None:
-                if external and session.external_session.get(key) != external:
-                    session.external_session[key] = external
-                    ws.runs.update_session(
-                        session.id, external_session=dict(session.external_session)
-                    )
+            with ws.store.transaction() as db:
+                rowid = db.execute(
+                    "SELECT rowid FROM agent_runs WHERE id=?", (run_id,)
+                ).fetchone()[0]
+
+            def remember_thread(external: str, *, retired=False) -> None:
+                context.remember(ws, session.id, key, adapter, run_id, rowid, external, retired)
+
+            def delivered(status):
+                handoff.delivered(ws, run_id, status)
 
             def on_peer_event(event: AgentEvent) -> None:
                 if event.event_type == "coding.turn_ready" and active.turn:
                     remember_thread(active.turn.thread_id)
+                    if handoff:
+                        event.payload["handoff"] = dict(handoff.metadata)
                 if event.event_type == "tool.interaction_resolved" and event.payload.get("reason"):
                     # The live SSE replay is bounded. Keep feedback in the local run trace.
                     ws.runs.record_span(
@@ -179,6 +183,10 @@ async def execute_run(
                 )
 
             async def execute(packet, resume):
+                if handoff and effective_transport != "app-server":
+                    interactions.publish("coding.phase", phase="injecting_handoff")
+                    packet = context.inline_packet(packet, handoff)
+                    delivered("inline")
                 if effective_transport == "app-server":
                     argv = adapter.start_peer(
                         active,
@@ -186,6 +194,8 @@ async def execute_run(
                         location=execution_location,
                         follow_up=bool(follow_up_of_attempt_id),
                     )
+                    if handoff:
+                        active.codex.handoff = (handoff, delivered)
                     stdin_payload = None
                 elif effective_transport == "acp":
                     argv = adapter.build_acp_command(
@@ -231,6 +241,7 @@ async def execute_run(
                     on_process=active.attach_process,
                     on_span=ws.runs.record_span,
                     external_session_id=resume,
+                    on_thread=remember_thread,
                     transport=effective_transport,
                     reasoning_effort=config["reasoning_effort"],
                     codex=active.codex,
@@ -244,8 +255,15 @@ async def execute_run(
                 )
                 async with aclosing(stream):
                     async for event in stream:
+                        if handoff and event.event_type == "run.started":
+                            event.payload["handoff"] = dict(handoff.metadata)
                         if event.event_type in {"run.completed", "run.failed", "run.cancelled"}:
                             result = event.payload["result"]
+                            if (resume and event.event_type == "run.failed"
+                                    and not active.cancel_event.is_set()
+                                    and context.overflow(result)):
+                                remember_thread(resume, retired=True)
+                                return "overflow"
                             if (
                                 resume
                                 and replay_prompt
@@ -255,67 +273,30 @@ async def execute_run(
                                 and not (active.turn and active.turn.turn_id)
                                 and not result["cost"].get("tool_calls")
                             ):
-                                return False
-                            active.diff_baselines = {
-                                path: env.before_text[path]
-                                for path in result["coding_summary"].get("changed_files", [])
-                                if path in env.before_text
-                            }
-                            if (
-                                event.event_type == "run.completed"
-                                and not (artifact_seed or {}).get("coordination_attempt_id")
-                                and not follow_up_of_attempt_id
-                            ):
-                                try:
-                                    summary = result["coding_summary"]
-                                    summary["memory_updates"] = await asyncio.to_thread(
-                                        capture_turn_memory, ws, ws_dir, canvas_id=canvas_id,
-                                        actor_id=actor_id, run_id=run_id, prompt=prompt,
-                                        final_answer=result["final_answer"],
-                                        changed_files=summary.get("changed_files", []),
-                                    )
-                                except Exception:
-                                    logging.getLogger(__name__).exception("Memory capture failed")
-                            try:
-                                completed = event.event_type == "run.completed"
-                                enqueue_turn_updates(
-                                    ws, canvas_id, session.id, result["coding_summary"],
-                                    active.coordination_task_id if completed else None,
-                                    result["final_answer"],
-                                )
-                            except Exception:
-                                logging.getLogger(__name__).exception("Turn deltas failed")
-                            external = result["coding_summary"].get("external_session_id")
-                            if external:
+                                return "replay"
+                            summary = result["coding_summary"]
+                            if handoff:
+                                summary["handoff"] = handoff.metadata
+                            if external := summary.get("external_session_id"):
                                 remember_thread(external)
-                            ws.runs.update_run(
-                                run_id,
-                                status=event.event_type.removeprefix("run."),
-                                artifacts=takeaways(artifact_seed, result),
-                                final_answer=result["final_answer"],
-                                steps_taken=result["steps_taken"],
-                                terminated_reason=result["terminated_reason"],
-                                cost={
-                                    **result["cost"],
-                                    "coding_summary": result["coding_summary"],
-                                },
-                                traces=result["traces"],
+                            await asyncio.to_thread(
+                                capture_turn, ws, env, session.id, rowid, post=True
                             )
-                            if result["coding_summary"].get("memory_updates") and hasattr(
-                                runtime._state, "hub"
-                            ):
-                                try:
-                                    for name in ("bot.updated", "memory.auto_updated"):
-                                        runtime._state.hub.publish_raw({
-                                            "event_type": name, "canvas_id": canvas_id,
-                                            "payload": {"run_id": run_id},
-                                        })
-                                except Exception:
-                                    logging.getLogger(__name__).exception("Memory refresh failed")
+                            await finish_turn(runtime, ws, ws_dir, active, env, registered, event)
                         runtime._dispatch(active, event)
-                return True
+                return None
 
-            if not await execute(packet, resume_session_id):
+            await asyncio.to_thread(capture_turn, ws, env, session.id, rowid)
+            retry = await execute(packet, resume_session_id)
+            if retry == "overflow":
+                handoff = context.build_handoff(
+                    ws, session, adapter, resolved_attachments, run_id=run_id, before=rowid,
+                    reason="overflow_auto_handoff",
+                )
+                if handoff:
+                    context.persist(ws, run_id, handoff)
+                await execute(packet, None)
+            elif retry == "replay":
                 # A rejected/expired native resume is not a failed delivery.
                 # Keep the run ID, suppress the intermediate terminal event,
                 # and start a fresh read-only process with the frozen context.
@@ -336,7 +317,6 @@ async def execute_run(
                     prompt=replay_prompt,
                     bot_persona=bot_persona,
                     ambient_rules=rules,
-                    conversation_history=history,
                     working_budget=working_budget,
                     read_only=True,
                     read_only_folder=root if non_git else None,

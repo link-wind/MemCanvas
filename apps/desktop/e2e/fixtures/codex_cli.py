@@ -6,6 +6,7 @@ import os
 import sys
 from pathlib import Path
 
+from handoff_peer import next_turn
 from phase4_transcript import handle_turn
 
 if sys.argv[1:] == ["--version"]:
@@ -108,11 +109,8 @@ send(
         },
     },
 )
-turn = rpc("turn/start")
-assert turn["params"]["threadId"] == thread
 scope = {"threadId": thread, "turnId": "turn"}
-event("item/agentMessage/delta", itemId="old", turnId="expired", delta="ignore")
-text = turn["params"]["input"][0]["text"]
+turn, text = next_turn(receive, send, event, request["method"], mode, thread)
 if handle_turn(text, turn, send, event, readonly, request):
     sys.exit()
 if "R4_FOLDER_READ" not in text and mode not in (

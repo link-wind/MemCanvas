@@ -1,3 +1,6 @@
+import { resetDraftTools } from "../features/chat/composer/draftTools";
+import { useComposerMediaStore } from "../features/chat/composer/useComposerMediaStore";
+import { bufferEvent, cursor, syncSnapshot, useStreamingTextStore, withOutput } from "./useStreamingTextStore";
 import { draftAction } from "../features/chat/composer/imeGuard";
 import { reduceRun } from "./reduceRun";
 import { replaceRecordEntries } from "./keyed";
@@ -46,26 +49,35 @@ export const useAgentThreadsStore = create<Threads>((set, get) => {
     set({
       lastRunBySession: latest ? { ...lastRunBySession, [run.sessionId]: run.id } : lastRunBySession,
       runsById: { ...get().runsById, [run.id]: run }, activeRunBySession: replaceRecordEntries(get().activeRunBySession, activeRunBySession) });
+    if (run.status !== "running" && runsById[run.id]?.status === "running") useStreamingTextStore.getState().clearRun(run.id);
   }
 
   function receive(ev: AgentStreamEvent, listener?: EventListener) {
     const run = get().runsById[ev.run_id];
-    if (!run || run.status !== "running" || (ev.seq != null && ev.seq <= run.lastSeq)) return;
-    const next = reduceRun(run, ev);
-    if (ev.seq != null && ev.seq > run.lastSeq + 1) {
-      next.gap = true;
+    if (!run || run.status !== "running" || (ev.seq != null && ev.seq <= cursor(run))) return;
+    const gap = ev.seq != null && ev.seq > cursor(run) + 1;
+    if (gap) {
       const { client, current } = scope();
       void client?.getAgentRun(run.id).then(snapshot => {
         const local = get().runsById[run.id];
         if (!current() || local?.status !== "running" || snapshot.run.session_id !== local.sessionId) return;
         if (snapshot.run.status !== "running") {
-          bind({ ...local, record: snapshot.run, status: snapshot.run.status });
-        } else if (snapshot.streaming_text != null && snapshot.event_seq === local.lastSeq) {
-          bind({ ...local, ...outputSnapshot(snapshot), streamingText: snapshot.streaming_text.slice(-128_000), codexTurn: snapshot.codex_turn ?? undefined });
+          bind({ ...withOutput(local), record: snapshot.run, status: snapshot.run.status });
+        } else if (snapshot.streaming_text != null && snapshot.event_seq === cursor(local)) {
+          const restored = { ...withOutput(local), ...outputSnapshot(snapshot),
+            streamingText: snapshot.streaming_text.slice(-128_000), codexTurn: snapshot.codex_turn ?? undefined };
+          syncSnapshot(restored);
+          bind(restored);
         }
       }).catch(() => {});
       void get().refreshInbox().catch(() => {});
     }
+    if (bufferEvent(ev, gap)) {
+      listener?.(ev);
+      return;
+    }
+    const next = reduceRun(withOutput(run), ev);
+    if (ev.event_type === "step.started" || ev.event_type.startsWith("tool.")) syncSnapshot(next);
     const p = ev.payload;
     const ids = { run_id: run.id, session_id: run.sessionId, canvas_id: run.canvasId,
       call_id: String(p.call_id ?? "") };
@@ -172,6 +184,9 @@ export const useAgentThreadsStore = create<Threads>((set, get) => {
     ...empty(),
     reset() {
       resetRegistry();
+      resetDraftTools();
+      useComposerMediaStore.getState().resetAll();
+      useStreamingTextStore.getState().reset();
       inboxRevision++;
       sessionRevisions.clear();
       queueRevisions.clear();
@@ -199,9 +214,10 @@ export const useAgentThreadsStore = create<Threads>((set, get) => {
           void get().recoverRun(record.id).catch(() => {});
           continue;
         }
-        bind({ id: record.id, sessionId: record.session_id, canvasId, record, prompt: record.prompt,
-          mode: record.config?.mode === "code" ? "coding" : "agent", status: record.status,
-          startedAt: record.created_at, lastSeq: 0, liveSteps: [], streamingText: "", streamingReasoning: "" });
+        bind(local ? { ...withOutput(local), record, status: record.status } : { id: record.id, sessionId: record.session_id, canvasId, prompt: record.prompt,
+          mode: record.config?.mode === "code" ? "coding" : "agent",
+          startedAt: record.created_at, lastSeq: 0, liveSteps: [], streamingText: "", streamingReasoning: "",
+          record, status: record.status });
       }
     },
     async loadSessions(canvasId) {
@@ -251,12 +267,14 @@ export const useAgentThreadsStore = create<Threads>((set, get) => {
         if (!item.decision_id) inboxById[`${id}:${item.question_id}`] = { ...ids, ...item, kind: "question" };
       }
       if (revision === inboxRevision) set({ inboxById });
-      const old = get().runsById[id];
-      bind({ id, sessionId: run.session_id, canvasId: run.canvas_id, prompt: run.prompt, record: run, startedAt: run.created_at,
+      const old = before && withOutput(before);
+      const restored: ThreadRun = { id, sessionId: run.session_id, canvasId: run.canvas_id, prompt: run.prompt, record: run, startedAt: run.created_at,
         mode: run.config?.mode === "code" ? "coding" : "agent", status: run.status,
         lastSeq: streaming_text != null ? event_seq ?? 0 : old?.lastSeq ?? event_seq ?? 0,
         gap: gap || old?.gap, liveSteps: old?.liveSteps ?? [], codexTurn: codex_turn ?? undefined,
-        streamingText: streaming_text ?? old?.streamingText ?? "", ...outputSnapshot(snapshot) });
+        streamingText: streaming_text ?? old?.streamingText ?? "", ...outputSnapshot(snapshot) };
+      if (run.status === "running") syncSnapshot(restored);
+      bind(restored);
       if (run.status === "running") void get().reconnect(id).catch(() => {});
     },
     async refreshInbox() {

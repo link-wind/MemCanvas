@@ -4,7 +4,7 @@ import re
 from collections import Counter
 from typing import Literal
 
-from pydantic import BaseModel, computed_field, field_validator
+from pydantic import BaseModel, Field, computed_field, field_validator
 
 from ..antigravity_models import LEVELS, variant
 from ..driver import CodingAgentId
@@ -58,6 +58,7 @@ class AgentModelOption(BaseModel):
 
 class AgentModelCatalogEntry(BaseModel):
     agent_id: CodingAgentId
+    provider_instance_id: str = Field(default_factory=lambda data: data.get("agent_id", ""))
     available: bool
     status: Literal["ready", "loading", "signed_out", "unavailable", "error"]
     source: Literal["live", "cached", "unavailable"]
